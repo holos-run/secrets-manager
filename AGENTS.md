@@ -21,7 +21,7 @@ If `make generate` fails, fix the errors before committing. Common issues:
 Plans are recorded as GitHub issues. Implement each plan on a feature branch with regular commits in a single PR that references the issue.
 
 1. **Create a feature branch** from `main` for the plan.
-2. **Make regular commits** as you work. Each commit should be a logical unit of change.
+2. **Make regular commits** as you work. Each commit should be a logical unit of change. Commit with `git commit -s -S`: every commit needs a DCO sign-off and a signature (see `CONTRIBUTING.md`).
 3. **Open a PR** when the work is complete. Include `Closes: #NN` (where NN is the issue number) in the PR description so the issue is automatically closed when the PR is merged.
 4. **Loop on PR checks**: after pushing, watch CI checks (`gh pr checks <N> --watch`) and fix any failures. Iterate until all checks pass.
 5. **Merge via merge commit** once all checks pass: `gh pr merge <N> --merge`. Do not squash or rebase — the project uses merge commits so that commit SHAs referenced in screenshot URLs remain reachable in `main` history.
@@ -50,7 +50,7 @@ Example workflow:
 ```bash
 git checkout -b feat/add-playwright-config
 # ... implement changes, committing as you go ...
-git commit -m "Add webServer configuration to playwright.config.ts
+git commit -s -S -m "Add webServer configuration to playwright.config.ts
 
 Configure Playwright to automatically start Go backend and Vite dev
 server before running E2E tests."
@@ -402,7 +402,7 @@ Workflow:
    ```
 4. **Commit images** to the feature branch:
    ```bash
-   git add docs/screenshots/pr-<N>/ && git commit -m "Add visual verification screenshots for PR #<N>"
+   git add docs/screenshots/pr-<N>/ && git commit -s -S -m "Add visual verification screenshots for PR #<N>"
    git push
    ```
 5. **Reference in PR** using the **commit SHA** in raw GitHub URLs so images remain accessible after the branch is deleted on merge:
