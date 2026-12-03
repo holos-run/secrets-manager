@@ -33,8 +33,6 @@ import (
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c" //nolint:staticcheck // deprecated in x/net v0.62; migrating to http.Server.Protocols is a separate change
 
 	"github.com/holos-run/secrets-manager/console/oidc"
 	"github.com/holos-run/secrets-manager/console/organizations"
@@ -389,16 +387,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	// Expose Prometheus metrics at /metrics
 	mux.Handle("/metrics", promhttp.Handler())
 
-	// Wrap with h2c for HTTP/2 cleartext support (needed for gRPC over HTTP/2)
-	h2cHandler := h2c.NewHandler(mux, &http2.Server{}) //nolint:staticcheck // see import comment
-	loggedHandler := logRequests(securityHeaders(h2cHandler, s.cfg.Origin, s.cfg.Issuer), s.cfg.LogHealthChecks)
+	loggedHandler := logRequests(securityHeaders(mux, s.cfg.Origin, s.cfg.Issuer), s.cfg.LogHealthChecks)
 
-	server := &http.Server{
-		Addr:    s.cfg.ListenAddr,
-		Handler: loggedHandler,
-		BaseContext: func(l net.Listener) context.Context {
-			return ctx
-		},
+	server := newHTTPServer(s.cfg.ListenAddr, loggedHandler)
+	server.BaseContext = func(l net.Listener) context.Context {
+		return ctx
 	}
 
 	// Configure TLS (skipped for plain HTTP)
@@ -446,6 +439,23 @@ func (s *Server) Serve(ctx context.Context) error {
 		return server.Shutdown(shutdownCtx)
 	case err := <-errCh:
 		return err
+	}
+}
+
+// newHTTPServer returns an http.Server that serves HTTP/1.1, HTTP/2 over TLS
+// (negotiated by ALPN) and HTTP/2 over cleartext TCP with prior knowledge.
+// gRPC and ConnectRPC clients need HTTP/2, and in --plain-http mode TLS ends at
+// the ingress, so the cleartext listener has to speak it. The HTTP/1.1
+// Upgrade: h2c handshake is not supported, and nothing in use sends it.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Server{
+		Addr:      addr,
+		Handler:   handler,
+		Protocols: &protocols,
 	}
 }
 
