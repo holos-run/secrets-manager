@@ -217,7 +217,7 @@ The `reuseExistingServer` option detects when servers are already running and sk
 
 ## Authentication
 
-The embedded Dex OIDC provider is enabled by `make run` via `--enable-insecure-dex` and auto-logs in during local development. See [docs/authentication.md](docs/authentication.md) for detailed documentation including external OIDC provider configuration.
+The embedded Dex OIDC provider is enabled by `make run` via `--enable-insecure-dex` and auto-logs in during local development. See [docs/user/authentication.md](docs/user/authentication.md) for detailed documentation including external OIDC provider configuration, and [docs/spa-authentication.md](docs/spa-authentication.md) for the SPA side.
 
 ## Commit Messages
 

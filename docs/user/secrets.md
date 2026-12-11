@@ -1,4 +1,7 @@
-# Secrets Management
+---
+title: Secrets
+description: The secret data model, the web console workflows, and how pods consume secrets.
+---
 
 Holos Secrets Manager provides a web UI for managing Kubernetes Secrets. Secrets are stored as standard Kubernetes `Opaque` secrets using the native `map<string, bytes>` data model, where each key is a filename and each value is the file content as raw bytes.
 
@@ -76,7 +79,7 @@ Click **Delete** on the secret detail page or the delete icon on the secrets lis
 
 ### Sharing
 
-Owners can manage access grants on the secret detail page via the Sharing panel. Grants can be scoped to individual users (by email) or roles (by OIDC role name), with optional time bounds (not-before and expiration timestamps). See [rbac.md](rbac.md) for the full access control model.
+Owners can manage access grants on the secret detail page via the Sharing panel. Grants can be scoped to individual users (by email) or roles (by OIDC role name), with optional time bounds (not-before and expiration timestamps). See [Access control](rbac.md) for the full access control model.
 
 ## Consuming Secrets in Pods
 

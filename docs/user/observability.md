@@ -1,4 +1,7 @@
-# Observability
+---
+title: Observability
+description: Audit log attributes and actions, and how to query them in Datadog.
+---
 
 ## Structured Log Attributes
 
@@ -8,9 +11,9 @@ Every audit log event includes a `resource_type` attribute identifying the
 category of resource involved in the operation. This attribute enables faceted
 search and filtering in log aggregation systems like Datadog.
 
-| Value    | Package            | Description                    |
-|----------|--------------------|--------------------------------|
-| `secret` | `console/secrets`  | Secret CRUD and sharing events |
+| Value    | Description                    |
+|----------|--------------------|
+| `secret` | Secret CRUD and sharing events |
 
 ### Audit Log Actions
 

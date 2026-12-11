@@ -8,7 +8,7 @@ import type { Interceptor } from '@connectrpc/connect'
 // Connect Core 1.0, Section 2). Access tokens are opaque to the client (RFC
 // 6749, Section 1.4) and their format and audience vary by provider; Keycloak
 // access tokens, for example, do not carry the client ID in aud. See
-// docs/authentication.md.
+// docs/user/authentication.md.
 
 // jwtExpiry returns the exp claim of a JWT in seconds since the epoch, or
 // undefined if the token cannot be decoded or has no numeric exp claim.

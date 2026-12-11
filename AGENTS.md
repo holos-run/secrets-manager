@@ -148,6 +148,16 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
 - `gen/` - Generated protobuf Go code (do not edit)
 - `frontend/` - React frontend source (see UI Architecture below)
 
+### Published Docs
+
+`docs/user/` is the user guide for platform engineers. holos.run publishes it
+at `/docs/secrets-manager/`, from the latest release, under the
+[docsite contract](https://holos.run/docs/contract/). `docs/user/_index.md`
+marks it with `docsite: true`. The rest of `docs/` is for contributors and
+stays off the site. Keep contributor material, such as code paths and dev
+server steps, out of `docs/user/`. CI runs `go tool docsite check docs/user`,
+which exits 1 on a page the site would refuse.
+
 ### UI Architecture
 
 React 19 + TypeScript + Vite 8 app in the `frontend/` directory.
@@ -168,7 +178,7 @@ Key files:
 
 ### Authentication
 
-OIDC PKCE flow: Requires `--enable-insecure-dex` flag for embedded Dex at `/dex/`, or an external OIDC provider configured with `--issuer`. Tokens stored in session storage. The OIDC ID token (never the access token) is sent as the `Authorization: Bearer` header; see `docs/authentication.md`. Default credentials: `admin` / `verysecret` (override with `HOLOS_DEX_INITIAL_ADMIN_USERNAME`/`PASSWORD` env vars).
+OIDC PKCE flow: Requires `--enable-insecure-dex` flag for embedded Dex at `/dex/`, or an external OIDC provider configured with `--issuer`. Tokens stored in session storage. The OIDC ID token (never the access token) is sent as the `Authorization: Bearer` header; see `docs/user/authentication.md` and `docs/spa-authentication.md`. Default credentials: `admin` / `verysecret` (override with `HOLOS_DEX_INITIAL_ADMIN_USERNAME`/`PASSWORD` env vars).
 
 Backend auth: `LazyAuthInterceptor` in `console/rpc/auth.go` verifies the OIDC ID token from the `Authorization: Bearer` header (go-oidc ID token verifier, `aud` must contain the client ID) and stores `rpc.Claims` in context. Lazy initialization avoids startup race with embedded Dex.
 

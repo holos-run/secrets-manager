@@ -1,10 +1,11 @@
-# Authentication
-
-This document describes the authentication system in secrets-manager.
+---
+title: Authentication
+description: Sign in to the secrets manager with OIDC and PKCE, through an external OIDC provider in production.
+---
 
 ## Overview
 
-secrets-manager uses OIDC (OpenID Connect) with PKCE (Proof Key for Code Exchange) for authentication. The application embeds [Dex](https://dexidp.io/), a CNCF identity provider, which can be enabled for local development via the `--enable-insecure-dex` flag. For production, configure an external OIDC provider.
+The secrets manager uses OIDC (OpenID Connect) with PKCE (Proof Key for Code Exchange) for authentication. The application embeds [Dex](https://dexidp.io/), a CNCF identity provider, which can be enabled for local development via the `--enable-insecure-dex` flag. For production, configure an external OIDC provider.
 
 ## Architecture
 
@@ -17,7 +18,7 @@ secrets-manager uses OIDC (OpenID Connect) with PKCE (Proof Key for Code Exchang
 │  │   Embedded Dex   │      │         Console Server           │ │
 │  │  (opt-in only)   │      │                                  │ │
 │  │  /dex/*          │      │  /*             (React SPA)      │ │
-│  │                  │      │  /api/*         (ConnectRPC)     │ │
+│  │                  │      │  /holos.*       (ConnectRPC)     │ │
 │  │  Auto-Login      │      │  /metrics       (Prometheus)     │ │
 │  │  Connector       │      │                                  │ │
 │  │  (no credentials │      │  JWT Validation via              │ │
@@ -29,7 +30,7 @@ secrets-manager uses OIDC (OpenID Connect) with PKCE (Proof Key for Code Exchang
 
 ## Embedded Dex Provider
 
-The embedded Dex OIDC provider is **disabled by default** and must be explicitly enabled with the `--enable-insecure-dex` flag. When enabled, it runs at `/dex/*` and provides:
+The embedded Dex OIDC provider is **disabled by default** and must be explicitly enabled with the `--enable-insecure-dex` flag. It is unsupported in production. When enabled, it runs at `/dex/*` and provides:
 
 - **OIDC Discovery**: `/.well-known/openid-configuration` (under `/dex/`)
 - **Authorization**: `/dex/auth`
@@ -39,7 +40,7 @@ The embedded Dex OIDC provider is **disabled by default** and must be explicitly
 
 ### Development Auto-Login
 
-> **WARNING**: The embedded Dex server performs **no authentication**. Users are automatically logged in without entering credentials when they click "Login". Only enable this for local development.
+> **WARNING**: The embedded Dex server performs **no authentication**. Users are automatically logged in without entering credentials when they click "Login". Only enable this for local development or a trial.
 
 The auto-login connector:
 - Immediately authenticates users without showing a login form
@@ -47,16 +48,10 @@ The auto-login connector:
 - Assigns the user to the `owner` group (full permissions)
 - Is intended for **local development only**
 
-### Enabling Embedded Dex for Development
+### Enabling Embedded Dex
 
 ```bash
 ./secrets-manager --enable-insecure-dex --cert certs/tls.crt --key certs/tls.key
-```
-
-Or use the Makefile shortcut which includes the flag:
-
-```bash
-make run
 ```
 
 ### Customizing the Auto-Login Username
@@ -70,14 +65,14 @@ export HOLOS_DEX_INITIAL_ADMIN_USERNAME=myuser
 
 ## Authentication Flow
 
-1. **User clicks Login** - React SPA calls `login()` from `useAuth()` hook
-2. **PKCE Challenge Generated** - oidc-client-ts generates code verifier and challenge
-3. **Redirect to Dex** - Browser redirects to `/dex/auth` with PKCE parameters
-4. **Auto-Login** - Embedded Dex immediately authenticates user (no form displayed)
-5. **Authorization Code Returned** - Dex redirects to `/pkce/verify` with code
-6. **Token Exchange** - Callback component exchanges code for tokens via `/dex/token`
-7. **Session Established** - Tokens stored in session storage, user redirected to app
-8. **RPCs Authenticated** - The SPA sends the ID token as `Authorization: Bearer <id_token>` on every request
+1. **User clicks Login** - The web console starts the OIDC flow
+2. **PKCE Challenge Generated** - The browser generates a code verifier and challenge
+3. **Redirect to the provider** - The browser redirects to the provider's authorization endpoint with PKCE parameters
+4. **User signs in** - The provider authenticates the user (embedded Dex skips this step)
+5. **Authorization Code Returned** - The provider redirects to `/pkce/verify` with a code
+6. **Token Exchange** - The browser exchanges the code for tokens at the provider's token endpoint
+7. **Session Established** - Tokens are stored in session storage, and the user returns to the app
+8. **RPCs Authenticated** - The console sends the ID token as `Authorization: Bearer <id_token>` on every request
 
 ## CLI Flags
 
@@ -86,6 +81,8 @@ export HOLOS_DEX_INITIAL_ADMIN_USERNAME=myuser
 | `--enable-insecure-dex` | `false` | Enable the built-in Dex OIDC provider with auto-login |
 | `--issuer` | (none) | OIDC issuer URL for token validation |
 | `--client-id` | `secrets-manager` | Expected audience for tokens |
+| `--roles-claim` | `groups` | ID token claim that holds role memberships |
+| `--ca-cert` | (none) | PEM-encoded CA certificate to trust when it fetches the issuer's discovery document and keys |
 | `--listen` | `:8443` | Address to listen on |
 | `--cert` | (auto-generated) | TLS certificate file |
 | `--key` | (auto-generated) | TLS key file |
@@ -99,6 +96,7 @@ For production, configure an external identity provider:
 ```bash
 ./secrets-manager \
   --issuer=https://dex.example.com \
+  --origin=https://console.example.com \
   --client-id=secrets-manager \
   --cert server.crt \
   --key server.key
@@ -128,71 +126,23 @@ staticClients:
       - https://console.example.com/pkce/verify
 ```
 
-## React SPA Integration
-
-The React frontend uses [oidc-client-ts](https://github.com/authts/oidc-client-ts) for OIDC.
-
-### Using the Auth Hook
-
-```tsx
-import { useAuth } from './auth'
-
-function LoginButton() {
-  const { isAuthenticated, login, logout, user } = useAuth()
-
-  if (isAuthenticated) {
-    return (
-      <button onClick={logout}>
-        Logout {user?.profile.name}
-      </button>
-    )
-  }
-
-  return <button onClick={login}>Login</button>
-}
-```
-
-### Getting the ID Token for API Calls
-
-RPCs issued through the shared ConnectRPC transport (`frontend/src/lib/transport.ts`) already carry the bearer. For any other request, use `getIdToken()`:
-
-```tsx
-import { useAuth } from './auth'
-
-function MyComponent() {
-  const { getIdToken } = useAuth()
-
-  const fetchData = async () => {
-    const token = getIdToken()
-    const response = await fetch('/api/endpoint', {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    })
-    // ...
-  }
-}
-```
-
 ## Bearer Token: Send the ID Token, Not the Access Token
 
-Every authenticated request carries the OIDC **ID token** as `Authorization: Bearer <id_token>`. Clients must not send the OAuth access token. This applies to the SPA transport, any direct `fetch` from the SPA, the Playwright helpers, and scripts or tools that call the API.
+Every authenticated request carries the OIDC **ID token** as `Authorization: Bearer <id_token>`. Clients must not send the OAuth access token. This applies to the web console and to any script or tool that calls the API.
 
 Why:
 
 - **Access tokens are opaque to the client.** OAuth 2.0 defines the access token as a credential whose format the client does not interpret ([RFC 6749, Section 1.4](https://datatracker.ietf.org/doc/html/rfc6749#section-1.4)). Its format and claims vary by provider: Dex issues JWT access tokens with the client ID as `aud`, while Keycloak issues access tokens with no `aud` (or `aud: account`) unless an audience mapper is configured.
 - **ID tokens are well defined.** OpenID Connect requires the ID token to be a signed JWT with specified claims, including `iss`, `sub`, `aud` (which must contain the client ID), and `exp`, plus `email` and `groups` when the corresponding scopes are requested ([OpenID Connect Core 1.0, Section 2](https://openid.net/specs/openid-connect-core-1_0.html#IDToken)).
-- **The server verifies an ID token.** `LazyAuthInterceptor` in `console/rpc/auth.go` uses the go-oidc ID token verifier (`oidc.Config{ClientID: clientID}`), which rejects any token whose `aud` does not contain `--client-id`. An access token from Keycloak fails this check, so sending it makes every RPC return `Unauthenticated`. See [SECURITY.md](../SECURITY.md) for each validation step.
+- **The server verifies an ID token.** It rejects any token whose `aud` does not contain `--client-id`. An access token from Keycloak fails this check, so sending it makes every RPC return `Unauthenticated`. See [SECURITY.md](../../SECURITY.md) for each validation step.
 
-On token refresh, the SPA requests the `openid` scope so the provider returns a new ID token with the refreshed tokens. oidc-client-ts replaces `user.id_token` with the new one and `AuthProvider` updates the transport bearer. If a provider does not return an ID token on refresh, oidc-client-ts keeps the previous one, which is rejected once its `exp` passes.
-
-The SPA treats a stored ID token as expired according to its own `exp` claim, not the access token's `expires_at`.
+On token refresh, the console requests the `openid` scope so the provider returns a new ID token with the refreshed tokens. If a provider does not return an ID token on refresh, the console keeps the previous one, which is rejected once its `exp` passes.
 
 ## Security Considerations
 
 ### PKCE
 
-PKCE (RFC 7636) prevents authorization code interception attacks. The SPA generates a random code verifier, hashes it to create a challenge, and the authorization server verifies the original verifier during token exchange.
+PKCE (RFC 7636) prevents authorization code interception attacks. The browser generates a random code verifier, hashes it to create a challenge, and the authorization server verifies the original verifier during token exchange.
 
 ### Token Storage
 
@@ -203,23 +153,23 @@ Tokens are stored in session storage (not local storage) by default:
 
 ### Automatic Token Renewal
 
-The auth provider automatically renews tokens before expiration using silent refresh.
+The console automatically renews tokens before expiration using silent refresh.
 
 ## Troubleshooting
 
 ### "OIDC discovery failed"
 
-Verify the OIDC provider is accessible:
+Verify the OIDC provider is accessible from the server:
 
 ```bash
-curl -k https://localhost:8443/dex/.well-known/openid-configuration
+curl https://dex.example.com/.well-known/openid-configuration
 ```
+
+If the issuer's certificate is signed by a private CA, pass that CA to the server with `--ca-cert`.
 
 ### "Callback error" after login
 
-Check that the redirect URI matches the configuration:
-- For development: `https://localhost:5173/pkce/verify` (Vite)
-- For production: `https://your-host/pkce/verify`
+Check that the redirect URI the provider allows matches `https://your-host/pkce/verify`, where `https://your-host` is the value of `--origin`. See [Hostname configuration](hostname-configuration.md).
 
 ### CORS errors
 
