@@ -1,4 +1,7 @@
-# Role-Based Access Control (RBAC)
+---
+title: Access control
+description: Organization, project and secret grants, and the permissions each role gives.
+---
 
 Holos Secrets Manager uses a three-tier access control model combining **organization-level grants**, **project-level grants**, and **per-secret sharing grants**.
 
@@ -6,7 +9,7 @@ Holos Secrets Manager uses a three-tier access control model combining **organiz
 
 An **organization** is a Kubernetes Namespace with the name `{namespace-prefix}{organization-prefix}{name}` (defaults: `holos-` namespace prefix, `org-` organization prefix) and the label `holos.run/resource-type=organization`. Permission grants are stored as annotations on the Namespace resource.
 
-Organization grants authorize only organization-level operations (viewing the org, managing IAM bindings). They do **not** cascade to projects or secrets (see [ADR 007](adrs/007-org-grants-no-cascade.md)). Users see only organizations where they have at least viewer-level access.
+Organization grants authorize only organization-level operations (viewing the org, managing IAM bindings). They do **not** cascade to projects or secrets (see [ADR 007](../adrs/007-org-grants-no-cascade.md)). Users see only organizations where they have at least viewer-level access.
 
 ### Creating Organizations
 
@@ -69,9 +72,9 @@ Access to a project is evaluated in this order:
 
 ### Role-per-scope cascade tables
 
-Cascade behavior is defined by explicit permission tables per scope (`CascadeTable` in `console/rbac/rbac.go`). Each table maps a parent role to the set of child permissions it grants. This makes cascade policy readable at a glance without tracing through indirect permission mappings.
+Cascade behavior is defined by an explicit permission table per scope. Each table maps a parent role to the set of child permissions it grants.
 
-#### `ProjectCascadeSecretPerms` — project role → secret permissions
+#### Project role to secret permissions
 
 | Project Role | `SECRETS_LIST` | `SECRETS_READ` | `SECRETS_WRITE` | `SECRETS_DELETE` | `SECRETS_ADMIN` |
 |---|---|---|---|---|---|
@@ -81,7 +84,7 @@ Cascade behavior is defined by explicit permission tables per scope (`CascadeTab
 
 `SECRETS_READ` is never cascaded — reading secret data always requires a direct per-secret grant.
 
-Organization grants have no cascade tables — they never cascade to projects or secrets ([ADR 007](adrs/007-org-grants-no-cascade.md)).
+Organization grants have no cascade tables — they never cascade to projects or secrets ([ADR 007](../adrs/007-org-grants-no-cascade.md)).
 
 ## Grant Annotations
 
@@ -136,7 +139,7 @@ Organization creation is controlled by CLI flags (`--disable-org-creation`, `--o
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: org-my-org
+  name: holos-org-my-org
   labels:
     app.kubernetes.io/managed-by: holos.run
     holos.run/resource-type: organization
@@ -149,7 +152,7 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: prj-my-project
+  name: holos-prj-my-project
   labels:
     app.kubernetes.io/managed-by: holos.run
     holos.run/resource-type: project
@@ -165,7 +168,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: my-app-credentials
-  namespace: prj-my-project
+  namespace: holos-prj-my-project
   labels:
     app.kubernetes.io/managed-by: holos.run
   annotations:
