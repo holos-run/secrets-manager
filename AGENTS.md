@@ -152,7 +152,7 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
 
 `docs/user/` is the user guide for platform engineers. holos.run publishes it
 at `/docs/secrets-manager/`, from the latest release, under the
-[docsite contract](https://holos.run/docs/contract/). `docs/user/_index.md`
+[docsite contract](https://github.com/holos-run/holos.run/blob/main/docs/contract.md). `docs/user/_index.md`
 marks it with `docsite: true`. The rest of `docs/` is for contributors and
 stays off the site. Keep contributor material, such as code paths and dev
 server steps, out of `docs/user/`. CI runs `go tool docsite check docs/user`,
