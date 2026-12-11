@@ -25,7 +25,7 @@ The creator is automatically added as owner on the new organization.
 
 A **project** is a Kubernetes Namespace with the name `{namespace-prefix}{project-prefix}{name}` (defaults: `holos-` namespace prefix, `prj-` project prefix) and the label `holos.run/resource-type=project`. Projects are global resources — the `holos.run/organization` label is optional and represents an IAM association, not a containment relationship. The project name is stored in the `holos.run/project` label. Permission grants are stored as annotations on the Namespace resource.
 
-Project grants cascade to all secrets within the project. Users see only projects where they have at least viewer-level access (directly or via an associated organization).
+Project grants cascade to all secrets within the project. Users see only projects where they hold a project grant of at least viewer level. An organization grant does not show a project.
 
 ## Namespace Prefix Scheme
 
