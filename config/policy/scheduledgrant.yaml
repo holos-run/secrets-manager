@@ -1,0 +1,117 @@
+# holos-secrets-manager-scheduledgrant guards ScheduledGrants:
+#
+#   - they live only in organization and project Namespaces;
+#   - their roleRef names a holos role of that Namespace: a project or
+#     per-secret role in a project, an organization role in an organization;
+#   - their creator annotation equals the user creating them and never
+#     changes; the controller records it as the requester;
+#   - their creator holds the role now.
+#
+# The last is the API server's escalation check for a RoleBinding, which CEL
+# cannot express in full: it allows two authorization checks in an
+# expression. The checks variable names, for each holos role, two permissions
+# only that role, or a role above it, grants; a test keeps them within
+# config/rbac. A per-secret Role names one Secret, which the policy cannot read
+# from the Role, so it is checked on every Secret in the Namespace. Cluster
+# administrators hold every permission. The controller is exempt: it holds
+# bind on the holos roles, and creates ScheduledGrants when it converts
+# annotation grants in the shadow mode. The controller checks again, as the
+# creator, at notBefore.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-scheduledgrant
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["secrets.holos.run"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["scheduledgrants"]
+  variables:
+    - name: domain
+      expression: params.data.metadataDomain
+    - name: namespaceType
+      expression: >-
+        namespaceObject.metadata.?labels.orValue({})[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain ?
+        namespaceObject.metadata.?labels.orValue({})[?(variables.domain + '/resource-type')].orValue('') : ''
+    - name: creator
+      expression: variables.domain + '/creator'
+    - name: roleRef
+      expression: object.spec.roleRef
+    - name: role
+      expression: >-
+        variables.roleRef.kind == 'Role' && variables.roleRef.name.matches('^holos-secret-[a-z0-9]+-(viewer|editor)$') ?
+        (variables.roleRef.name.endsWith('-viewer') ? 'holos-secret-<hash>-viewer' : 'holos-secret-<hash>-editor') :
+        (variables.roleRef.kind == 'ClusterRole' ? variables.roleRef.name : '')
+    - name: namespaceRoles
+      expression: >-
+        variables.namespaceType == 'project' ?
+        ['holos-project-viewer', 'holos-project-editor', 'holos-project-owner', 'holos-secret-<hash>-viewer', 'holos-secret-<hash>-editor'] :
+        (variables.namespaceType == 'organization' ? ['holos-org-viewer', 'holos-org-editor', 'holos-org-owner'] : [])
+    - name: isController
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+    # checks names, for each holos role, the two permissions the creator must
+    # hold to schedule it. The API server allows two authorization checks in a
+    # CEL expression, so this stands in for the escalation check: for each
+    # role, the permissions only that role, or a role above it, grants.
+    - name: checks
+      expression: |-
+        {
+          'holos-project-viewer': [['', 'secrets', 'get'], ['secrets.holos.run', 'projects', 'get']],
+          'holos-project-editor': [['', 'secrets', 'update'], ['secrets.holos.run', 'projects', 'get']],
+          'holos-project-owner': [['rbac.authorization.k8s.io', 'rolebindings', 'create'], ['secrets.holos.run', 'projects', 'update']],
+          'holos-org-viewer': [['', 'namespaces', 'get'], ['secrets.holos.run', 'organizations', 'get']],
+          'holos-org-editor': [['', 'namespaces', 'update'], ['secrets.holos.run', 'organizations', 'get']],
+          'holos-org-owner': [['rbac.authorization.k8s.io', 'rolebindings', 'create'], ['secrets.holos.run', 'projects', 'create']],
+          'holos-secret-<hash>-viewer': [['', 'secrets', 'get']],
+          'holos-secret-<hash>-editor': [['', 'secrets', 'get'], ['', 'secrets', 'update']]
+        }
+  validations:
+    - expression: variables.namespaceType in ['organization', 'project']
+      message: a ScheduledGrant must be in an organization or project Namespace
+      reason: Forbidden
+    - expression: variables.role in variables.namespaceRoles
+      message: >-
+        a ScheduledGrant's roleRef must name a holos role of its Namespace:
+        holos-project-viewer, -editor or -owner, or a per-secret Role,
+        in a project; holos-org-viewer, -editor or -owner in an organization
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'CREATE' ?
+        object.metadata.?annotations.orValue({})[?variables.creator].orValue('') == request.userInfo.username :
+        oldObject.metadata.?annotations.orValue({})[?variables.creator] == object.metadata.?annotations.orValue({})[?variables.creator]
+      message: >-
+        a ScheduledGrant must carry the creator annotation, equal to the user
+        creating it, and it cannot be changed
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'CREATE' || variables.isController ||
+        !(variables.role in variables.checks) ||
+        variables.checks[variables.role].all(c,
+          authorizer.group(c[0]).resource(c[1]).namespace(object.metadata.namespace).check(c[2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold the role it grants
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-scheduledgrant
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-scheduledgrant
+  validationActions: [Deny]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny

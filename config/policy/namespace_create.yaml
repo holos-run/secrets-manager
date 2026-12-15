@@ -1,0 +1,125 @@
+# holos-secrets-manager-namespace-create decides who may create which
+# Namespace. RBAC cannot limit create namespaces by name or label, so a person
+# granted it (holos-namespace-creator) may create only:
+#
+#   - an organization, labelled with the holos labels, named
+#     {namespacePrefix}{organizationPrefix}{organization}, if they hold
+#     create organizations.secrets.holos.run (holos-org-creator);
+#   - a project, labelled with the holos labels, named
+#     {namespacePrefix}{projectPrefix}{project}, in an organization they own,
+#     that is if they hold create projects.secrets.holos.run in the
+#     organization Namespace (holos-org-owner);
+#   - any other Namespace only if they hold
+#     create unmanagednamespaces.secrets.holos.run, so the grant cannot squat
+#     names.
+#
+# An organization or project carries the creator annotation, equal to the
+# user who creates it; the controller binds that user owner. The console's
+# ServiceAccount is exempt: in the annotations and shadow modes it creates
+# Namespaces for people, without a creator annotation, after its own check.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-namespace-create
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: not-console
+      expression: request.userInfo.username != params.data.consoleServiceAccount
+  variables:
+    - name: domain
+      expression: params.data.metadataDomain
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+    - name: annotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: resourceType
+      expression: variables.labels[?(variables.domain + '/resource-type')].orValue('')
+    - name: organization
+      expression: variables.labels[?(variables.domain + '/organization')].orValue('')
+    - name: project
+      expression: variables.labels[?(variables.domain + '/project')].orValue('')
+    - name: isOrganization
+      expression: variables.resourceType == 'organization'
+    - name: isProject
+      expression: variables.resourceType == 'project'
+    - name: organizationNamespace
+      expression: params.data.namespacePrefix + params.data.organizationPrefix + variables.organization
+  validations:
+    - expression: >-
+        variables.isOrganization || variables.isProject ||
+        authorizer.group('secrets.holos.run').resource('unmanagednamespaces').check('create').allowed()
+      message: >-
+        a Namespace that is not a holos organization or project needs
+        create unmanagednamespaces.secrets.holos.run
+      reason: Forbidden
+    - expression: >-
+        !(variables.isOrganization || variables.isProject) ||
+        variables.labels[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain
+      message: >-
+        an organization or project Namespace must carry the
+        app.kubernetes.io/managed-by label of the metadata domain
+      reason: Invalid
+    - expression: >-
+        !(variables.isOrganization || variables.isProject) ||
+        variables.annotations[?(variables.domain + '/creator')].orValue('') == request.userInfo.username
+      message: >-
+        an organization or project Namespace must carry the creator
+        annotation, equal to the user creating it
+      reason: Forbidden
+    - expression: >-
+        !variables.isOrganization ||
+        (variables.organization != '' && object.metadata.name == variables.organizationNamespace)
+      message: >-
+        an organization Namespace must be named
+        {namespacePrefix}{organizationPrefix}{organization label}
+      reason: Invalid
+    - expression: >-
+        !variables.isOrganization ||
+        authorizer.group('secrets.holos.run').resource('organizations').check('create').allowed()
+      message: creating an organization needs create organizations.secrets.holos.run
+      reason: Forbidden
+    - expression: >-
+        !variables.isProject ||
+        (variables.project != '' &&
+        object.metadata.name == params.data.namespacePrefix + params.data.projectPrefix + variables.project)
+      message: >-
+        a project Namespace must be named
+        {namespacePrefix}{projectPrefix}{project label}
+      reason: Invalid
+    - expression: >-
+        !variables.isProject ||
+        (variables.organization != '' &&
+        authorizer.group('secrets.holos.run').resource('projects').namespace(variables.organizationNamespace).check('create').allowed())
+      message: >-
+        creating a project needs the organization label and
+        create projects.secrets.holos.run in the organization's Namespace,
+        which its owners hold
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-namespace-create
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-namespace-create
+  validationActions: [Deny]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny
