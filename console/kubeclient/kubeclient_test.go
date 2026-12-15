@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/holos-run/secrets-manager/console/rpc"
 )
@@ -125,20 +127,91 @@ func TestBackendClientset(t *testing.T) {
 		}
 	})
 
-	t.Run("expired entries evicted", func(t *testing.T) {
+	t.Run("expired entries dropped", func(t *testing.T) {
 		later := now.Add(2 * time.Hour)
 		f.now = func() time.Time { return later }
 		defer func() { f.now = func() time.Time { return now } }()
 		if _, err := f.Clientset(withToken("example-token-4", later.Add(time.Hour))); err != nil {
 			t.Fatal(err)
 		}
-		f.mu.Lock()
-		n := len(f.clients)
-		f.mu.Unlock()
-		if n != 1 {
-			t.Errorf("%d clients cached, want only the live token's", n)
+		if keys := f.clients.Keys(); len(keys) != 1 {
+			t.Errorf("%d clients cached, want only the live token's", len(keys))
 		}
 	})
+}
+
+// TestBackendClientsetBounded asserts that the cache keeps at most its size
+// of clients, maxClients in the console, dropping the least recently used.
+func TestBackendClientsetBounded(t *testing.T) {
+	b, caFile := newBackend(t)
+	f, err := NewBackend(b.URL, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 4
+	f.clients = cache.NewLRUExpireCache(size)
+	expiry := time.Now().Add(time.Hour)
+	first, err := f.Clientset(withToken("example-token-0", expiry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.Clientset(withToken("example-token-1", expiry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i < size; i++ {
+		if _, err := f.Clientset(withToken(fmt.Sprintf("example-token-%d", i), expiry)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Use the first token again, so the second is the least recently used.
+	if again, err := f.Clientset(withToken("example-token-0", expiry)); err != nil || again != first {
+		t.Fatalf("the first token's client was not kept: %v", err)
+	}
+	if _, err := f.Clientset(withToken("example-token-past-the-cap", expiry)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.clients.Keys()); n != size {
+		t.Errorf("%d clients cached, want %d", n, size)
+	}
+	if again, err := f.Clientset(withToken("example-token-0", expiry)); err != nil || again != first {
+		t.Errorf("the most recently used client was dropped: %v", err)
+	}
+	if again, err := f.Clientset(withToken("example-token-1", expiry)); err != nil || again == second {
+		t.Errorf("the least recently used client was kept past the cap: %v", err)
+	}
+}
+
+// TestBackendClientsetConcurrent asserts that requests with one token at
+// once all get one client.
+func TestBackendClientsetConcurrent(t *testing.T) {
+	b, caFile := newBackend(t)
+	f, err := NewBackend(b.URL, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := withToken("example-token", time.Now().Add(time.Hour))
+	got := make([]any, 16)
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Go(func() {
+			cs, err := f.Clientset(ctx)
+			if err != nil {
+				t.Error(err)
+			}
+			got[i] = cs
+		})
+	}
+	wg.Wait()
+	want, err := f.Clientset(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, cs := range got {
+		if cs != want {
+			t.Errorf("request %d got a client of its own", i)
+		}
+	}
 }
 
 func TestNewBackend(t *testing.T) {

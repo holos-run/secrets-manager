@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -51,23 +52,30 @@ type Factory interface {
 
 // Backend is the Factory of the console: its clients call the
 // holos-authenticator Backend with the person's ID token. It caches each
-// client by the token until the token expires, so the requests of a page load
-// share one client; the clients share their connections, as client-go keys
-// its transports by TLS configuration, not by bearer token. It caches no
-// responses.
+// client by the SHA-256 of the token until the token expires, so the requests
+// of a page load share one client; the clients share their connections, as
+// client-go keys its transports by TLS configuration, not by bearer token. It
+// keeps at most maxClients clients, and drops the least recently used past
+// that. It caches no responses.
 type Backend struct {
 	config *rest.Config
 	now    func() time.Time
 
-	mu        sync.Mutex
-	clients   map[[sha256.Size]byte]cachedClient
-	lastSweep time.Time
+	// mu makes the second lookup after a miss and the insert one step, so
+	// two requests with one token keep one client. Clients are built
+	// outside it.
+	mu      sync.Mutex
+	clients *cache.LRUExpireCache
 }
 
-type cachedClient struct {
-	clientset kubernetes.Interface
-	expiry    time.Time
-}
+// maxClients bounds the clients a Backend keeps: one for each ID token seen
+// in its lifetime, at most.
+const maxClients = 10000
+
+// clockFunc is a cache.Clock.
+type clockFunc func() time.Time
+
+func (f clockFunc) Now() time.Time { return f() }
 
 // NewBackend returns the Factory for the Backend at backendURL, an https
 // URL, trusting the PEM CA bundle in caFile, or the system roots if caFile
@@ -103,11 +111,9 @@ func NewBackend(backendURL, caFile string) (*Backend, error) {
 	if _, err := kubernetes.NewForConfig(cfg); err != nil {
 		return nil, fmt.Errorf("configuring the Backend client: %w", err)
 	}
-	return &Backend{
-		config:  cfg,
-		now:     time.Now,
-		clients: map[[sha256.Size]byte]cachedClient{},
-	}, nil
+	b := &Backend{config: cfg, now: time.Now}
+	b.clients = cache.NewLRUExpireCacheWithClock(maxClients, clockFunc(func() time.Time { return b.now() }))
+	return b, nil
 }
 
 // Clientset returns the client of the person whose ID token ctx carries. It
@@ -123,32 +129,23 @@ func (b *Backend) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 		return nil, ErrTokenExpiring
 	}
 	key := sha256.Sum256([]byte(token.Raw))
-
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweep(now)
-	if c, ok := b.clients[key]; ok {
-		return c.clientset, nil
+	if c, ok := b.clients.Get(key); ok {
+		return c.(kubernetes.Interface), nil
 	}
+
 	cfg := rest.CopyConfig(b.config)
 	cfg.BearerToken = token.Raw
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("building the person's Kubernetes client: %w", err)
 	}
-	b.clients[key] = cachedClient{clientset: cs, expiry: token.Expiry}
-	return cs, nil
-}
 
-// sweep drops the clients of expired tokens, at most once a minute.
-func (b *Backend) sweep(now time.Time) {
-	if now.Sub(b.lastSweep) < time.Minute {
-		return
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// Another request with the token may have built one meanwhile.
+	if c, ok := b.clients.Get(key); ok {
+		return c.(kubernetes.Interface), nil
 	}
-	b.lastSweep = now
-	for key, c := range b.clients {
-		if !now.Before(c.expiry) {
-			delete(b.clients, key)
-		}
-	}
+	b.clients.Add(key, cs, token.Expiry.Sub(now))
+	return cs, nil
 }
