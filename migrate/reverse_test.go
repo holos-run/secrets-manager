@@ -116,7 +116,10 @@ func TestReverse(t *testing.T) {
 			},
 		)
 		pending := append(slices.Clone(grants), secretsv1alpha1.ScheduledGrant{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "grace"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "grace", Annotations: map[string]string{
+				domain + "/creator": controller.DefaultControllerUser,
+				domain + "/source":  controller.SourceMigration,
+			}},
 			Spec: secretsv1alpha1.ScheduledGrantSpec{
 				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:grace@example.com"},
 				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-editor"},
@@ -139,6 +142,34 @@ func TestReverse(t *testing.T) {
 		got, _ = newValue(t, rv, "Secret holos-prj-api/db", roles)
 		if len(got) != 1 || got[0].Principal != "ops" || got[0].Role != "viewer" {
 			t.Errorf("want ops a viewer of db, got %v", got)
+		}
+	})
+
+	t.Run("leaves a person's ScheduledGrant a ScheduledGrant", func(t *testing.T) {
+		person := secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "heidi", Annotations: map[string]string{
+				domain + "/creator": alice,
+			}},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:heidi@example.com"},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-editor"},
+				NotBefore: metav1.NewTime(now.Add(3 * time.Hour)),
+			},
+		}
+		// A ScheduledGrant of the migration source a person could not have
+		// created is a person's too: only the controller is its creator.
+		forged := *person.DeepCopy()
+		forged.Name = "ivan"
+		forged.Annotations[domain+"/source"] = controller.SourceMigration
+		forged.Spec.Subject.Name = "oidc:ivan@example.com"
+		rv := c.Reverse(ns, secretList, bindings, append(slices.Clone(grants), person, forged), now)
+		if len(rv.Changes) != 0 {
+			t.Errorf("want no change, got %+v", rv.Changes)
+		}
+		for _, name := range []string{"heidi", "ivan"} {
+			if !hasFinding(rv, Kept, "ScheduledGrant holos-prj-api/"+name) {
+				t.Errorf("want %s's ScheduledGrant reported kept, got %v", name, rv.Findings)
+			}
 		}
 	})
 

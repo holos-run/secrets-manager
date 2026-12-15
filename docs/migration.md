@@ -169,9 +169,15 @@ it, so:
   so the conversion prunes it with the ScheduledGrant once the annotation
   grant is gone.
 
-A ScheduledGrant created in the shadow mode is still written at `notBefore`
-after the move to the kubernetes mode, which is why a grant with `nbf` is not
-simply written by the conversion when it starts.
+A migration ScheduledGrant created in the shadow mode is still written at
+`notBefore` after the move to the kubernetes mode, which is why a grant with
+`nbf` is not simply written by the conversion when it starts. There it is
+written with no requester's SubjectAccessReviews: the controller asks only
+whether the share annotations, which no longer decide and which the console
+no longer writes, still ask for it. Owners see it, as `kubectl get
+scheduledgrants` in the Namespace with `holos.run/source: migration`, and
+cancel it by deleting it before `notBefore`, or revoke it by deleting its
+RoleBinding after.
 
 ## Per-secret Roles
 
@@ -223,8 +229,19 @@ It rebuilds from every RoleBinding of a holos role of the Namespace's type to
 a User or Group of a person, whatever its source: migration, creator, default
 sharing, a ScheduledGrant, or a person with kubectl, as RoleBindings are the
 source of truth in the kubernetes mode and grants made there must survive.
-It adds every ScheduledGrant not yet written and not final, with its
-`notBefore` as `nbf`. A RoleBinding past its expiry, a subject that is not a
+It adds every migration ScheduledGrant not yet written and not final, with
+its `notBefore` as `nbf`.
+
+A ScheduledGrant a person created is not put in the annotations: it stays a
+ScheduledGrant, and is reported `kept`. In the annotations the conversion
+would write it at `nbf` as the controller, with no requester to check; as a
+ScheduledGrant the controller checks at `notBefore`, with SubjectAccessReviews,
+that the person who asked still holds the role. The console does not show
+it, as the annotations do not hold it, and its RoleBinding is in force for the
+Kubernetes API from `notBefore`, of the ScheduledGrant's source, so the
+conversion never prunes it; an owner cancels it by deleting it.
+
+A RoleBinding past its expiry, a subject that is not a
 person, a role of the wrong Namespace type, or a per-secret Role of no holos
 Secret is skipped. A principal holds one grant of an annotation: of two, the
 higher role, then the one that starts first and ends last.

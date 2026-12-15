@@ -25,10 +25,15 @@ import (
 	"github.com/holos-run/secrets-manager/controller"
 )
 
-// Removed is the action of an annotation grant Reverse removes: no
-// RoleBinding or ScheduledGrant carries it, so it was revoked after the move
-// to RBAC, or never converted.
-const Removed Action = "removed"
+const (
+	// Removed is the action of an annotation grant Reverse removes: no
+	// RoleBinding or ScheduledGrant carries it, so it was revoked after the
+	// move to RBAC, or never converted.
+	Removed Action = "removed"
+	// Kept is the action of a person's ScheduledGrant still to start, which
+	// Reverse leaves as it is and does not put in the annotations.
+	Kept Action = "kept"
+)
 
 // AnnotationChange is a change of the share annotations of a Namespace or a
 // Secret.
@@ -76,11 +81,15 @@ type grantKey struct {
 // Namespace, and of the holos Secrets of a project, from the grants in force
 // in RBAC at now: every RoleBinding of a holos role of the Namespace's type
 // to a User or Group of a person, whatever its source, and every
-// ScheduledGrant not yet written, final or past its expiry. Grants a person
-// made in the kubernetes mode survive a rollback, and so does a ScheduledGrant
-// still to start, with its nbf. A grant in the annotations that RBAC no
-// longer holds is removed, so a rollback never grants again what was revoked
-// after the move.
+// ScheduledGrant of the migration source not yet written, final or past its
+// expiry, with its nbf. Grants a person made in the kubernetes mode survive a
+// rollback. A grant in the annotations that RBAC no longer holds is removed,
+// so a rollback never grants again what was revoked after the move.
+//
+// A ScheduledGrant a person created is left a ScheduledGrant, and reported
+// Kept: in the annotations it would be written at nbf by the conversion with
+// no requester to check, where as a ScheduledGrant the controller checks
+// again at notBefore that its requester still holds the role.
 //
 // A grant of the annotations that RBAC holds as it is converted is kept as
 // it was written, with its case and its nbf: a Secret owner, narrowed to the
@@ -167,6 +176,13 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 			continue
 		}
 		object := "ScheduledGrant " + sg.Namespace + "/" + sg.Name
+		if !c.IsMigrationGrant(sg) {
+			rv.find(Finding{Object: object, Principal: sg.Spec.Subject.Name, Role: sg.Spec.RoleRef.Name, Action: Kept,
+				Reason: "a person's ScheduledGrant stays one, so the controller checks its requester again at notBefore; " +
+					"the annotations do not hold it, so the console does not show it, and its RoleBinding is in force " +
+					"for the Kubernetes API from notBefore"})
+			continue
+		}
 		var exp *int64
 		if sg.Spec.Expires != nil {
 			if !sg.Spec.Expires.After(now) {
@@ -463,7 +479,7 @@ func WriteReverse(w io.Writer, in *Install, reversals []*Reversal, now time.Time
 	}
 	p.document()
 	p.comment("Annotations to update: %d", n)
-	p.findings("Grants removed, narrowed or skipped", findings)
+	p.findings("Grants removed, narrowed, skipped or kept as ScheduledGrants", findings)
 	return p.err
 }
 

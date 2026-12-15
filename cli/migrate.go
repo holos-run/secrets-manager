@@ -50,9 +50,11 @@ list on namespaces, secrets, roles, rolebindings and scheduledgrants, and get on
 the policy param. It reads Secrets as metadata only, never their data.
 
 --reverse rolls an install in the kubernetes mode back to the shadow mode. It
-rebuilds the share annotations from the RoleBindings and ScheduledGrants in
-force, whatever wrote them, so grants made in the kubernetes mode survive and a
-grant revoked after the move is not given again, then sets the mode to shadow.
+rebuilds the share annotations from the RoleBindings in force, whatever wrote
+them, and the ScheduledGrants of the migration still to start, so grants made
+in the kubernetes mode survive and a grant revoked after the move is not given
+again, then sets the mode to shadow. A person's ScheduledGrant stays one, so
+its requester is still checked when it starts.
 Run it as a cluster administrator: it writes the share annotations as the
 console's ServiceAccount, impersonated, as the admission policies let only it
 write them, so the console's ServiceAccount must hold patch on namespaces and
