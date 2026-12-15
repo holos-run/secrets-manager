@@ -1,0 +1,391 @@
+package sharing
+
+import (
+	"context"
+	"maps"
+	"testing"
+	"time"
+
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
+
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
+	"github.com/holos-run/secrets-manager/console/resolver"
+	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
+)
+
+const ns = "holos-prj-api"
+
+var (
+	config = Config{
+		Resolver:      &resolver.Resolver{NamespacePrefix: "holos-", OrganizationPrefix: "org-", ProjectPrefix: "prj-", MetadataDomain: "holos.run"},
+		SubjectPrefix: "oidc:",
+	}
+	project = Target{Namespace: ns}
+	db      = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "db", UID: "uid-db"}}
+	now     = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	managed = map[string]string{"app.kubernetes.io/managed-by": "holos.run"}
+)
+
+func user(email string) rbacv1.Subject {
+	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:" + email}
+}
+
+func binding(name, role string, labels, annotations map[string]string, subjects ...rbacv1.Subject) rbacv1.RoleBinding {
+	return rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID("uid-" + name), Labels: labels, Annotations: annotations},
+		RoleRef:    clusterRole(role),
+		Subjects:   subjects,
+	}
+}
+
+func TestTargetRoleRef(t *testing.T) {
+	for _, tt := range []struct {
+		target Target
+		role   string
+		want   string
+		ok     bool
+	}{
+		{project, "viewer", "holos-project-viewer", true},
+		{project, "OWNER", "holos-project-owner", true},
+		{Target{Namespace: "holos-org-acme", Organization: true}, "editor", "holos-org-editor", true},
+		{Target{Namespace: ns, Secret: db}, "owner", bindings.SecretRoleName("db", "editor"), true},
+		{Target{Namespace: ns, Secret: db}, "viewer", bindings.SecretRoleName("db", "viewer"), true},
+		{project, "unspecified", "", false},
+		{project, "admin", "", false},
+	} {
+		ref, ok := tt.target.RoleRef(tt.role)
+		if ok != tt.ok || ref.Name != tt.want {
+			t.Errorf("RoleRef(%q) = %q, %v, want %q, %v", tt.role, ref.Name, ok, tt.want, tt.ok)
+		}
+		if ok && tt.target.role(ref) == "" {
+			t.Errorf("role(%q) is not a role of the target", ref.Name)
+		}
+	}
+}
+
+func TestGrants(t *testing.T) {
+	exp := now.Add(time.Hour)
+	expires := map[string]string{"holos.run/expires": exp.Format(time.RFC3339)}
+	sg := func(name string, status secretsv1alpha1.ScheduledGrantStatus) secretsv1alpha1.ScheduledGrant {
+		return secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: managed},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject: user("sam@example.com"), RoleRef: clusterRole("holos-project-viewer"),
+				NotBefore: metav1.NewTime(now.Add(time.Hour)),
+			},
+			Status: status,
+		}
+	}
+	dbViewer := bindings.SecretRoleName("db", "viewer")
+	objs := &Objects{
+		RoleBindings: []rbacv1.RoleBinding{
+			binding("a", "holos-project-owner", managed, expires, user("alice@example.com")),
+			binding("b", "holos-project-editor", nil, nil, user("bob@example.com")),
+			binding("c", "holos-project-viewer", managed, nil, user("carol@example.com"), user("dave@example.com")),
+			binding("d", "holos-project-viewer", nil, map[string]string{"holos.run/source": "creator"},
+				rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "ci", Namespace: ns},
+				rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:ops"}),
+			binding("e", "edit", managed, nil, user("erin@example.com")),
+			binding("f", "holos-org-owner", managed, nil, user("frank@example.com")),
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "g", Labels: managed},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: dbViewer},
+				Subjects:   []rbacv1.Subject{user("gina@example.com")},
+			},
+		},
+		ScheduledGrants: []secretsv1alpha1.ScheduledGrant{
+			sg("waiting", secretsv1alpha1.ScheduledGrantStatus{}),
+			sg("written", secretsv1alpha1.ScheduledGrantStatus{RoleBinding: &secretsv1alpha1.RoleBindingReference{Name: "x"}}),
+			sg("denied", secretsv1alpha1.ScheduledGrantStatus{Conditions: []metav1.Condition{{Type: "Granted", Status: metav1.ConditionFalse, Reason: "Denied"}}}),
+		},
+	}
+
+	users, roles := Proto(config.Grants(objs, project))
+	got := map[string]*consolev1.ShareGrant{}
+	for _, g := range append(users, roles...) {
+		got[g.Principal] = g
+	}
+	want := map[string]struct {
+		role     consolev1.Role
+		readOnly bool
+		nbf, exp bool
+	}{
+		"alice@example.com": {consolev1.Role_ROLE_OWNER, false, false, true},
+		"bob@example.com":   {consolev1.Role_ROLE_EDITOR, true, false, false},
+		"carol@example.com": {consolev1.Role_ROLE_VIEWER, true, false, false},
+		"dave@example.com":  {consolev1.Role_ROLE_VIEWER, true, false, false},
+		"ops":               {consolev1.Role_ROLE_VIEWER, true, false, false},
+		"sam@example.com":   {consolev1.Role_ROLE_VIEWER, false, true, false},
+	}
+	if len(got) != len(want) || len(users)+len(roles) != len(want) {
+		t.Fatalf("grants = %v, want those of %v", got, want)
+	}
+	for principal, w := range want {
+		g := got[principal]
+		if g == nil || g.Role != w.role || g.ReadOnly != w.readOnly || (g.Nbf != nil) != w.nbf || (g.Exp != nil) != w.exp {
+			t.Errorf("grant of %s = %v, want %+v", principal, g, w)
+		}
+	}
+	if g := got["alice@example.com"]; g.GetExp() != exp.Unix() {
+		t.Errorf("exp = %d, want %d", g.GetExp(), exp.Unix())
+	}
+	if len(roles) != 1 || roles[0].Principal != "ops" {
+		t.Errorf("role grants = %v, want ops alone", roles)
+	}
+
+	secret := config.Grants(objs, Target{Namespace: ns, Secret: db})
+	if len(secret) != 1 || secret[0].Principal != "gina@example.com" || secret[0].Role != "viewer" {
+		t.Errorf("grants of db = %v, want gina as viewer", secret)
+	}
+	// A binding of an earlier Secret of the name is not the Secret's.
+	objs.RoleBindings[6].OwnerReferences = []metav1.OwnerReference{bindings.SecretOwnerReference("db", "uid-earlier", false)}
+	if secret := config.Grants(objs, Target{Namespace: ns, Secret: db}); len(secret) != 0 {
+		t.Errorf("grants of db = %v, want none of an earlier Secret", secret)
+	}
+}
+
+// writer returns a Writer of the target with fake clients holding objs.
+func writer(t *testing.T, target Target, objs ...runtime.Object) (*Writer, *fake.Clientset, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
+	cs := fake.NewClientset(objs...)
+	scheme := runtime.NewScheme()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme,
+		map[schema.GroupVersionResource]string{ScheduledGrants: "ScheduledGrantList"})
+	return &Writer{
+		Config: config, CS: cs, Dynamic: dyn, Target: target, Need: "project owner", Now: now, Action: "test_grant",
+		user: &authenticationv1.UserInfo{Username: "oidc:alice@example.com", Groups: []string{"oidc:ops", "system:authenticated"}},
+	}, cs, dyn
+}
+
+func grantOf(principal string, role consolev1.Role) *consolev1.ShareGrant {
+	return &consolev1.ShareGrant{Principal: principal, Role: role}
+}
+
+func states(results []*consolev1.GrantResult) map[string]consolev1.GrantState {
+	out := map[string]consolev1.GrantState{}
+	for _, r := range results {
+		out[r.Grant.Principal] = r.State
+	}
+	return out
+}
+
+func TestSave(t *testing.T) {
+	ctx := context.Background()
+	alice, bob, carol := user("alice@example.com"), user("bob@example.com"), user("carol@example.com")
+	name := func(role string, s rbacv1.Subject) string { return bindings.GrantBindingName(role, s) }
+	exp1, exp2 := now.Add(time.Hour), now.Add(2*time.Hour)
+	at := func(t time.Time) *int64 { return ptr.To(t.Unix()) }
+	expires := func(t time.Time) map[string]string {
+		return map[string]string{"holos.run/expires": t.Format(time.RFC3339)}
+	}
+
+	existing := []runtime.Object{
+		// alice owns the project, by the controller's creator binding.
+		ptr.To(binding("holos-project-owner-creator", "holos-project-owner", nil,
+			map[string]string{"holos.run/source": "creator"}, alice)),
+		// bob is an editor until exp1, by the console.
+		ptr.To(binding(name("holos-project-editor", bob), "holos-project-editor", managed, expires(exp1), bob)),
+		// carol is a viewer, by kubectl.
+		ptr.To(binding("carol-viewer", "holos-project-viewer", nil, nil, carol)),
+	}
+
+	for _, tt := range []struct {
+		name  string
+		users []*consolev1.ShareGrant
+		// want is the state of each principal's result.
+		want map[string]consolev1.GrantState
+		// bindings are the RoleBindings there after, by name, with their
+		// expiry, "" for none.
+		bindings  map[string]string
+		scheduled int
+	}{
+		{
+			name:  "nothing changes",
+			users: []*consolev1.ShareGrant{grantOf("alice@example.com", consolev1.Role_ROLE_OWNER), {Principal: "bob@example.com", Role: consolev1.Role_ROLE_EDITOR, Exp: at(exp1)}, grantOf("carol@example.com", consolev1.Role_ROLE_VIEWER)},
+			want:  map[string]consolev1.GrantState{"alice@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "bob@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "carol@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN},
+			bindings: map[string]string{
+				"holos-project-owner-creator":     "",
+				name("holos-project-editor", bob): exp1.Format(time.RFC3339),
+				"carol-viewer":                    "",
+			},
+		},
+		{
+			name:     "removing every grant keeps the one the console does not manage",
+			users:    nil,
+			want:     map[string]consolev1.GrantState{"alice@example.com": consolev1.GrantState_GRANT_STATE_REMOVED, "bob@example.com": consolev1.GrantState_GRANT_STATE_REMOVED},
+			bindings: map[string]string{"carol-viewer": ""},
+		},
+		{
+			name: "a new grant and a new expiry",
+			users: []*consolev1.ShareGrant{
+				grantOf("alice@example.com", consolev1.Role_ROLE_OWNER),
+				{Principal: "Bob@Example.com", Role: consolev1.Role_ROLE_EDITOR, Exp: at(exp2)},
+				grantOf("dave@example.com", consolev1.Role_ROLE_VIEWER),
+			},
+			want: map[string]consolev1.GrantState{"alice@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "Bob@Example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "dave@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN},
+			bindings: map[string]string{
+				"holos-project-owner-creator":                          "",
+				name("holos-project-editor", bob):                      exp2.Format(time.RFC3339),
+				"carol-viewer":                                         "",
+				name("holos-project-viewer", user("dave@example.com")): "",
+			},
+		},
+		{
+			name: "a role changed is a grant written and one removed",
+			users: []*consolev1.ShareGrant{
+				grantOf("alice@example.com", consolev1.Role_ROLE_OWNER),
+				grantOf("bob@example.com", consolev1.Role_ROLE_VIEWER),
+			},
+			want: map[string]consolev1.GrantState{"alice@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "bob@example.com": consolev1.GrantState_GRANT_STATE_REMOVED},
+			bindings: map[string]string{
+				"holos-project-owner-creator":     "",
+				name("holos-project-viewer", bob): "",
+				"carol-viewer":                    "",
+			},
+		},
+		{
+			name: "a grant that starts later is a ScheduledGrant",
+			users: []*consolev1.ShareGrant{
+				grantOf("alice@example.com", consolev1.Role_ROLE_OWNER),
+				{Principal: "bob@example.com", Role: consolev1.Role_ROLE_EDITOR, Exp: at(exp1)},
+				{Principal: "erin@example.com", Role: consolev1.Role_ROLE_VIEWER, Nbf: at(exp1), Exp: at(exp2)},
+				// One that has started is a RoleBinding.
+				{Principal: "gina@example.com", Role: consolev1.Role_ROLE_VIEWER, Nbf: at(now.Add(-time.Hour))},
+			},
+			want: map[string]consolev1.GrantState{
+				"alice@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "bob@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN,
+				"erin@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "gina@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN,
+			},
+			bindings: map[string]string{
+				"holos-project-owner-creator":                          "",
+				name("holos-project-editor", bob):                      exp1.Format(time.RFC3339),
+				"carol-viewer":                                         "",
+				name("holos-project-viewer", user("gina@example.com")): "",
+			},
+			scheduled: 1,
+		},
+		{
+			name: "grants that cannot be written",
+			users: []*consolev1.ShareGrant{
+				grantOf("alice@example.com", consolev1.Role_ROLE_OWNER),
+				{Principal: "bob@example.com", Role: consolev1.Role_ROLE_EDITOR, Exp: at(exp1)},
+				{Principal: "old@example.com", Role: consolev1.Role_ROLE_VIEWER, Exp: at(now.Add(-time.Hour))},
+				grantOf("", consolev1.Role_ROLE_VIEWER),
+				grantOf("two words", consolev1.Role_ROLE_VIEWER),
+				grantOf("nobody@example.com", consolev1.Role_ROLE_UNSPECIFIED),
+				{Principal: "never@example.com", Role: consolev1.Role_ROLE_VIEWER, Nbf: at(exp2), Exp: at(exp1)},
+			},
+			want: map[string]consolev1.GrantState{
+				"alice@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN, "bob@example.com": consolev1.GrantState_GRANT_STATE_WRITTEN,
+				"old@example.com": consolev1.GrantState_GRANT_STATE_SKIPPED, "": consolev1.GrantState_GRANT_STATE_FAILED,
+				"two words": consolev1.GrantState_GRANT_STATE_FAILED, "nobody@example.com": consolev1.GrantState_GRANT_STATE_FAILED,
+				"never@example.com": consolev1.GrantState_GRANT_STATE_FAILED,
+			},
+			bindings: map[string]string{
+				"holos-project-owner-creator":     "",
+				name("holos-project-editor", bob): exp1.Format(time.RFC3339),
+				"carol-viewer":                    "",
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, cs, dyn := writer(t, project, existing...)
+			rbs, err := cs.RbacV1().RoleBindings(ns).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			grants := config.Grants(&Objects{RoleBindings: rbs.Items}, project)
+			users, roles := w.Save(ctx, tt.users, nil, grants)
+			if len(roles) != 0 {
+				t.Errorf("role results = %v, want none", roles)
+			}
+			if got := states(users); !maps.Equal(got, tt.want) {
+				t.Errorf("results = %v, want %v", got, tt.want)
+			}
+			for i, r := range users[:len(tt.users)] {
+				if r.Grant != tt.users[i] {
+					t.Errorf("result %d is of %v, want the request's grant %v", i, r.Grant, tt.users[i])
+				}
+			}
+
+			rbs, err = cs.RbacV1().RoleBindings(ns).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, rb := range rbs.Items {
+				got[rb.Name] = rb.Annotations["holos.run/expires"]
+				if _, ok := tt.bindings[rb.Name]; ok && rb.Name != "carol-viewer" && rb.Name != "holos-project-owner-creator" &&
+					rb.Labels["app.kubernetes.io/managed-by"] != "holos.run" {
+					t.Errorf("RoleBinding %s has no managed-by label", rb.Name)
+				}
+			}
+			if !maps.Equal(got, tt.bindings) {
+				t.Errorf("RoleBindings = %v, want %v", got, tt.bindings)
+			}
+
+			list, err := dyn.Resource(ScheduledGrants).Namespace(ns).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Items) != tt.scheduled {
+				t.Fatalf("ScheduledGrants = %d, want %d", len(list.Items), tt.scheduled)
+			}
+			for _, item := range list.Items {
+				checkScheduled(t, item, exp1, exp2)
+			}
+		})
+	}
+}
+
+func checkScheduled(t *testing.T, item unstructured.Unstructured, nbf, exp time.Time) {
+	t.Helper()
+	var sg secretsv1alpha1.ScheduledGrant
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &sg); err != nil {
+		t.Fatal(err)
+	}
+	subject := user("erin@example.com")
+	if want := bindings.ScheduledGrantName("holos-project-viewer", subject, nbf, &exp); sg.Name != want {
+		t.Errorf("name = %s, want %s", sg.Name, want)
+	}
+	if sg.Spec.Subject != subject || sg.Spec.RoleRef != clusterRole("holos-project-viewer") ||
+		!sg.Spec.NotBefore.Equal(&metav1.Time{Time: nbf}) || sg.Spec.Expires == nil || !sg.Spec.Expires.Equal(&metav1.Time{Time: exp}) {
+		t.Errorf("spec = %+v", sg.Spec)
+	}
+	if sg.Annotations["holos.run/creator"] != "oidc:alice@example.com" ||
+		sg.Annotations["holos.run/creator-groups"] != `["oidc:ops","system:authenticated"]` ||
+		sg.Labels["app.kubernetes.io/managed-by"] != "holos.run" {
+		t.Errorf("metadata = %+v", sg.ObjectMeta)
+	}
+}
+
+// TestSaveSecret checks the grants of a Secret: an owner grant is its
+// editor's, and its objects are owned by the Secret.
+func TestSaveSecret(t *testing.T) {
+	ctx := context.Background()
+	target := Target{Namespace: ns, Secret: db}
+	w, cs, _ := writer(t, target)
+	users, _ := w.Save(ctx, []*consolev1.ShareGrant{grantOf("dave@example.com", consolev1.Role_ROLE_OWNER)}, nil, nil)
+	if len(users) != 1 || users[0].State != consolev1.GrantState_GRANT_STATE_WRITTEN || users[0].Message != MsgAsEditor {
+		t.Fatalf("results = %v, want dave written as editor", users)
+	}
+	role := bindings.SecretRoleName("db", "editor")
+	rb, err := cs.RbacV1().RoleBindings(ns).Get(ctx, bindings.SecretBindingName(role, user("dave@example.com")), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb.RoleRef.Name != role || len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != db.UID {
+		t.Errorf("RoleBinding = %+v", rb)
+	}
+}

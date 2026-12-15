@@ -67,6 +67,19 @@ func (r *Resolver) URLAnnotation() string { return r.metadataKey("url") }
 // controller binds the creator of a Namespace its owner.
 func (r *Resolver) CreatorAnnotation() string { return r.metadataKey("creator") }
 
+// CreatorGroupsAnnotation holds the groups of the creator of a Namespace or
+// ScheduledGrant, as a compact JSON list. The admission policy checks it
+// equals the groups of the user creating a ScheduledGrant.
+func (r *Resolver) CreatorGroupsAnnotation() string { return r.metadataKey("creator-groups") }
+
+// GrantedByAnnotation names, on a RoleBinding the controller writes, the
+// person who asked for the grant, or the controller itself.
+func (r *Resolver) GrantedByAnnotation() string { return r.metadataKey("granted-by") }
+
+// SourceAnnotation says, on a RoleBinding the controller writes, why it
+// wrote it. Only the controller may write it.
+func (r *Resolver) SourceAnnotation() string { return r.metadataKey("source") }
+
 // ExpiresAnnotation holds, on a RoleBinding, the RFC 3339 time the
 // controller deletes it at.
 func (r *Resolver) ExpiresAnnotation() string { return r.metadataKey("expires") }
