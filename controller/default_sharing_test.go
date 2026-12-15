@@ -22,7 +22,7 @@ func TestDefaultSharing(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	clk := clocktesting.NewFakePassiveClock(now)
 	roles := &SecretRoleReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder()}
-	r := &DefaultSharingReconciler{Config: testConfig, Client: mgr.GetClient(), Recorder: recorder(), Clock: clk}
+	r := &DefaultSharingReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
 
 	// setDefaults sets the default sharing of a project as its owner, alice.
 	setDefaults := func(t *testing.T, namespace string, users, groups []secrets.AnnotationGrant) {
@@ -136,6 +136,54 @@ func TestDefaultSharing(t *testing.T) {
 		err := admin.Get(ctx, client.ObjectKeyFromObject(rb), &rbacv1.RoleBinding{})
 		if !apierrors.IsNotFound(err) {
 			t.Errorf("want the deleted grant not written again, got %v", err)
+		}
+	})
+
+	t.Run("replaces a binding of the name written for an earlier Secret", func(t *testing.T) {
+		f := newFixture(t)
+		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		secret := newSecret(t, alice, f.projectNamespace, "db")
+		if _, err := roles.Reconcile(ctx, request(secret)); err != nil {
+			t.Fatalf("reconcile roles: %v", err)
+		}
+		var viewer rbacv1.Role
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		synced(t, &viewer)
+
+		// The default grant of an earlier Secret of the same name, which the
+		// garbage collector has not deleted yet.
+		subject := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol}
+		earlier := secret.DeepCopy()
+		earlier.UID = "00000000-0000-0000-0000-000000000001"
+		stale := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:       secret.Namespace,
+				Name:            secretBindingName(viewer.Name, subject),
+				OwnerReferences: []metav1.OwnerReference{secretOwnerReference(earlier, false)},
+			},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: viewer.Name},
+			Subjects: []rbacv1.Subject{subject},
+		}
+		must(t, admin.Create(ctx, stale))
+
+		if _, err := r.Reconcile(ctx, request(secret)); err == nil {
+			t.Fatal("want an error while the binding of the earlier Secret is there")
+		}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(stale), &rbacv1.RoleBinding{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("want the binding of the earlier Secret deleted, got %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(&viewer), &viewer))
+		if got := viewer.Annotations[domain+"/default-sharing"]; got != "" {
+			t.Fatalf("want the viewer Role not marked before the grant is written, got %q", got)
+		}
+
+		if _, err := r.Reconcile(ctx, request(secret)); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		requireBinding(t, secret, SecretViewer, rbacv1.UserKind, carol)
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(&viewer), &viewer))
+		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.UID) {
+			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
 		}
 	})
 

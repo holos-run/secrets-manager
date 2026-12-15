@@ -8,7 +8,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
@@ -38,7 +37,10 @@ import (
 //
 // The reconciler applies the default sharing once per Secret: it marks the
 // Secret's viewer Role, which the Secret owns, with the UID of the Secret it
-// was applied to. A RoleBinding an owner deletes later is not written again,
+// was applied to, once every RoleBinding of it is written. A RoleBinding of
+// the name to write that is already there and is not the Secret's, of the
+// same role and subject, such as one written for an earlier Secret of the
+// same name, it deletes and writes again. A RoleBinding an owner deletes later is not written again,
 // and a Secret created again under the same name gets the default sharing of
 // the project anew.
 //
@@ -50,9 +52,12 @@ import (
 // Secrets created in the kubernetes mode, not again to those before it.
 type DefaultSharingReconciler struct {
 	Config
-	Client   client.Client
-	Recorder events.EventRecorder
-	Clock    clock.PassiveClock
+	Client client.Client
+	// APIReader reads a RoleBinding of the name to write that is already
+	// there, to check it is the one to write.
+	APIReader client.Reader
+	Recorder  events.EventRecorder
+	Clock     clock.PassiveClock
 }
 
 // Reconcile applies the default sharing of its project to the Secret named by
@@ -164,7 +169,10 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 			if g.Exp != nil {
 				rb.Annotations[r.ExpiresAnnotation()] = time.Unix(*g.Exp, 0).UTC().Format(time.RFC3339)
 			}
-			if err := r.Client.Create(ctx, rb); err != nil && !apierrors.IsAlreadyExists(err) {
+			if err := createBinding(ctx, r.Client, r.APIReader, rb, func(rb *rbacv1.RoleBinding) bool {
+				owner := secretOwner(rb.OwnerReferences, secret.Name)
+				return owner != nil && owner.UID == secret.UID
+			}); err != nil {
 				return fmt.Errorf("writing default grant of %s to %s %s: %w", role, subject.Kind, subject.Name, err)
 			}
 			logger.Info("applied default sharing", "namespace", rb.Namespace, "rolebinding", rb.Name,

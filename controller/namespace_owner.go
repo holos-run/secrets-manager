@@ -6,7 +6,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,8 +29,11 @@ import (
 // needs through its own RBAC.
 type NamespaceOwnerReconciler struct {
 	Config
-	Client   client.Client
-	Recorder events.EventRecorder
+	Client client.Client
+	// APIReader reads a RoleBinding of the name to write that is already
+	// there, to check it binds the creator.
+	APIReader client.Reader
+	Recorder  events.EventRecorder
 }
 
 // Reconcile binds the creator of the Namespace named by req.
@@ -86,7 +88,9 @@ func (r *NamespaceOwnerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 // bind writes the RoleBinding of role to the creator in the Namespace. A
-// binding of that name already there, from an earlier attempt, is kept.
+// binding of that name already there, from an earlier attempt, is kept if it
+// binds role to the creator; any other is deleted, and bind returns an error
+// so the reconcile writes it again.
 func (r *NamespaceOwnerReconciler) bind(ctx context.Context, ns *corev1.Namespace, role, creator string) error {
 	rb := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
@@ -104,7 +108,7 @@ func (r *NamespaceOwnerReconciler) bind(ctx context.Context, ns *corev1.Namespac
 			Name:     creator,
 		}},
 	}
-	if err := r.Client.Create(ctx, rb); err != nil && !apierrors.IsAlreadyExists(err) {
+	if err := createBinding(ctx, r.Client, r.APIReader, rb, nil); err != nil {
 		return fmt.Errorf("binding %s to %s in %s: %w", role, creator, ns.Name, err)
 	}
 	return nil

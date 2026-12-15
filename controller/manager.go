@@ -131,9 +131,9 @@ func NewManager(cfg *rest.Config, o Options) (manager.Manager, error) {
 func Setup(mgr manager.Manager, c Config, clk clock.PassiveClock) error {
 	recorder := mgr.GetEventRecorder(Name)
 	reconcilers := []interface{ SetupWithManager(manager.Manager) error }{
-		&NamespaceOwnerReconciler{Config: c, Client: mgr.GetClient(), Recorder: recorder},
+		&NamespaceOwnerReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
 		&SecretRoleReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
-		&DefaultSharingReconciler{Config: c, Client: mgr.GetClient(), Recorder: recorder, Clock: clk},
+		&DefaultSharingReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
 		&ScheduledGrantReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
 		&ExpiryReconciler{Config: c, Client: mgr.GetClient(), Recorder: recorder, Clock: clk},
 	}

@@ -7,13 +7,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestNamespaceOwner(t *testing.T) {
 	requireEnv(t)
 	ctx := context.Background()
-	r := &NamespaceOwnerReconciler{Config: testConfig, Client: mgr.GetClient(), Recorder: recorder()}
+	r := &NamespaceOwnerReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder()}
 
 	reconcile := func(t *testing.T, ns *corev1.Namespace) {
 		t.Helper()
@@ -75,6 +76,35 @@ func TestNamespaceOwner(t *testing.T) {
 		must(t, admin.Delete(ctx, &rb))
 		reconcile(t, org)
 		requireNoBinding(t, org.Name, "holos-org-owner")
+	})
+
+	t.Run("replaces a binding of the name that does not bind the creator", func(t *testing.T) {
+		org := organizationNamespace(uniqueName("acme"), alice)
+		must(t, as(t, alice).Create(ctx, org))
+		taken := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: org.Name, Name: creatorBindingName("holos-org-owner")},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-owner"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: bob}},
+		}
+		must(t, admin.Create(ctx, taken))
+
+		synced(t, org)
+		if _, err := r.Reconcile(ctx, request(org)); err == nil {
+			t.Fatal("want an error while a binding of the name binds another user")
+		}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(taken), &rbacv1.RoleBinding{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("want the binding deleted, got %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(org), org))
+		if _, ok := org.Annotations[domain+"/owner-bound"]; ok {
+			t.Fatalf("want the organization unmarked until the creator is bound, got %v", org.Annotations)
+		}
+
+		reconcile(t, org)
+		requireOwner(t, org.Name, "holos-org-owner", alice)
+		if org.Annotations[domain+"/owner-bound"] != "true" {
+			t.Errorf("want the organization marked owner-bound, got %v", org.Annotations)
+		}
 	})
 
 	t.Run("does not bind a ServiceAccount creator", func(t *testing.T) {
