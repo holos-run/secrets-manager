@@ -172,10 +172,11 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 		return nil, err
 	}
 
-	g := &grantWriter{
-		h: h, cs: cs, claims: claims, secret: secret, project: msg.Project,
-		prefix: h.authz.SubjectPrefix, now: time.Now(), retry: retried,
+	dyn, err := h.authz.Dynamic(ctx)
+	if err != nil {
+		return nil, err
 	}
+	g := h.newGrantWriter(cs, dyn, claims, secret, msg.Project, time.Now(), retried)
 	users, roles := g.plan(ctx, msg.UserGrants, msg.RoleGrants)
 	pending := g.write(ctx, h.authz.CreateTimeout())
 
