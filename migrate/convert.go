@@ -253,8 +253,18 @@ func (cv *conversion) subject(kind, principal string) (rbacv1.Subject, string) {
 }
 
 func (cv *conversion) binding(t target, ref rbacv1.RoleRef, subject rbacv1.Subject, exp *time.Time) {
-	name := BindingName(ref.Name, subject)
+	cv.bindingNamed(t, BindingName(ref.Name, subject), ref, subject, exp)
+}
+
+// bindingNamed adds the RoleBinding of a grant under a name. A RoleBinding
+// of the name already added for another role or subject, which only a
+// collision of the hash gives, is a conflict, and the grant is not added.
+func (cv *conversion) bindingNamed(t target, name string, ref rbacv1.RoleRef, subject rbacv1.Subject, exp *time.Time) {
 	if rb, ok := cv.bindings[name]; ok {
+		if rb.RoleRef != ref || len(rb.Subjects) != 1 || rb.Subjects[0] != subject {
+			cv.collision(t, "RoleBinding", name, ref, subject)
+			return
+		}
 		// The same role and subject again, such as a principal in two
 		// cases, or a Secret owner and editor: keep the later expiry.
 		value, ok := rb.Annotations[cv.ExpiresAnnotation()]
@@ -289,23 +299,38 @@ func (cv *conversion) scheduledGrant(t target, ref rbacv1.RoleRef, subject rbacv
 	if exp != nil {
 		key += ":" + strconv.FormatInt(exp.Unix(), 10)
 	}
-	name := NamePrefix + ref.Name + "-" + hash(key)
-	if _, ok := cv.grants[name]; ok {
+	cv.scheduledGrantNamed(t, NamePrefix+ref.Name+"-"+hash(key), ref, subject, nbf, exp)
+}
+
+// scheduledGrantNamed adds the ScheduledGrant of a grant under a name. One
+// of the name already added for the same spec is the same grant; one for
+// another spec, which only a collision of the hash gives, is a conflict, and
+// the grant is not added.
+func (cv *conversion) scheduledGrantNamed(t target, name string, ref rbacv1.RoleRef, subject rbacv1.Subject, nbf time.Time, exp *time.Time) {
+	spec := secretsv1alpha1.ScheduledGrantSpec{
+		Subject:   subject,
+		RoleRef:   ref,
+		NotBefore: metav1.NewTime(nbf),
+	}
+	if exp != nil {
+		spec.Expires = &metav1.Time{Time: *exp}
+	}
+	if prev, ok := cv.grants[name]; ok {
+		if !sameSpec(&prev.Spec, &spec) {
+			cv.collision(t, "ScheduledGrant", name, ref, subject)
+		}
 		return
 	}
-	sg := &secretsv1alpha1.ScheduledGrant{
-		ObjectMeta: cv.objectMeta(t, name),
-		Spec: secretsv1alpha1.ScheduledGrantSpec{
-			Subject:   subject,
-			RoleRef:   ref,
-			NotBefore: metav1.NewTime(nbf),
-		},
-	}
+	sg := &secretsv1alpha1.ScheduledGrant{ObjectMeta: cv.objectMeta(t, name), Spec: spec}
 	sg.Annotations[cv.CreatorAnnotation()] = cv.ControllerUser
-	if exp != nil {
-		sg.Spec.Expires = &metav1.Time{Time: *exp}
-	}
 	cv.grants[name] = sg
+}
+
+// collision reports a grant whose object has the name of another grant's.
+func (cv *conversion) collision(t target, kind, name string, ref rbacv1.RoleRef, subject rbacv1.Subject) {
+	cv.find(Finding{Object: t.object, Principal: subject.Name, Role: ref.Name, Action: Conflict,
+		Reason: fmt.Sprintf("%s %s/%s holds another grant: the hashes of the two names collide, and this grant is not written",
+			kind, t.namespace, name)})
 }
 
 // objectMeta returns the metadata of an object the conversion writes: the
@@ -349,10 +374,11 @@ func BindingName(role string, subject rbacv1.Subject) string {
 	return NamePrefix + role + "-" + hash(subject.Kind+":"+subject.Name)
 }
 
-// hash returns the first 48 bits of the SHA-256 of s in hex.
+// hash returns the first 128 bits of the SHA-256 of s in hex, as the names
+// of the per-secret Roles hold.
 func hash(s string) string {
 	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:6])
+	return hex.EncodeToString(sum[:16])
 }
 
 // roleOf returns the console role of a grant, lowercased, and whether it is

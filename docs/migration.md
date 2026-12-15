@@ -82,8 +82,11 @@ once and nothing applies them twice.
 Names are derived from the grant: a RoleBinding is
 `migration-<role>-<hash of kind and subject>`, a ScheduledGrant
 `migration-<role>-<hash of kind, subject, nbf and exp>`, the hash being the
-first 48 bits of a SHA-256 in hex. The same annotations give the same
-objects under the same names, so a second reconcile writes nothing.
+first 128 bits of a SHA-256 in hex, as in the names of the per-secret Roles.
+The same annotations give the same objects under the same names, so a second
+reconcile writes nothing. Two grants of different roles or subjects under one
+name, which only a collision of the hash gives, are never merged: the second
+is a conflict, reported and not written.
 
 `Plan` touches only objects of the migration source: RoleBindings whose
 `holos.run/source` is `migration`, which the provenance policy lets only the

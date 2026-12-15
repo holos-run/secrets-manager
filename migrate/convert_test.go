@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
@@ -378,6 +379,67 @@ func TestConvertObjects(t *testing.T) {
 		unmanaged.Labels = nil
 		if objs := c.Convert(ns, []metav1.PartialObjectMetadata{unmanaged}, now); len(objs.RoleBindings) != 0 {
 			t.Errorf("want no grants of a Secret without the managed-by label, got %d", len(objs.RoleBindings))
+		}
+	})
+}
+
+// TestConvertNameCollision forces two grants under one name, as a collision
+// of the hash would: the second is a conflict, and is not merged into the
+// first.
+func TestConvertNameCollision(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	c := &Converter{Config: testConfig}
+	tgt := target{namespaceType: "organization", namespace: "holos-org-acme", object: "Namespace holos-org-acme"}
+	ref := clusterRole("holos-org-viewer")
+	alice := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:alice@example.com"}
+	mallory := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:mallory@example.com"}
+	conflicts := func(objs *Objects) int {
+		n := 0
+		for _, f := range objs.Findings {
+			if f.Action == Conflict && strings.Contains(f.String(), "mallory") {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("RoleBinding", func(t *testing.T) {
+		cv := conversion{Converter: c, now: now, objs: &Objects{Namespace: tgt.namespace},
+			bindings: map[string]*rbacv1.RoleBinding{}, grants: map[string]*secretsv1alpha1.ScheduledGrant{}}
+		cv.binding(tgt, ref, alice, nil)
+		// mallory's grant collides with alice's.
+		cv.bindingNamed(tgt, BindingName(ref.Name, alice), ref, mallory, nil)
+		objs := cv.finish()
+		if len(objs.RoleBindings) != 1 || objs.RoleBindings[0].Subjects[0] != alice {
+			t.Errorf("want alice's binding only, got %+v", objs.RoleBindings)
+		}
+		if conflicts(objs) != 1 {
+			t.Errorf("want a conflict, got %v", objs.Findings)
+		}
+	})
+
+	t.Run("ScheduledGrant", func(t *testing.T) {
+		cv := conversion{Converter: c, now: now, objs: &Objects{Namespace: tgt.namespace},
+			bindings: map[string]*rbacv1.RoleBinding{}, grants: map[string]*secretsv1alpha1.ScheduledGrant{}}
+		cv.scheduledGrant(tgt, ref, alice, now, nil)
+		var name string
+		for n := range cv.grants {
+			name = n
+		}
+		cv.scheduledGrantNamed(tgt, name, ref, mallory, now, nil)
+		objs := cv.finish()
+		if len(objs.ScheduledGrants) != 1 || objs.ScheduledGrants[0].Spec.Subject != alice {
+			t.Errorf("want alice's ScheduledGrant only, got %+v", objs.ScheduledGrants)
+		}
+		if conflicts(objs) != 1 {
+			t.Errorf("want a conflict, got %v", objs.Findings)
+		}
+	})
+
+	t.Run("names hold 128 bits of the hash", func(t *testing.T) {
+		name := BindingName(ref.Name, alice)
+		if got := len(strings.TrimPrefix(name, "migration-holos-org-viewer-")); got != 32 {
+			t.Errorf("want 32 hex digits, got %d in %s", got, name)
 		}
 	})
 }
