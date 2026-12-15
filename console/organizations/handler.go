@@ -128,7 +128,15 @@ func (h *Handler) GetOrganization(
 		if err != nil {
 			return nil, err
 		}
-		return connect.NewResponse(&consolev1.GetOrganizationResponse{Organization: buildOrganization(h.k8s, ns, nil, nil, role)}), nil
+		org := buildOrganization(h.k8s, ns, nil, nil, role)
+		cs, err := h.authz.Clientset(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.withGrants(ctx, org, cs, req.Msg.Name); err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(&consolev1.GetOrganizationResponse{Organization: org}), nil
 	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)
@@ -372,7 +380,7 @@ func (h *Handler) UpdateOrganizationSharing(
 	}
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
-		return nil, errSharingUnavailable
+		return h.updateOrganizationSharingAsPerson(ctx, claims, req.Msg)
 	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)

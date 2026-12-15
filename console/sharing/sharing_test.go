@@ -2,6 +2,7 @@ package sharing
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -387,5 +389,92 @@ func TestSaveSecret(t *testing.T) {
 	}
 	if rb.RoleRef.Name != role || len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != db.UID {
 		t.Errorf("RoleBinding = %+v", rb)
+	}
+}
+
+// result is the state and message of a GrantResult.
+type result struct {
+	State   consolev1.GrantState
+	Message string
+}
+
+func TestCreate(t *testing.T) {
+	ctx := context.Background()
+	users := []*consolev1.ShareGrant{
+		grantOf("Alice@example.com", consolev1.Role_ROLE_OWNER),
+		grantOf("bob@example.com", consolev1.Role_ROLE_EDITOR),
+		grantOf("", consolev1.Role_ROLE_VIEWER),
+	}
+	bob := bindings.GrantBindingName("holos-project-editor", user("bob@example.com"))
+	for _, tt := range []struct {
+		name  string
+		owner bool
+		// want is the state and message of each principal's result.
+		want    map[string]result
+		written bool
+	}{
+		{
+			name: "pending",
+			want: map[string]result{
+				"Alice@example.com": {State: consolev1.GrantState_GRANT_STATE_SKIPPED, Message: MsgCreator},
+				"bob@example.com":   {State: consolev1.GrantState_GRANT_STATE_PENDING, Message: MsgOwnerPending},
+				"":                  {State: consolev1.GrantState_GRANT_STATE_FAILED},
+			},
+		},
+		{
+			name:  "owner",
+			owner: true,
+			want: map[string]result{
+				"Alice@example.com": {State: consolev1.GrantState_GRANT_STATE_SKIPPED, Message: MsgCreator},
+				"bob@example.com":   {State: consolev1.GrantState_GRANT_STATE_WRITTEN},
+				"":                  {State: consolev1.GrantState_GRANT_STATE_FAILED},
+			},
+			written: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, cs, _ := writer(t, project)
+			got, roles := w.Create(ctx, "alice@example.com", users, nil, tt.owner)
+			if len(roles) != 0 {
+				t.Errorf("role results = %v, want none", roles)
+			}
+			if len(got) != len(users) {
+				t.Fatalf("results = %v, want one for each grant", got)
+			}
+			for _, r := range got {
+				want := tt.want[r.Grant.Principal]
+				if r.State != want.State {
+					t.Errorf("%q: state = %v, want %v", r.Grant.Principal, r.State, want.State)
+				}
+				if want.Message != "" && r.Message != want.Message {
+					t.Errorf("%q: message = %q, want %q", r.Grant.Principal, r.Message, want.Message)
+				}
+			}
+			_, err := cs.RbacV1().RoleBindings(ns).Get(ctx, bob, metav1.GetOptions{})
+			if written := err == nil; written != tt.written {
+				t.Errorf("bob's binding written = %v, want %v (err %v)", written, tt.written, err)
+			}
+		})
+	}
+}
+
+func TestHidden(t *testing.T) {
+	gr := schema.GroupResource{Group: rbacv1.GroupName, Resource: "rolebindings"}
+	backend := apierrors.NewGenericServerResponse(403, "get", gr, "", "refused", 0, true)
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"none", nil, false},
+		{"forbidden", apierrors.NewForbidden(gr, "", errors.New("no")), true},
+		{"the backend refused", backend, false},
+		{"not found", apierrors.NewNotFound(gr, "x"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Hidden(tt.err); got != tt.want {
+				t.Errorf("Hidden(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }

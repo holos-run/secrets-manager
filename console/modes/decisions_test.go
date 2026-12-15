@@ -174,7 +174,7 @@ var decisions = []decision{
 			}))
 			return err
 		},
-		annotations: 0, kubernetes: connect.CodeFailedPrecondition,
+		annotations: 0, kubernetes: connect.CodePermissionDenied,
 		shadow: expectedLess,
 	},
 }

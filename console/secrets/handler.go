@@ -433,7 +433,7 @@ func (h *Handler) UpdateSharing(
 
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
-		return nil, errSharingUnavailable
+		return h.updateSharingAsPerson(ctx, claims, req.Msg)
 	}
 
 	// Get existing secret to check RBAC

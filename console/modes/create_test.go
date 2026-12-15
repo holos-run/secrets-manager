@@ -177,8 +177,15 @@ func TestCreateAsPerson(t *testing.T) {
 		wantCode(t, bob, err, connect.CodePermissionDenied, "requires organization creator")
 		_, err = createOrg(gina, uniqueName("o"))
 		wantCode(t, gina, err, connect.CodePermissionDenied, "requires organization creator")
-		_, err = createOrg(alice, uniqueName("o"), &consolev1.ShareGrant{Principal: bob, Role: consolev1.Role_ROLE_VIEWER})
-		wantCode(t, alice, err, connect.CodeFailedPrecondition, bob)
+		// Its grants wait for the controller to bind her owner: share it
+		// again once it is set up.
+		resp, err = createOrg(alice, uniqueName("o"), &consolev1.ShareGrant{Principal: alice, Role: consolev1.Role_ROLE_OWNER},
+			&consolev1.ShareGrant{Principal: bob, Role: consolev1.Role_ROLE_VIEWER})
+		must(t, err)
+		want := map[string]consolev1.GrantState{alice: consolev1.GrantState_GRANT_STATE_SKIPPED, bob: consolev1.GrantState_GRANT_STATE_PENDING}
+		if got := grantState(resp.UserGrantResults); !resp.Pending || !equalStates(got, want) {
+			t.Errorf("grants = %v, pending %v; want %v, pending", got, resp.Pending, want)
+		}
 	})
 
 	t.Run("project pending", func(t *testing.T) {
@@ -251,11 +258,17 @@ func TestCreateAsPerson(t *testing.T) {
 	})
 
 	t.Run("organization finished within the wait", func(t *testing.T) {
-		resp, err := createOrg(alice, uniqueName("o"))
+		name := uniqueName("o")
+		resp, err := createOrg(alice, name, &consolev1.ShareGrant{Principal: bob, Role: consolev1.Role_ROLE_VIEWER})
 		must(t, err)
 		if resp.Pending || resp.Organization.GetUserRole() != rbac.RoleOwner {
 			t.Errorf("response = %v, want alice its owner", resp)
 		}
+		// Once she is its owner, she writes its grants.
+		if got := grantState(resp.UserGrantResults); got[bob] != consolev1.GrantState_GRANT_STATE_WRITTEN {
+			t.Errorf("grants = %v, want bob written", got)
+		}
+		managedBinding(t, testResolver.OrgNamespace(name), bindings.GrantBindingName("holos-org-viewer", userSubject(bob)))
 	})
 
 	t.Run("project finished", func(t *testing.T) {
@@ -268,6 +281,23 @@ func TestCreateAsPerson(t *testing.T) {
 		// created.
 		_, err = createProject(alice, org)
 		wantCode(t, alice, err, connect.CodeAlreadyExists, "already exists")
+	})
+
+	t.Run("project finished within the wait", func(t *testing.T) {
+		name := uniqueName("p")
+		resp, err := c.projects.CreateProject(as(alice), connect.NewRequest(&consolev1.CreateProjectRequest{
+			Name: name, Organization: f.org,
+			RoleGrants: []*consolev1.ShareGrant{{Principal: platform, Role: consolev1.Role_ROLE_EDITOR}},
+		}))
+		must(t, err)
+		if resp.Msg.Pending || resp.Msg.Project.GetUserRole() != rbac.RoleOwner {
+			t.Errorf("response = %v, want alice its owner", resp.Msg)
+		}
+		if got := grantState(resp.Msg.RoleGrantResults); got[platform] != consolev1.GrantState_GRANT_STATE_WRITTEN {
+			t.Errorf("grants = %v, want Platform written", got)
+		}
+		group := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:platform"}
+		managedBinding(t, testResolver.ProjectNamespace(name), bindings.GrantBindingName("holos-project-editor", group))
 	})
 
 	t.Run("secret grants finished", func(t *testing.T) {

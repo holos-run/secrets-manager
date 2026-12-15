@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -346,3 +347,26 @@ func unix(t time.Time) *int64 {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+// Read returns the user and role grants of a target as the person, as the
+// API shows them, or hidden true, and none, if the API server does not let
+// the person list them: only those who may share the target see who else
+// has access.
+func (c *Config) Read(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface, t Target) (users, roles []*consolev1.ShareGrant, hidden bool, err error) {
+	objs, err := List(ctx, cs, dyn, t.Namespace)
+	if Hidden(err) {
+		return nil, nil, true, nil
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	users, roles = Proto(c.Grants(objs, t))
+	return users, roles, false, nil
+}
+
+// Hidden reports whether an error of List is the API server's refusal to
+// let the person list the grants of a Namespace: a Forbidden of its
+// authorizer, not of the holos-authenticator Backend, which is no Status.
+func Hidden(err error) bool {
+	return apierrors.IsForbidden(err) && !apierrors.HasStatusCause(err, metav1.CauseTypeUnexpectedServerResponse)
+}

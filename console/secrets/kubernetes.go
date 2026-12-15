@@ -18,8 +18,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
+	"github.com/holos-run/secrets-manager/console/sharing"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
@@ -43,12 +45,6 @@ const (
 	needOwner  = "project owner"
 )
 
-// errSharingUnavailable is the answer to a request to share a Secret in the
-// kubernetes mode: a grant there is a RoleBinding, which the console does
-// not write yet.
-var errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
-	errors.New("sharing a Secret from the console is not available in the kubernetes authorization mode yet: project owners grant access with RoleBindings"))
-
 // asPerson returns the person's client and a K8sClient that calls the API
 // as them.
 func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClient, error) {
@@ -66,9 +62,13 @@ func (h *Handler) scope(project string) authz.Scope {
 	return authz.Scope{Namespace: h.k8s.Resolver.ProjectNamespace(project), Name: fmt.Sprintf("project %q", project)}
 }
 
-// listSecretsAsPerson lists the project's holos Secrets as the person.
+// listSecretsAsPerson lists the project's holos Secrets as the person, with
+// the person's role on each: their project role, which reaches every Secret
+// of the project, or a viewer's, for one who lists them by another role.
+// Those who may list the project's RoleBindings, its owners, see each
+// Secret's grants; anyone else sees none, with grants_hidden.
 func (h *Handler) listSecretsAsPerson(ctx context.Context, claims *rpc.Claims, project string) (*connect.Response[consolev1.ListSecretsResponse], error) {
-	_, k8s, err := h.asPerson(ctx)
+	cs, k8s, err := h.asPerson(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -76,10 +76,33 @@ func (h *Handler) listSecretsAsPerson(ctx context.Context, claims *rpc.Claims, p
 	if err != nil {
 		return nil, authz.KubeError(err, h.scope(project), fmt.Sprintf("project %q", project), needViewer)
 	}
+	namespace := h.k8s.Resolver.ProjectNamespace(project)
+	role := rbac.RoleViewer
+	if len(list.Items) > 0 {
+		if role, err = h.authz.Reviews.ProjectRole(ctx, cs, namespace); err != nil {
+			return nil, authz.KubeError(err, h.scope(project), fmt.Sprintf("project %q", project), needViewer)
+		}
+		role = max(role, rbac.RoleViewer)
+	}
+	var objs *sharing.Objects
+	if role == rbac.RoleOwner {
+		dyn, err := h.authz.Dynamic(ctx)
+		if err != nil {
+			return nil, err
+		}
+		objs, err = sharing.List(ctx, cs, dyn, namespace)
+		if err != nil && !sharing.Hidden(err) {
+			return nil, authz.KubeError(err, h.scope(project), fmt.Sprintf("project %q", project), needOwner)
+		}
+	}
+	cfg := h.sharing()
 	secrets := make([]*consolev1.SecretMetadata, 0, len(list.Items))
 	for i := range list.Items {
 		secret := &list.Items[i]
-		md := &consolev1.SecretMetadata{Name: secret.Name, Accessible: true}
+		md := &consolev1.SecretMetadata{Name: secret.Name, Accessible: true, UserRole: consolev1.Role(role), GrantsHidden: objs == nil}
+		if objs != nil {
+			md.UserGrants, md.RoleGrants = sharing.Proto(cfg.Grants(objs, sharing.Target{Namespace: namespace, Secret: secret}))
+		}
 		if desc := GetDescription(h.k8s.Resolver, secret); desc != "" {
 			md.Description = &desc
 		}
@@ -99,6 +122,79 @@ func (h *Handler) listSecretsAsPerson(ctx context.Context, claims *rpc.Claims, p
 		slog.Int("total", len(secrets)),
 	)
 	return connect.NewResponse(&consolev1.ListSecretsResponse{Secrets: secrets}), nil
+}
+
+func (h *Handler) sharing() sharing.Config {
+	return sharing.Config{Resolver: h.k8s.Resolver, SubjectPrefix: h.authz.SubjectPrefix}
+}
+
+// updateSharingAsPerson saves the grants of a Secret as the person, as
+// RoleBindings of its per-secret Roles and ScheduledGrants of them
+// (sharing.Writer.Save): those who may list and write the project's
+// RoleBindings, its owners, may. An editor of the Secret may not: a
+// per-secret Role grants no RoleBinding. Each grant succeeds or fails
+// alone.
+func (h *Handler) updateSharingAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateSharingRequest) (*connect.Response[consolev1.UpdateSharingResponse], error) {
+	cs, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dyn, err := h.authz.Dynamic(ctx)
+	if err != nil {
+		return nil, err
+	}
+	denied := func(err error) error {
+		err = authz.KubeError(err, h.scope(msg.Project), secretName(msg.Name), needOwner)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			slog.WarnContext(ctx, "sharing update denied",
+				slog.String("action", "sharing_update_denied"),
+				slog.String("resource_type", auditResourceType),
+				slog.String("authorization_mode", string(authz.ModeKubernetes)),
+				slog.String("secret", msg.Name),
+				slog.String("project", msg.Project),
+				slog.String("sub", claims.Sub),
+				slog.String("email", claims.Email),
+			)
+		}
+		return err
+	}
+	secret, err := k8s.GetManagedSecret(ctx, msg.Project, msg.Name)
+	if err != nil {
+		return nil, denied(err)
+	}
+	objs, err := sharing.List(ctx, cs, dyn, secret.Namespace)
+	if err != nil {
+		return nil, denied(err)
+	}
+	w := h.newGrantWriter(cs, dyn, claims, secret, msg.Project, time.Now(), false).w
+	users, roles := w.Save(ctx, msg.UserGrants, msg.RoleGrants, w.Grants(objs, w.Target))
+	slog.InfoContext(ctx, "sharing updated",
+		slog.String("action", "sharing_update"),
+		slog.String("resource_type", auditResourceType),
+		slog.String("authorization_mode", string(authz.ModeKubernetes)),
+		slog.String("secret", msg.Name),
+		slog.String("project", msg.Project),
+		slog.String("sub", claims.Sub),
+		slog.String("email", claims.Email),
+	)
+
+	md := &consolev1.SecretMetadata{Name: secret.Name, Accessible: true, UserRole: consolev1.Role_ROLE_OWNER}
+	if desc := GetDescription(h.k8s.Resolver, secret); desc != "" {
+		md.Description = &desc
+	}
+	if u := GetURL(h.k8s.Resolver, secret); u != "" {
+		md.Url = &u
+	}
+	cfg := h.sharing()
+	md.UserGrants, md.RoleGrants, md.GrantsHidden, err = cfg.Read(ctx, cs, dyn, w.Target)
+	if err != nil {
+		return nil, authz.KubeError(err, h.scope(msg.Project), secretName(msg.Name), needOwner)
+	}
+	return connect.NewResponse(&consolev1.UpdateSharingResponse{
+		Metadata:         md,
+		UserGrantResults: users,
+		RoleGrantResults: roles,
+	}), nil
 }
 
 // getSecretAsPerson gets a Secret as the person: a project viewer, or a
@@ -266,24 +362,6 @@ func (h *Handler) defaultGrantsAsPerson(ctx context.Context, cs kubernetes.Inter
 	}
 	roles, err = parseGrants(namespace.Annotations, h.k8s.Resolver.DefaultShareRolesAnnotation())
 	return users, roles, err
-}
-
-// OtherGrants returns the principals of the grants of a create request
-// other than the creator's own user grant, which the controller's owner
-// binding of the creator holds: the grants an organization or project
-// cannot carry at create in the kubernetes mode, where sharing it is a
-// RoleBinding its owners write.
-func OtherGrants(creator string, users, roles []*consolev1.ShareGrant) []string {
-	var other []string
-	for _, g := range users {
-		if !strings.EqualFold(g.Principal, creator) {
-			other = append(other, g.Principal)
-		}
-	}
-	for _, g := range roles {
-		other = append(other, "role "+g.Principal)
-	}
-	return other
 }
 
 // containsGrant reports whether grants hold g: the same principal, without

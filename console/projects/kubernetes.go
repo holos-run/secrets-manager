@@ -6,18 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
-	"github.com/holos-run/secrets-manager/console/secrets"
+	"github.com/holos-run/secrets-manager/console/sharing"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
@@ -62,7 +63,10 @@ func (h *Handler) listProjectsAsPerson(ctx context.Context, claims *rpc.Claims, 
 		if roles[i] == rbac.RoleUnspecified {
 			continue
 		}
-		result = append(result, h.buildProject(ns, nil, nil, roles[i]))
+		p := h.buildProject(ns, nil, nil, roles[i])
+		// A list shows no grants: only GetProject reads them, for an owner.
+		p.GrantsHidden = true
+		result = append(result, p)
 	}
 
 	slog.InfoContext(ctx, "projects listed",
@@ -84,14 +88,6 @@ const (
 	needOrgOwner = "organization owner"
 )
 
-var (
-	// errSharingUnavailable is the answer to a request to share a project in
-	// the kubernetes mode: a grant there is a RoleBinding, which the console
-	// does not write yet.
-	errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
-		errors.New("sharing a project from the console is not available in the kubernetes authorization mode yet: project owners grant access with RoleBindings"))
-)
-
 func projectName(name string) string { return fmt.Sprintf("project %q", name) }
 
 // scope is the Namespace of a project, as KubeError shows it to the person.
@@ -107,6 +103,87 @@ func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClien
 		return nil, nil, err
 	}
 	return cs, NewK8sClient(cs, h.k8s.Resolver), nil
+}
+
+// writer returns the writer of the grants of a project as the person.
+func (h *Handler) writer(cs kubernetes.Interface, dyn dynamic.Interface, claims *rpc.Claims, name string) *sharing.Writer {
+	return &sharing.Writer{
+		Config:  h.sharing(),
+		CS:      cs,
+		Dynamic: dyn,
+		Target:  sharing.Target{Namespace: h.k8s.Resolver.ProjectNamespace(name)},
+		Scope:   h.scope(name),
+		Need:    needOwner,
+		Now:     time.Now(),
+		Action:  "project_grant",
+		Audit: []slog.Attr{
+			slog.String("resource_type", auditResourceType),
+			slog.String("project", name),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+		},
+	}
+}
+
+func (h *Handler) sharing() sharing.Config {
+	return sharing.Config{Resolver: h.k8s.Resolver, SubjectPrefix: h.authz.SubjectPrefix}
+}
+
+// withGrants sets the grants of a project as the person reads them: every
+// grant for those who may list its RoleBindings, its owners, and none, with
+// grants_hidden, for anyone else.
+func (h *Handler) withGrants(ctx context.Context, p *consolev1.Project, cs kubernetes.Interface, name string) error {
+	dyn, err := h.authz.Dynamic(ctx)
+	if err != nil {
+		return err
+	}
+	target := sharing.Target{Namespace: h.k8s.Resolver.ProjectNamespace(name)}
+	cfg := h.sharing()
+	p.UserGrants, p.RoleGrants, p.GrantsHidden, err = cfg.Read(ctx, cs, dyn, target)
+	if err != nil {
+		return authz.KubeError(err, h.scope(name), projectName(name), needOwner)
+	}
+	return nil
+}
+
+// updateProjectSharingAsPerson saves the grants of a project as the person,
+// as RoleBindings and ScheduledGrants (sharing.Writer.Save): those who may
+// list and write its RoleBindings, its owners, may. Each grant succeeds or
+// fails alone.
+func (h *Handler) updateProjectSharingAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateProjectSharingRequest) (*connect.Response[consolev1.UpdateProjectSharingResponse], error) {
+	ns, role, err := h.getProjectAsPerson(ctx, claims, msg.Name, "project_read")
+	if err != nil {
+		return nil, err
+	}
+	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dyn, err := h.authz.Dynamic(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := h.writer(cs, dyn, claims, msg.Name)
+	objs, err := sharing.List(ctx, cs, dyn, ns.Name)
+	if err != nil {
+		err = authz.KubeError(err, h.scope(msg.Name), projectName(msg.Name), needOwner)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			h.audit(ctx, slog.LevelWarn, "project sharing update denied", "project_sharing_denied", claims, msg.Name, GetOrganization(h.k8s.Resolver, ns))
+		}
+		return nil, err
+	}
+	users, roles := w.Save(ctx, msg.UserGrants, msg.RoleGrants, w.Grants(objs, w.Target))
+	h.audit(ctx, slog.LevelInfo, "project sharing updated", "project_sharing_update", claims, msg.Name, GetOrganization(h.k8s.Resolver, ns))
+
+	p := h.buildProject(ns, nil, nil, role)
+	if err := h.withGrants(ctx, p, cs, msg.Name); err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&consolev1.UpdateProjectSharingResponse{
+		Project:          p,
+		UserGrantResults: users,
+		RoleGrantResults: roles,
+	}), nil
 }
 
 // getProjectAsPerson gets a project Namespace as the person, and their role
@@ -206,8 +283,9 @@ func (h *Handler) deleteProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 // person's user name, as the Namespace admission policy requires. RBAC
 // decides who may: holders of create namespaces (holos-namespace-creator)
 // who own the organization, that is hold create projects.secrets.holos.run
-// in its Namespace (holos-org-owner). The request may name no grant but the
-// creator's own: sharing a project is a RoleBinding its owners write.
+// in its Namespace (holos-org-owner). The grants of the request other than
+// the creator's own are RoleBindings the person writes once they are owner;
+// while the create is pending, they are pending too.
 //
 // The controller then binds the creator holos-project-owner. The console
 // waits for the person to hold the owner tier, up to the Authorizer's
@@ -221,12 +299,11 @@ func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 	if msg.Organization == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("organization is required"))
 	}
-	if other := secrets.OtherGrants(claims.Email, msg.UserGrants, msg.RoleGrants); len(other) > 0 {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
-			"sharing a new project with %s is not available in the kubernetes authorization mode yet: create it without them, then grant access with a RoleBinding as its owner",
-			strings.Join(other, ", ")))
-	}
 	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dyn, err := h.authz.Dynamic(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -271,10 +348,13 @@ func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 		h.authz.Reviews.Pending(ctx, created.Name)
 	}
 	h.audit(ctx, slog.LevelInfo, logMsg, action, claims, msg.Name, msg.Organization)
+	users, roles := h.writer(cs, dyn, claims, msg.Name).Create(ctx, claims.Email, msg.UserGrants, msg.RoleGrants, owner)
 	return connect.NewResponse(&consolev1.CreateProjectResponse{
-		Name:    msg.Name,
-		Project: h.buildProject(created, nil, nil, role),
-		Pending: !owner,
+		Name:             msg.Name,
+		Project:          h.buildProject(created, nil, nil, role),
+		Pending:          !owner,
+		UserGrantResults: users,
+		RoleGrantResults: roles,
 	}), nil
 }
 

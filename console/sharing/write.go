@@ -501,3 +501,40 @@ func (w *Writer) audit(ctx context.Context, msg, action string, ref rbacv1.RoleR
 	}, w.Audit...)
 	slog.LogAttrs(ctx, slog.LevelInfo, msg, attrs...)
 }
+
+// The messages of the grants of a new organization or project.
+const (
+	MsgCreator      = "the creator, whom the controller binds owner"
+	MsgOwnerPending = "waiting for the controller to make the creator its owner; share it again once it is set up"
+)
+
+// Create writes the grants of the request that creates an organization or
+// project, the target, as its creator: owner is whether the controller has
+// bound them owner yet. The creator's own grant is skipped, as their owner
+// binding holds it. Until they are owner they may write no RoleBinding
+// there, so the other grants stay pending, and the person shares the
+// target again once it is set up. Each grant succeeds or fails alone.
+func (w *Writer) Create(ctx context.Context, creator string, users, roles []*consolev1.ShareGrant, owner bool) (userResults, roleResults []*consolev1.GrantResult) {
+	var changes []*Change
+	add := func(kind string, sg *consolev1.ShareGrant) *consolev1.GrantResult {
+		if kind == rbacv1.UserKind && strings.EqualFold(sg.Principal, creator) {
+			return &consolev1.GrantResult{Grant: sg, State: consolev1.GrantState_GRANT_STATE_SKIPPED, Message: MsgCreator}
+		}
+		c := w.Change(kind, sg)
+		if c.Pending() {
+			changes = append(changes, c)
+			c.Result.Message = MsgOwnerPending
+		}
+		return c.Result
+	}
+	for _, sg := range users {
+		userResults = append(userResults, add(rbacv1.UserKind, sg))
+	}
+	for _, sg := range roles {
+		roleResults = append(roleResults, add(rbacv1.GroupKind, sg))
+	}
+	if owner {
+		w.Write(ctx, changes, 0)
+	}
+	return userResults, roleResults
+}

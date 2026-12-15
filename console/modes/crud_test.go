@@ -214,12 +214,6 @@ func TestSecretsAsPerson(t *testing.T) {
 		}
 	})
 
-	t.Run("sharing", func(t *testing.T) {
-		_, err := c.secrets.UpdateSharing(as(alice), connect.NewRequest(&consolev1.UpdateSharingRequest{
-			Project: f.project, Name: "api", UserGrants: []*consolev1.ShareGrant{{Principal: carol, Role: consolev1.Role_ROLE_VIEWER}},
-		}))
-		wantCode(t, alice, err, connect.CodeFailedPrecondition, "RoleBinding")
-	})
 }
 
 func TestProjectsAsPerson(t *testing.T) {
@@ -283,11 +277,6 @@ func TestProjectsAsPerson(t *testing.T) {
 		}
 	})
 
-	t.Run("sharing", func(t *testing.T) {
-		_, err := c.projects.UpdateProjectSharing(as(alice), connect.NewRequest(&consolev1.UpdateProjectSharingRequest{Name: f.project}))
-		wantCode(t, alice, err, connect.CodeFailedPrecondition, "RoleBinding")
-	})
-
 	t.Run("delete", func(t *testing.T) {
 		for _, person := range []string{bob, carol} {
 			_, err := c.projects.DeleteProject(as(person), connect.NewRequest(&consolev1.DeleteProjectRequest{Name: f.project}))
@@ -349,10 +338,5 @@ func TestOrganizationsAsPerson(t *testing.T) {
 		wantCode(t, bob, err, connect.CodePermissionDenied, "requires organization owner")
 		_, err = c.organizations.DeleteOrganization(as(alice), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: empty}))
 		must(t, err)
-	})
-
-	t.Run("sharing", func(t *testing.T) {
-		_, err := c.organizations.UpdateOrganizationSharing(as(alice), connect.NewRequest(&consolev1.UpdateOrganizationSharingRequest{Name: f.org}))
-		wantCode(t, alice, err, connect.CodeFailedPrecondition, "RoleBinding")
 	})
 }
