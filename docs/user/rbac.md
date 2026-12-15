@@ -267,9 +267,19 @@ and its name as the RoleBinding has it.
   because that person no longer holds the role, owners see it read-only,
   marked not in force with the reason, and sharing the same grant again
   fails until the ScheduledGrant is deleted, for example with `kubectl`.
-- Changing the expiration of an existing grant deletes its RoleBinding and
-  writes a new one, as owners may not modify RoleBindings. The grant is
-  missing for that moment.
+- Changing the expiration of an existing grant changes the
+  `holos.run/expires` annotation of its RoleBinding in place, so the grant
+  is never missing. Owners may change a holos RoleBinding only in that
+  annotation: an admission policy refuses any other change to one, so
+  remove the grant and share it again instead.
+
+### Removing your own access
+
+Owners may remove any grant, their own too. The console removes your own
+grants last in a save, but nothing keeps a last owner: if you remove the
+grant that makes you an owner, you lose that access when the save ends,
+and the console shows the role you still hold. Another owner, or a
+cluster administrator, can give it back.
 
 ### New organizations and projects
 
