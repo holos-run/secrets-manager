@@ -156,10 +156,10 @@ The paths in this section are relative to `frontend/`.
 | `src/components/secret-data-grid.test.tsx` | Secret key-value editing, masking, timed reveals, trailing newlines, and copy feedback |
 | `src/components/secret-page-actions.test.tsx` | Secret view/edit action availability and accessible labels |
 | `src/components/secret-page-state.test.tsx` | Secret detail loading and error states |
-| `src/components/sharing-panel.test.tsx` | Grant display, edit mode, save, cancel, and time bounds |
+| `src/components/sharing-panel.test.tsx` | Grant display, read-only and hidden grants, edit mode, save, per-grant outcomes, cancel, and time bounds |
 | `src/components/view-mode-toggle.test.tsx` | Data/Resource and Claims/Raw tab behavior |
 | `src/lib/app-config.test.ts` | Runtime application-name configuration and default branding |
-| `src/lib/isOwner.test.ts` | RBAC owner check logic |
+| `src/lib/grant-outcomes.test.ts` | Per-grant results of a sharing save and its toast |
 | `src/lib/org-context.test.tsx` | Organization context persistence, reset, and filtering |
 | `src/lib/project-context.test.tsx` | Project context persistence, reset, and filtering |
 | `src/lib/slug.test.ts` | Slug generation from display names |
@@ -186,7 +186,9 @@ The paths in this section are relative to `frontend/`.
 | `e2e/auth.spec.ts` | Full embedded-Dex OIDC login and redirect flow |
 | `e2e/branding.spec.ts` | Runtime product-name branding |
 | `e2e/create-dialogs.spec.ts` | Organization, project, and secret creation dialogs |
+| `e2e/finishing-setup.spec.ts` | Create dialogs while a kubernetes-mode create is pending, with stubbed RPCs |
 | `e2e/navigation.spec.ts` | Authenticated sidebar overflow, vertical scrolling, and resource navigation |
 | `e2e/org-settings.spec.ts` | Kubernetes-backed organization settings workflow |
 | `e2e/secrets.spec.ts` | Kubernetes-backed secret CRUD, masking, reveal, and copy behavior |
+| `e2e/sharing.spec.ts` | Kubernetes-mode sharing: read-only grants, per-grant failures, and an editor's own role, with stubbed RPCs |
 | `e2e/visual-refresh.spec.ts` | Post-refresh page hierarchy, tabs, table controls, and responsive layout |
