@@ -120,16 +120,18 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 	}
 
 	rebuilt := map[grantKey]secrets.AnnotationGrant{}
-	add := func(object string, ref rbacv1.RoleRef, subjects []rbacv1.Subject, nbf *int64, exp *int64) {
+	// add adds the grants of a RoleBinding or ScheduledGrant; after is what
+	// becomes of one the annotations cannot hold.
+	add := func(object, after string, ref rbacv1.RoleRef, subjects []rbacv1.Subject, nbf *int64, exp *int64) {
 		secret, role, reason := c.roleOf(t, ref, secretOfRole)
 		if reason != "" {
-			rv.find(Finding{Object: object, Role: ref.Name, Action: Skipped, Reason: reason})
+			rv.find(Finding{Object: object, Role: ref.Name, Action: Skipped, Reason: reason + "; " + after})
 			return
 		}
 		for _, s := range subjects {
 			annotation, principal, reason := c.principalOf(s)
 			if reason != "" {
-				rv.find(Finding{Object: object, Principal: s.Name, Role: ref.Name, Action: Skipped, Reason: reason})
+				rv.find(Finding{Object: object, Principal: s.Name, Role: ref.Name, Action: Skipped, Reason: reason + "; " + after})
 				continue
 			}
 			k := grantKey{secret: secret, annotation: annotation, principal: strings.ToLower(principal)}
@@ -150,16 +152,23 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 
 	for i := range bindings {
 		rb := &bindings[i]
-		if rb.Namespace != ns.Name || !rb.DeletionTimestamp.IsZero() || !holosRoleRef(rb.RoleRef) {
+		if rb.Namespace != ns.Name || !rb.DeletionTimestamp.IsZero() {
 			continue
 		}
 		object := "RoleBinding " + rb.Namespace + "/" + rb.Name
+		after := c.afterRollback(rb)
+		if !holosRoleRef(rb.RoleRef) {
+			rv.find(Finding{Object: object, Role: rb.RoleRef.Name, Action: Skipped,
+				Reason: fmt.Sprintf("%s %s is not a holos role; %s", rb.RoleRef.Kind, rb.RoleRef.Name, after)})
+			continue
+		}
 		var exp *int64
 		if value, ok := rb.Annotations[c.ExpiresAnnotation()]; ok {
 			e, err := time.Parse(time.RFC3339, value)
 			if err != nil {
+				// The ExpiryReconciler never deletes it either.
 				rv.find(Finding{Object: object, Role: rb.RoleRef.Name, Action: Skipped,
-					Reason: fmt.Sprintf("the %s annotation is not an RFC 3339 time: %v", c.ExpiresAnnotation(), err)})
+					Reason: fmt.Sprintf("the %s annotation is not an RFC 3339 time: %v; %s", c.ExpiresAnnotation(), err, after)})
 				continue
 			}
 			if !e.After(now) {
@@ -168,7 +177,7 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 			}
 			exp = ptrTo(e.Unix())
 		}
-		add(object, rb.RoleRef, rb.Subjects, nil, exp)
+		add(object, after, rb.RoleRef, rb.Subjects, nil, exp)
 	}
 	for i := range grants {
 		sg := &grants[i]
@@ -192,7 +201,8 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 			}
 			exp = ptrTo(sg.Spec.Expires.Unix())
 		}
-		add(object, sg.Spec.RoleRef, []rbacv1.Subject{sg.Spec.Subject}, ptrTo(sg.Spec.NotBefore.Unix()), exp)
+		add(object, "the conversion deletes it in the shadow mode", sg.Spec.RoleRef, []rbacv1.Subject{sg.Spec.Subject},
+			ptrTo(sg.Spec.NotBefore.Unix()), exp)
 	}
 
 	objects := []AnnotationChange{{Kind: "Namespace", Name: ns.Name, ResourceVersion: ns.ResourceVersion}}
@@ -322,6 +332,16 @@ func (c *Converter) roleOf(t string, ref rbacv1.RoleRef, secretOfRole map[string
 		return "", "", fmt.Sprintf("%s is not a role of a Namespace of type %s", ref.Name, t)
 	}
 	return "", role, ""
+}
+
+// afterRollback returns what becomes, after the rollback, of a RoleBinding
+// the annotations cannot hold: the conversion deletes one of the migration
+// source in the shadow mode, and any other stays.
+func (c *Converter) afterRollback(rb *rbacv1.RoleBinding) string {
+	if c.isMigrationBinding(rb) {
+		return "the conversion deletes it in the shadow mode"
+	}
+	return "it stays in force after the rollback, and the annotations do not show it"
 }
 
 // principalOf returns the share annotation and the principal of a subject,

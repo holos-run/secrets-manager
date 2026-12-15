@@ -217,6 +217,18 @@ func TestReverse(t *testing.T) {
 				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
 			},
 			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "kubectl-edit"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "edit"},
+				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "bad-expiry", Annotations: map[string]string{
+					domain + "/expires": "tomorrow",
+				}},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+			{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "org-role"},
 				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-owner"},
 				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
@@ -238,9 +250,19 @@ func TestReverse(t *testing.T) {
 		if slices.ContainsFunc(got, func(g secrets.AnnotationGrant) bool { return g.Principal == "frank@example.com" }) {
 			t.Errorf("want frank given nothing, got %v", got)
 		}
-		for _, want := range []string{"ServiceAccount is not a User or Group", "system:authenticated", "expired at", "no holos Secret", "is not a role of a Namespace of type project"} {
+		for _, want := range []string{"ServiceAccount is not a User or Group", "system:authenticated", "expired at", "no holos Secret",
+			"is not a role of a Namespace of type project", "ClusterRole edit is not a holos role", "not an RFC 3339 time"} {
 			if !hasFinding(rv, Skipped, want) {
 				t.Errorf("want a finding %q, got %v", want, rv.Findings)
+			}
+		}
+		// Every binding the annotations cannot hold, but the expired one,
+		// stays in force after the rollback, and says so.
+		for _, name := range []string{"robot", "orphan", "kubectl-edit", "bad-expiry", "org-role"} {
+			if !hasFinding(rv, Skipped, "RoleBinding holos-prj-api/"+name) || !slices.ContainsFunc(rv.Findings, func(f Finding) bool {
+				return strings.Contains(f.Object, "/"+name) && strings.Contains(f.Reason, "stays in force after the rollback")
+			}) {
+				t.Errorf("want %s reported in force after the rollback, got %v", name, rv.Findings)
 			}
 		}
 	})

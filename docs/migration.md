@@ -242,8 +242,12 @@ Kubernetes API from `notBefore`, of the ScheduledGrant's source, so the
 conversion never prunes it; an owner cancels it by deleting it.
 
 A RoleBinding past its expiry, a subject that is not a
-person, a role of the wrong Namespace type, or a per-secret Role of no holos
-Secret is skipped. A principal holds one grant of an annotation: of two, the
+person, a role that is not a holos role (such as `edit` or `admin`), a role
+of the wrong Namespace type, a per-secret Role of no holos Secret, or an
+`expires` that is not an RFC 3339 time is skipped and reported. Each such
+binding but the expired one stays in force after the rollback, unless it is
+of the migration source, which the conversion deletes; the report says which,
+as the annotations, and so the console, do not show it. A principal holds one grant of an annotation: of two, the
 higher role, then the one that starts first and ends last.
 
 A grant of the annotations that RBAC holds as it was converted is kept as
