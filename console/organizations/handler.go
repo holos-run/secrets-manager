@@ -106,6 +106,13 @@ func (h *Handler) GetOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		ns, role, err := h.getOrganizationAsPerson(ctx, claims, req.Msg.Name, "organization_read")
+		if err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(&consolev1.GetOrganizationResponse{Organization: buildOrganization(h.k8s, ns, nil, nil, role)}), nil
+	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)
 	if err != nil {
@@ -157,6 +164,9 @@ func (h *Handler) CreateOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return nil, errCreateUnavailable
+	}
 
 	// Implicit grant: all authenticated principals can create orgs unless disabled.
 	// Explicit grants via --org-creator-users/--org-creator-roles always apply.
@@ -206,6 +216,9 @@ func (h *Handler) UpdateOrganization(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.updateOrganizationAsPerson(ctx, claims, req.Msg)
 	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)
@@ -258,6 +271,9 @@ func (h *Handler) DeleteOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.deleteOrganizationAsPerson(ctx, claims, req.Msg.Name)
+	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)
 	if err != nil {
@@ -281,15 +297,8 @@ func (h *Handler) DeleteOrganization(
 		return nil, err
 	}
 
-	if h.projectLister != nil {
-		projects, err := h.projectLister.ListProjects(ctx, req.Msg.Name)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("checking for linked projects: %w", err))
-		}
-		if len(projects) > 0 {
-			return nil, connect.NewError(connect.CodeFailedPrecondition,
-				fmt.Errorf("cannot delete organization %q: %d linked project(s) must be deleted first", req.Msg.Name, len(projects)))
-		}
+	if err := h.checkNoProjects(ctx, req.Msg.Name); err != nil {
+		return nil, err
 	}
 
 	if err := h.k8s.DeleteOrganization(ctx, req.Msg.Name); err != nil {
@@ -319,6 +328,9 @@ func (h *Handler) UpdateOrganizationSharing(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return nil, errSharingUnavailable
 	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)
@@ -383,6 +395,9 @@ func (h *Handler) GetOrganizationRaw(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.getOrganizationRawAsPerson(ctx, claims, req.Msg.Name)
+	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)
 	if err != nil {
@@ -426,6 +441,22 @@ func (h *Handler) GetOrganizationRaw(
 	return connect.NewResponse(&consolev1.GetOrganizationRawResponse{
 		Raw: string(raw),
 	}), nil
+}
+
+// checkNoProjects refuses to delete an organization that has projects.
+func (h *Handler) checkNoProjects(ctx context.Context, org string) error {
+	if h.projectLister == nil {
+		return nil
+	}
+	projects, err := h.projectLister.ListProjects(ctx, org)
+	if err != nil {
+		return connect.NewError(connect.CodeInternal, fmt.Errorf("checking for linked projects: %w", err))
+	}
+	if len(projects) > 0 {
+		return connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("cannot delete organization %q: %d linked project(s) must be deleted first", org, len(projects)))
+	}
+	return nil
 }
 
 // isOrgCreator checks whether the caller is authorized to create organizations

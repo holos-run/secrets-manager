@@ -1,0 +1,151 @@
+package modes_test
+
+import (
+	"context"
+	"testing"
+
+	"connectrpc.com/connect"
+	"k8s.io/utils/ptr"
+
+	"github.com/holos-run/secrets-manager/console/authz"
+	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
+)
+
+// decision is one request a person makes, and its outcome in each mode. The
+// shadow mode decides as the annotations mode does.
+type decision struct {
+	name   string
+	person string
+	call   func(ctx context.Context, c *console, f *fixture) error
+	// annotations and kubernetes are the codes of the outcome in each mode;
+	// connect.Code(0) is success.
+	annotations, kubernetes connect.Code
+}
+
+var decisions = []decision{
+	{
+		name: "project viewer reads a Secret", person: carol,
+		call:        getSecret("db"),
+		annotations: connect.CodePermissionDenied, kubernetes: 0,
+	},
+	{name: "secret owner reads it", person: dave, call: getSecret("db")},
+	{
+		name: "secret owner reads another", person: dave, call: getSecret("api"),
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{name: "project editor updates a Secret", person: bob, call: updateSecret("db")},
+	{name: "secret owner updates it", person: dave, call: updateSecret("db")},
+	{
+		name: "project viewer updates a Secret", person: carol, call: updateSecret("db"),
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "secret owner deletes it", person: dave, call: deleteSecret("db"),
+		annotations: 0, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "project editor deletes a Secret", person: bob, call: deleteSecret("db"),
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{name: "project owner deletes a Secret", person: alice, call: deleteSecret("db")},
+	{
+		name: "project editor updates the project", person: bob,
+		call: func(ctx context.Context, c *console, f *fixture) error {
+			_, err := c.projects.UpdateProject(ctx, connect.NewRequest(&consolev1.UpdateProjectRequest{Name: f.project, Description: ptr.To("changed")}))
+			return err
+		},
+		annotations: 0, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "project owner deletes the project", person: alice,
+		call: func(ctx context.Context, c *console, f *fixture) error {
+			_, err := c.projects.DeleteProject(ctx, connect.NewRequest(&consolev1.DeleteProjectRequest{Name: f.project}))
+			return err
+		},
+		annotations: 0, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "a stranger gets the project", person: gina,
+		call: func(ctx context.Context, c *console, f *fixture) error {
+			_, err := c.projects.GetProject(ctx, connect.NewRequest(&consolev1.GetProjectRequest{Name: f.project}))
+			return err
+		},
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "organization editor updates it", person: bob,
+		call: updateOrganization,
+	},
+	{
+		name: "organization viewer updates it", person: carol,
+		call:        updateOrganization,
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "secret owner shares it", person: dave,
+		call: func(ctx context.Context, c *console, f *fixture) error {
+			_, err := c.secrets.UpdateSharing(ctx, connect.NewRequest(&consolev1.UpdateSharingRequest{
+				Project: f.project, Name: "db",
+				UserGrants: []*consolev1.ShareGrant{{Principal: dave, Role: consolev1.Role_ROLE_OWNER}},
+			}))
+			return err
+		},
+		annotations: 0, kubernetes: connect.CodeFailedPrecondition,
+	},
+}
+
+func getSecret(name string) func(context.Context, *console, *fixture) error {
+	return func(ctx context.Context, c *console, f *fixture) error {
+		_, err := c.secrets.GetSecret(ctx, connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: name}))
+		return err
+	}
+}
+
+func updateSecret(name string) func(context.Context, *console, *fixture) error {
+	return func(ctx context.Context, c *console, f *fixture) error {
+		_, err := c.secrets.UpdateSecret(ctx, connect.NewRequest(&consolev1.UpdateSecretRequest{
+			Project: f.project, Name: name, StringData: map[string]string{"password": "example-changed"},
+		}))
+		return err
+	}
+}
+
+func deleteSecret(name string) func(context.Context, *console, *fixture) error {
+	return func(ctx context.Context, c *console, f *fixture) error {
+		_, err := c.secrets.DeleteSecret(ctx, connect.NewRequest(&consolev1.DeleteSecretRequest{Project: f.project, Name: name}))
+		return err
+	}
+}
+
+func updateOrganization(ctx context.Context, c *console, f *fixture) error {
+	_, err := c.organizations.UpdateOrganization(ctx, connect.NewRequest(&consolev1.UpdateOrganizationRequest{Name: f.org, Description: ptr.To("changed")}))
+	return err
+}
+
+// TestDecisions makes each request in each mode against a fixture of its
+// own, and checks its outcome: the model's changes are the rows whose codes
+// differ between the modes.
+func TestDecisions(t *testing.T) {
+	requireEnv(t)
+	for _, mode := range []authz.Mode{authz.Annotations, authz.Kubernetes} {
+		t.Run(string(mode), func(t *testing.T) {
+			c := newConsole(t, mode)
+			for _, d := range decisions {
+				t.Run(d.name, func(t *testing.T) {
+					f := newFixture(t)
+					want := d.annotations
+					if mode == authz.Kubernetes {
+						want = d.kubernetes
+					}
+					err := d.call(as(d.person), c, f)
+					switch {
+					case want == 0 && err != nil:
+						t.Errorf("err = %v, want success", err)
+					case want != 0 && connect.CodeOf(err) != want:
+						t.Errorf("err = %v, want %s", err, want)
+					}
+				})
+			}
+		})
+	}
+}

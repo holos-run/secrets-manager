@@ -138,3 +138,18 @@ type PrefixMismatchError struct {
 func (e *PrefixMismatchError) Error() string {
 	return fmt.Sprintf("namespace %q does not match expected prefix %q", e.Namespace, e.Prefix)
 }
+
+// NotManagedError reports an object the console does not manage: one without
+// its managed-by label, or a Namespace of another resource type than asked
+// for.
+type NotManagedError struct {
+	msg string
+}
+
+// NotManaged returns a NotManagedError with a message formatted as by
+// fmt.Sprintf.
+func NotManaged(format string, args ...any) error {
+	return &NotManagedError{msg: fmt.Sprintf(format, args...)}
+}
+
+func (e *NotManagedError) Error() string { return e.msg }

@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/holos-run/secrets-manager/console/kubeclient"
+	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
 // KubeError maps the error of a call the console made as the person to a
@@ -16,7 +17,7 @@ import (
 // it, such as `secret "db"`; need names the role a Forbidden needed, such as
 // "project editor". The messages name neither the person's Kubernetes user
 // and groups nor Namespaces, which the API server's do. A Connect error is
-// returned as it is.
+// returned as it is. An object the console does not manage is not found.
 func KubeError(err error, what, need string) error {
 	if err == nil {
 		return nil
@@ -24,6 +25,10 @@ func KubeError(err error, what, need string) error {
 	var connectErr *connect.Error
 	if errors.As(err, &connectErr) {
 		return connectErr
+	}
+	var notManaged *resolver.NotManagedError
+	if errors.As(err, &notManaged) {
+		return connect.NewError(connect.CodeNotFound, fmt.Errorf("%s not found", what))
 	}
 	switch {
 	case errors.Is(err, kubeclient.ErrNoToken), errors.Is(err, kubeclient.ErrTokenExpiring):

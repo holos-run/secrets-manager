@@ -2,9 +2,14 @@ package projects
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 
 	"connectrpc.com/connect"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
@@ -66,4 +71,141 @@ func (h *Handler) listProjectsAsPerson(ctx context.Context, claims *rpc.Claims, 
 		slog.Int("total", len(result)),
 	)
 	return connect.NewResponse(&consolev1.ListProjectsResponse{Projects: result}), nil
+}
+
+// The roles a Forbidden needs, as the person is told. No holos role deletes
+// a Namespace.
+const (
+	needViewer = "project viewer"
+	needOwner  = "project owner"
+	needDelete = "permission to delete the project's Namespace, which no project role grants"
+)
+
+var (
+	// errSharingUnavailable is the answer to a request to share a project in
+	// the kubernetes mode: a grant there is a RoleBinding, which the console
+	// does not write yet.
+	errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
+		errors.New("sharing a project from the console is not available in the kubernetes authorization mode yet: project owners grant access with RoleBindings"))
+	// errCreateUnavailable is the answer to a request to create a project in
+	// the kubernetes mode.
+	errCreateUnavailable = connect.NewError(connect.CodeUnimplemented,
+		errors.New("creating a project from the console is not available in the kubernetes authorization mode yet"))
+)
+
+func projectName(name string) string { return fmt.Sprintf("project %q", name) }
+
+// asPerson returns the person's client and a K8sClient that calls the API
+// as them.
+func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClient, error) {
+	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cs, NewK8sClient(cs, h.k8s.Resolver), nil
+}
+
+// getProjectAsPerson gets a project Namespace as the person, and their role
+// in it.
+func (h *Handler) getProjectAsPerson(ctx context.Context, claims *rpc.Claims, name, action string) (*corev1.Namespace, rbac.Role, error) {
+	cs, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, rbac.RoleUnspecified, err
+	}
+	ns, err := k8s.GetProject(ctx, name)
+	if err != nil {
+		err = authz.KubeError(err, projectName(name), needViewer)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			h.audit(ctx, slog.LevelWarn, "project access denied", action+"_denied", claims, name, "")
+		}
+		return nil, rbac.RoleUnspecified, err
+	}
+	role, err := authz.ProjectRole(ctx, cs, ns.Name)
+	if err != nil {
+		return nil, rbac.RoleUnspecified, authz.KubeError(err, projectName(name), needViewer)
+	}
+	h.audit(ctx, slog.LevelInfo, "project accessed", action, claims, name, GetOrganization(h.k8s.Resolver, ns))
+	return ns, role, nil
+}
+
+func (h *Handler) getProjectRawAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.GetProjectRawResponse], error) {
+	ns, _, err := h.getProjectAsPerson(ctx, claims, name, "project_raw")
+	if err != nil {
+		return nil, err
+	}
+	ns.APIVersion = "v1"
+	ns.Kind = "Namespace"
+	raw, err := json.Marshal(ns)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshaling namespace to JSON: %w", err))
+	}
+	return connect.NewResponse(&consolev1.GetProjectRawResponse{Raw: string(raw)}), nil
+}
+
+// updateProjectAsPerson updates the display name and description as the
+// person: a project owner may, as holos-project-owner alone updates the
+// Namespace.
+func (h *Handler) updateProjectAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateProjectRequest) (*connect.Response[consolev1.UpdateProjectResponse], error) {
+	_, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ns, err := k8s.UpdateProject(ctx, msg.Name, msg.DisplayName, msg.Description)
+	if err != nil {
+		return nil, authz.KubeError(err, projectName(msg.Name), needOwner)
+	}
+	h.audit(ctx, slog.LevelInfo, "project updated", "project_update", claims, msg.Name, GetOrganization(h.k8s.Resolver, ns))
+	return connect.NewResponse(&consolev1.UpdateProjectResponse{}), nil
+}
+
+// updateProjectDefaultSharingAsPerson writes the project's default sharing
+// as the person: a project owner may, as the admission policy lets only
+// holders of update projects.secrets.holos.run change it. The controller
+// applies it to each new Secret in this mode.
+func (h *Handler) updateProjectDefaultSharingAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateProjectDefaultSharingRequest) (*connect.Response[consolev1.UpdateProjectDefaultSharingResponse], error) {
+	cs, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := k8s.UpdateProjectDefaultSharing(ctx, msg.Name,
+		shareGrantsToAnnotations(msg.DefaultUserGrants), shareGrantsToAnnotations(msg.DefaultRoleGrants))
+	if err != nil {
+		return nil, authz.KubeError(err, projectName(msg.Name), needOwner)
+	}
+	role, err := authz.ProjectRole(ctx, cs, updated.Name)
+	if err != nil {
+		return nil, authz.KubeError(err, projectName(msg.Name), needViewer)
+	}
+	h.audit(ctx, slog.LevelInfo, "project default sharing updated", "project_default_sharing_update", claims, msg.Name, GetOrganization(h.k8s.Resolver, updated))
+	return connect.NewResponse(&consolev1.UpdateProjectDefaultSharingResponse{
+		Project: h.buildProject(updated, nil, nil, role),
+	}), nil
+}
+
+// deleteProjectAsPerson deletes a project Namespace as the person. No
+// holos role grants delete of a Namespace, so only someone granted it
+// otherwise, such as a cluster administrator, may.
+func (h *Handler) deleteProjectAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.DeleteProjectResponse], error) {
+	_, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := k8s.DeleteProject(ctx, name); err != nil {
+		return nil, authz.KubeError(err, projectName(name), needDelete)
+	}
+	h.audit(ctx, slog.LevelInfo, "project deleted", "project_delete", claims, name, "")
+	return connect.NewResponse(&consolev1.DeleteProjectResponse{}), nil
+}
+
+// audit logs an action on a project in the kubernetes mode.
+func (h *Handler) audit(ctx context.Context, level slog.Level, msg, action string, claims *rpc.Claims, project, org string) {
+	slog.Log(ctx, level, msg,
+		slog.String("action", action),
+		slog.String("resource_type", auditResourceType),
+		slog.String("authorization_mode", string(authz.Kubernetes)),
+		slog.String("project", project),
+		slog.String("organization", org),
+		slog.String("sub", claims.Sub),
+		slog.String("email", claims.Email),
+	)
 }

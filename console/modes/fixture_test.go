@@ -124,9 +124,7 @@ func newFixture(t *testing.T) *fixture {
 		must(t, err)
 	}
 
-	user := func(email string) rbacv1.Subject {
-		return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:" + email}
-	}
+	user := userSubject
 	bind(t, f.orgNS, "ClusterRole", "holos-org-owner", user(alice))
 	bind(t, f.orgNS, "ClusterRole", "holos-org-editor", user(bob))
 	bind(t, f.orgNS, "ClusterRole", "holos-org-viewer", user(carol))
@@ -161,4 +159,21 @@ func bind(t *testing.T, namespace, kind, role string, subject rbacv1.Subject) {
 		Subjects:   []rbacv1.Subject{subject},
 	}, metav1.CreateOptions{})
 	must(t, err)
+}
+
+// userSubject is the RBAC subject the Backend makes of a person.
+func userSubject(email string) rbacv1.Subject {
+	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:" + email}
+}
+
+func grantOf(principal, role string) secrets.AnnotationGrant {
+	return secrets.AnnotationGrant{Principal: principal, Role: role}
+}
+
+// plainSecret is a Secret the console does not manage.
+func plainSecret(name string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Data:       map[string][]byte{"k": []byte("example")},
+	}
 }

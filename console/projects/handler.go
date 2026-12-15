@@ -105,6 +105,14 @@ func (h *Handler) GetProject(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	if h.authz.Mode() == authz.Kubernetes {
+		ns, role, err := h.getProjectAsPerson(ctx, claims, req.Msg.Name, "project_read")
+		if err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(&consolev1.GetProjectResponse{Project: h.buildProject(ns, nil, nil, role)}), nil
+	}
+
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
 	if err != nil {
 		return nil, mapK8sError(err)
@@ -157,6 +165,10 @@ func (h *Handler) CreateProject(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+
+	if h.authz.Mode() == authz.Kubernetes {
+		return nil, errCreateUnavailable
 	}
 
 	// Check create access: user must be owner on at least one existing project
@@ -220,6 +232,9 @@ func (h *Handler) UpdateProject(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.updateProjectAsPerson(ctx, claims, req.Msg)
+	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
 	if err != nil {
@@ -274,6 +289,9 @@ func (h *Handler) DeleteProject(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.deleteProjectAsPerson(ctx, claims, req.Msg.Name)
+	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
 	if err != nil {
@@ -327,6 +345,9 @@ func (h *Handler) UpdateProjectSharing(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return nil, errSharingUnavailable
 	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
@@ -394,6 +415,9 @@ func (h *Handler) UpdateProjectDefaultSharing(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.updateProjectDefaultSharingAsPerson(ctx, claims, req.Msg)
+	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
 	if err != nil {
@@ -459,6 +483,9 @@ func (h *Handler) GetProjectRaw(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.getProjectRawAsPerson(ctx, claims, req.Msg.Name)
 	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)

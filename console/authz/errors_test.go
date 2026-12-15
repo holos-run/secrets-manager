@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/holos-run/secrets-manager/console/kubeclient"
+	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
 func TestKubeError(t *testing.T) {
@@ -36,6 +37,7 @@ func TestKubeError(t *testing.T) {
 		{name: "service unavailable", err: apierrors.NewServiceUnavailable("down"), want: connect.CodeUnavailable},
 		{name: "token expiring", err: kubeclient.ErrTokenExpiring, want: connect.CodeUnauthenticated},
 		{name: "no token", err: kubeclient.ErrNoToken, want: connect.CodeUnauthenticated},
+		{name: "not managed", err: resolver.NotManaged(`namespace "holos-prj-example" is not managed by holos.run`), want: connect.CodeNotFound, contains: `secret "example" not found`},
 		{name: "unreachable", err: errors.New("dial tcp: connection refused"), want: connect.CodeUnavailable},
 	}
 	for _, tt := range tests {

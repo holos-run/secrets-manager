@@ -71,10 +71,10 @@ func (c *K8sClient) GetOrganization(ctx context.Context, name string) (*corev1.N
 		return nil, err
 	}
 	if ns.Labels == nil || ns.Labels[c.resolver.ManagedByLabel()] != c.resolver.ManagedByValue() {
-		return nil, fmt.Errorf("namespace %q is not managed by %s", nsName, c.resolver.ManagedByValue())
+		return nil, resolver.NotManaged("namespace %q is not managed by %s", nsName, c.resolver.ManagedByValue())
 	}
 	if ns.Labels[c.resolver.ResourceTypeLabel()] != resolver.ResourceTypeOrganization {
-		return nil, fmt.Errorf("namespace %q is not an organization", nsName)
+		return nil, resolver.NotManaged("namespace %q is not an organization", nsName)
 	}
 	return ns, nil
 }

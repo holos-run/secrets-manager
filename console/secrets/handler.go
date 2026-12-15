@@ -128,6 +128,14 @@ func (h *Handler) GetSecret(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	if h.authz.Mode() == authz.Kubernetes {
+		secret, err := h.getSecretAsPerson(ctx, claims, project, req.Msg.Name)
+		if err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(&consolev1.GetSecretResponse{Data: secret.Data}), nil
+	}
+
 	// Get secret from Kubernetes
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
 	if err != nil {
@@ -156,6 +164,10 @@ func (h *Handler) DeleteSecret(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.deleteSecretAsPerson(ctx, claims, project, req.Msg.Name)
 	}
 
 	// Get existing secret to check RBAC
@@ -223,6 +235,10 @@ func (h *Handler) CreateSecret(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.createSecretAsPerson(ctx, claims, req.Msg)
 	}
 
 	// Convert proto ShareGrant slices to annotation grants
@@ -325,6 +341,10 @@ func (h *Handler) UpdateSecret(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.updateSecretAsPerson(ctx, claims, req.Msg)
+	}
+
 	// Get existing secret to check RBAC
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
 	if err != nil {
@@ -391,6 +411,10 @@ func (h *Handler) UpdateSharing(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+
+	if h.authz.Mode() == authz.Kubernetes {
+		return nil, errSharingUnavailable
 	}
 
 	// Get existing secret to check RBAC
@@ -471,25 +495,32 @@ func (h *Handler) GetSecretRaw(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
-	// Get secret from Kubernetes
-	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
-	if err != nil {
-		return nil, mapK8sError(err)
-	}
+	var secret *corev1.Secret
+	if h.authz.Mode() == authz.Kubernetes {
+		var err error
+		if secret, err = h.getSecretAsPerson(ctx, claims, project, req.Msg.Name); err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		if secret, err = h.k8s.GetSecret(ctx, project, req.Msg.Name); err != nil {
+			return nil, mapK8sError(err)
+		}
 
-	// Check RBAC (per-secret grants, then project grants)
-	shareUsers, _ := GetShareUsers(h.k8s.Resolver, secret)
-	shareRoles, _ := GetShareRoles(h.k8s.Resolver, secret)
-	now := time.Now()
-	activeUsers := ActiveGrantsMap(shareUsers, now)
-	activeRoles := ActiveGrantsMap(shareRoles, now)
-	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsRead); err != nil {
-		logAuditDenied(ctx, claims, secret.Name, project)
-		return nil, err
-	}
+		// Check RBAC (per-secret grants, then project grants)
+		shareUsers, _ := GetShareUsers(h.k8s.Resolver, secret)
+		shareRoles, _ := GetShareRoles(h.k8s.Resolver, secret)
+		now := time.Now()
+		activeUsers := ActiveGrantsMap(shareUsers, now)
+		activeRoles := ActiveGrantsMap(shareRoles, now)
+		projUsers, projRoles := h.resolveProjectGrants(ctx, project)
+		if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsRead); err != nil {
+			logAuditDenied(ctx, claims, secret.Name, project)
+			return nil, err
+		}
 
-	logAuditAllowed(ctx, claims, secret.Name, project)
+		logAuditAllowed(ctx, claims, secret.Name, project)
+	}
 
 	// Set apiVersion and kind (not populated by client-go on fetched objects)
 	secret.APIVersion = "v1"

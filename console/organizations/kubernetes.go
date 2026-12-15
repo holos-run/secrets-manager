@@ -2,10 +2,15 @@ package organizations
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
@@ -67,4 +72,123 @@ func namespaceNames(namespaces []*corev1.Namespace) []string {
 		names[i] = ns.Name
 	}
 	return names
+}
+
+// The roles a Forbidden needs, as the person is told. No holos role deletes
+// a Namespace.
+const (
+	needViewer = "organization viewer"
+	needEditor = "organization editor"
+	needDelete = "permission to delete the organization's Namespace, which no organization role grants"
+)
+
+var (
+	// errSharingUnavailable is the answer to a request to share an
+	// organization in the kubernetes mode: a grant there is a RoleBinding,
+	// which the console does not write yet.
+	errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
+		errors.New("sharing an organization from the console is not available in the kubernetes authorization mode yet: organization owners grant access with RoleBindings"))
+	// errCreateUnavailable is the answer to a request to create an
+	// organization in the kubernetes mode.
+	errCreateUnavailable = connect.NewError(connect.CodeUnimplemented,
+		errors.New("creating an organization from the console is not available in the kubernetes authorization mode yet"))
+)
+
+func organizationName(name string) string { return fmt.Sprintf("organization %q", name) }
+
+// asPerson returns the person's client and a K8sClient that calls the API
+// as them.
+func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClient, error) {
+	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cs, NewK8sClient(cs, h.k8s.resolver), nil
+}
+
+// getOrganizationAsPerson gets an organization Namespace as the person, and
+// their role in it.
+func (h *Handler) getOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, name, action string) (*corev1.Namespace, rbac.Role, error) {
+	cs, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, rbac.RoleUnspecified, err
+	}
+	ns, err := k8s.GetOrganization(ctx, name)
+	if err != nil {
+		err = authz.KubeError(err, organizationName(name), needViewer)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			audit(ctx, slog.LevelWarn, "organization access denied", action+"_denied", claims, name)
+		}
+		return nil, rbac.RoleUnspecified, err
+	}
+	role, err := authz.OrganizationRole(ctx, cs, ns.Name)
+	if err != nil {
+		return nil, rbac.RoleUnspecified, authz.KubeError(err, organizationName(name), needViewer)
+	}
+	audit(ctx, slog.LevelInfo, "organization accessed", action, claims, name)
+	return ns, role, nil
+}
+
+func (h *Handler) getOrganizationRawAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.GetOrganizationRawResponse], error) {
+	ns, _, err := h.getOrganizationAsPerson(ctx, claims, name, "organization_raw")
+	if err != nil {
+		return nil, err
+	}
+	ns.APIVersion = "v1"
+	ns.Kind = "Namespace"
+	raw, err := json.Marshal(ns)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshaling namespace to JSON: %w", err))
+	}
+	return connect.NewResponse(&consolev1.GetOrganizationRawResponse{Raw: string(raw)}), nil
+}
+
+// updateOrganizationAsPerson updates the display name and description as
+// the person: an organization editor may.
+func (h *Handler) updateOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateOrganizationRequest) (*connect.Response[consolev1.UpdateOrganizationResponse], error) {
+	_, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := k8s.UpdateOrganization(ctx, msg.Name, msg.DisplayName, msg.Description); err != nil {
+		return nil, authz.KubeError(err, organizationName(msg.Name), needEditor)
+	}
+	audit(ctx, slog.LevelInfo, "organization updated", "organization_update", claims, msg.Name)
+	return connect.NewResponse(&consolev1.UpdateOrganizationResponse{}), nil
+}
+
+// deleteOrganizationAsPerson deletes an organization Namespace as the
+// person. It gets the Namespace as the person first, so only those who may
+// see the organization learn whether it has projects. No holos role grants
+// delete of a Namespace, so only someone granted it otherwise, such as a
+// cluster administrator, may.
+func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.DeleteOrganizationResponse], error) {
+	cs, k8s, err := h.asPerson(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ns, err := k8s.GetOrganization(ctx, name)
+	if err != nil {
+		return nil, authz.KubeError(err, organizationName(name), needDelete)
+	}
+	if err := h.checkNoProjects(ctx, name); err != nil {
+		return nil, err
+	}
+	if err := cs.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{}); err != nil {
+		return nil, authz.KubeError(err, organizationName(name), needDelete)
+	}
+	audit(ctx, slog.LevelInfo, "organization deleted", "organization_delete", claims, name)
+	return connect.NewResponse(&consolev1.DeleteOrganizationResponse{}), nil
+}
+
+// audit logs an action on an organization in the kubernetes mode.
+func audit(ctx context.Context, level slog.Level, msg, action string, claims *rpc.Claims, org string) {
+	slog.Log(ctx, level, msg,
+		slog.String("action", action),
+		slog.String("resource_type", auditResourceType),
+		slog.String("authorization_mode", string(authz.Kubernetes)),
+		slog.String("organization", org),
+		slog.String("sub", claims.Sub),
+		slog.String("email", claims.Email),
+	)
 }
