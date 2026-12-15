@@ -75,6 +75,10 @@ Conversion reports each grant it could not carry over as it was:
   Secret's data only with a grant on the Secret. Organization grants never
   cascade to projects, as in the annotations mode.
 
+The conversion reads the share annotations whoever wrote them: the
+console's ServiceAccount, or a platform ServiceAccount of the policy param
+syncing them from git ([authorization-modes.md](authorization-modes.md#platform-serviceaccounts)).
+
 The project's `default-share-users` and `default-share-roles` are not
 converted: they are templates, not grants. In the shadow mode the console
 still writes them into the share annotations of each new Secret, and the
@@ -311,6 +315,13 @@ conversion writes a migration binding beside each, as the rebuilt
 annotations ask: a grant revoked in the console after the rollback loses the
 migration binding, and an owner must also delete the binding of the other
 source, such as one of default sharing or a person's written with kubectl.
+
+A platform ServiceAccount of the policy param that syncs the share
+annotations of a Namespace from git writes git's back on its next sync, over
+the rebuilt annotations, and the conversion then makes the RBAC follow git:
+grants made in the kubernetes mode and not in git lose their migration
+bindings. Put them in git before the rollback, or stop the platform's sync of
+those Namespaces with the other writes.
 
 Never set the mode from kubernetes to shadow by hand: the conversion would
 grant again from the stale annotations.

@@ -463,6 +463,58 @@ reading a Secret the annotations do not share with them, a converted grant
 that is missing, or an organization owner who could not create a project
 because `holos-namespace-creator` is not bound to them.
 
+## Platform ServiceAccounts
+
+A platform may manage some organizations and projects from outside the
+console: Argo CD's application controller, say, syncing a platform
+organization and project Namespace from git with their share annotations,
+and a platform controller writing Secrets into that project. The
+`platformServiceAccounts` of the policy param names their ServiceAccounts:
+full user names, `system:serviceaccount:<namespace>:<name>`, separated by
+commas or white space. A name that is not a ServiceAccount's, such as a
+person's, is ignored. Empty or absent, the default, it names none, and the
+policies are as they were. The param is Tier-0, so naming a ServiceAccount
+there is the cluster administrator's decision
+(`holos-secrets-manager-param`).
+
+The admission policies (`config/policy`) treat a platform ServiceAccount as
+the console's ServiceAccount in three things, and as a person in all else:
+
+| Rule | A platform ServiceAccount | Why |
+|------|---------------------------|-----|
+| The share and default sharing annotations of an organization or project Namespace, at create (`namespace-create`) and update (`namespace-update`) | writes them | git owns the grants of what it declares |
+| The creator annotation of a new organization or project (`namespace-create`) | may leave it out; if set, it must name the platform | the controller binds no owner of a Namespace without a creator, nor of a creator who is no person (`docs/controller.md`). A creator it names would have the controller, which holds `bind`, make another user owner |
+| The owners and finalizers of an organization or project Namespace, and its labels and annotations outside the metadata domain, such as Argo CD's tracking ones (`namespace-create`, `namespace-update`) | sets them | a platform keeps its own metadata on what it manages; a check at create alone would be undone by the next update |
+| The owners and finalizers of a Secret (`secret`) | sets them | a controller owns the Secrets it writes |
+| The names and labels of an organization or project, and `create organizations` and `create projects` (`namespace-create`) | as a person | which organizations and projects a platform may create is RBAC's to decide: bind it `holos-org-creator`, or `holos-org-owner` in the organization |
+| The holos labels and the creator annotation never change, and the controller markers are the controller's (`namespace-create`, `namespace-update`) | as a person | the controller's state and who created a Namespace are not git's |
+| The share annotations of a Secret, its creator annotation, and no `service-account-token` Secret (`secret`) | as a person | a project's grants cover its Secrets; a token Secret would mint a ServiceAccount token from Secret write access |
+| The subjects, provenance and in-place changes of holos RoleBindings (`rolebinding-subjects`, `rolebinding-provenance`, `rolebinding-update`) and ScheduledGrants (`scheduledgrant`) | as a person | a holos role goes only to people, and only the controller vouches for a grant's provenance |
+| Deleting a Secret only with the Background propagation policy, and never as a dry run (`secret-delete`) | as anyone | a delete must not stand in for a get. Argo CD prunes with the Foreground policy unless a sync option says `PrunePropagationPolicy=background` |
+
+The unmanaged Namespace check, `holos-secrets-manager-namespace-unmanaged`,
+applies to people only, users whose names start with the subject prefix:
+no ServiceAccount, platform or not, needs `holos-unmanaged-namespace-creator`
+to create a Namespace that is not an organization or project.
+
+What the platform writes decides as the console's writes do:
+
+- **Annotations and shadow modes.** The share annotations decide, whoever
+  wrote them, and the migration converts them in the shadow mode
+  ([migration.md](migration.md)). A Namespace whose share annotations git
+  owns is shared in git: the console's ServiceAccount may still write them,
+  but the platform writes git's back when it next syncs.
+- **Kubernetes mode.** The share annotations of a Namespace decide nothing;
+  the default sharing annotations of a project still do, through the
+  controller. Git declares a grant as a RoleBinding of a holos role to a
+  User or Group with the subject prefix, in the Namespace, with no
+  `app.kubernetes.io/managed-by` label and no `holos.run/source`: the console
+  shows it read-only and never deletes it. The RoleBinding policies hold for
+  the platform as for a person, so change a git-owned grant by deleting its
+  binding and writing another, as a binding named for its role and subject
+  is when either changes, never by updating its subjects or labels in
+  place.
+
 ## Tests
 
 `console/modes` runs the handlers against envtest with `config/rbac`,
