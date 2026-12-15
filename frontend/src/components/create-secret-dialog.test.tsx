@@ -54,6 +54,12 @@ describe('CreateSecretDialog', () => {
     expect(screen.getByDisplayValue('engineering')).toBeInTheDocument()
   })
 
+  it('promises the creator no more than every authorization mode gives', () => {
+    renderDialog()
+    expect(screen.getByText(/as its creator you keep access to it/i)).toBeInTheDocument()
+    expect(screen.queryByText(/added as the owner/i)).toBeNull()
+  })
+
   it('associates form labels and groups the secret data fields', () => {
     renderDialog()
 
@@ -181,6 +187,29 @@ describe('CreateSecretDialog', () => {
       expect(mutateAsync).toHaveBeenCalledTimes(1)
       expect(toast.success).not.toHaveBeenCalled()
       expect(toast.warning).not.toHaveBeenCalled()
+    })
+
+    it('shows the grants written with a note', async () => {
+      mutateAsync.mockResolvedValue({
+        name: 'new-secret',
+        pending: false,
+        userGrantResults: [
+          result('owner@example.com', Role.OWNER, GrantState.SKIPPED, 'the creator holds more'),
+          result('editor@example.com', Role.OWNER, GrantState.WRITTEN, 'written as editor of the Secret'),
+        ],
+      })
+      const onOpenChange = vi.fn()
+      renderDialog(onOpenChange)
+      create()
+
+      const list = await screen.findByRole('list', { name: 'Grants written with a note' })
+      expect(list).toHaveTextContent('editor@example.com (Owner): written as editor of the Secret')
+      expect(list).not.toHaveTextContent('owner@example.com')
+      expect(toast.success).toHaveBeenCalledWith('Secret created')
+      expect(onOpenChange).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
     })
 
     it('lists the grants that failed, and closes on Done', async () => {

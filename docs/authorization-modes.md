@@ -216,7 +216,8 @@ create is pending they show "Finishing setup" and poll once a second, up to
 `GetProject`, until it answers the person's role as owner (a
 `PermissionDenied` means not yet), and a Secret's grants with the create
 sent again by `retry_uid`. They then list each grant not written, with a
-"Try again" that sends it again by `retry_uid` too. They stop polling when
+"Try again" that sends it again by `retry_uid` too, and each grant written
+with a message, such as an Owner grant written as editor of the Secret. They stop polling when
 the dialog closes or unmounts, and then neither navigate, call back nor
 toast, so nothing is sent for what the person may delete next.
 

@@ -151,6 +151,11 @@ test.describe('Create dialogs while the create is pending', () => {
               state: 'GRANT_STATE_FAILED',
               message: 'permission denied: requires project owner',
             },
+            {
+              grant: grant('erin@example.com'),
+              state: 'GRANT_STATE_WRITTEN',
+              message: 'written as editor of the Secret: deleting and sharing a Secret are for the project’s owners',
+            },
           ],
         }
       },
@@ -162,11 +167,16 @@ test.describe('Create dialogs while the create is pending', () => {
     await dialog.getByLabel('Name', { exact: true }).fill('api-key')
     await dialog.getByRole('button', { name: /add user/i }).click()
     await dialog.getByPlaceholder(/email/i).last().fill('dave@example.com')
+    await dialog.getByRole('button', { name: /add user/i }).click()
+    await dialog.getByPlaceholder(/email/i).last().fill('erin@example.com')
     await dialog.getByRole('button', { name: /^create$/i }).click()
 
     const notWritten = dialog.getByRole('list', { name: 'Grants not written' })
     await expect(notWritten).toContainText('dave@example.com')
     await expect(notWritten).toContainText('permission denied: requires project owner')
+    const noted = dialog.getByRole('list', { name: 'Grants written with a note' })
+    await expect(noted).toContainText('erin@example.com')
+    await expect(noted).toContainText('written as editor of the Secret')
     // Sent again by the secret's UID, without its data, so it is never made again.
     expect(sent).toHaveLength(2)
     expect(sent[1]).toMatchObject({ name: 'api-key', retryUid: 'uid-api-key' })

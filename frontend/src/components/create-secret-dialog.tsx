@@ -57,6 +57,14 @@ function unwrittenGrants(response: GrantResults): GrantResult[] {
   )
 }
 
+/**
+ * The grants of a create written other than as asked, with a message that
+ * says how, such as an Owner grant written as editor of the secret.
+ */
+function notedGrants(response: GrantResults): GrantResult[] {
+  return grantResults(response).filter((result) => result.state === GrantState.WRITTEN && result.message)
+}
+
 /** The secret a create made while its grants were pending. */
 interface Created {
   name: string
@@ -90,6 +98,9 @@ export function CreateSecretDialog({
   // unwritten holds, once the secret is created, the grants that are not in
   // force: refused, or still waiting for the secret's roles.
   const [unwritten, setUnwritten] = useState<GrantResult[] | null>(null)
+  // noted holds, once the secret is created, the grants written other than
+  // as asked.
+  const [noted, setNoted] = useState<GrantResult[]>([])
   // created is the secret a create made while its grants were pending: the
   // dialog sends the create again by its UID, which never creates it again.
   const [created, setCreated] = useState<Created | null>(null)
@@ -103,11 +114,12 @@ export function CreateSecretDialog({
    * send makes a create, or sends again the create of the secret it made,
    * and, while its grants are pending and the dialog is open, sends it again
    * by the secret's UID until they are written. Then it shows the grants not
-   * written, or closes the dialog.
+   * written or written with a note, or closes the dialog.
    */
   const send = async (create: () => Promise<CreateSecretResponse>) => {
     setError(null)
     setUnwritten(null)
+    setNoted([])
     const signal = dialogSignal()
     try {
       let response = await create()
@@ -126,13 +138,17 @@ export function CreateSecretDialog({
         response = result.response ?? response
       }
       const problems = unwrittenGrants(response)
+      const notes = notedGrants(response)
+      setNoted(notes)
       if (problems.length > 0) {
         setUnwritten(problems)
         toast.warning('Secret created, but some grants were not written')
         return
       }
       toast.success('Secret created')
-      onOpenChange(false)
+      if (notes.length === 0) {
+        onOpenChange(false)
+      }
     } catch (caught) {
       if (signal.aborted) return
       const message = caught instanceof Error ? caught.message : String(caught)
@@ -172,7 +188,7 @@ export function CreateSecretDialog({
       <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Create Secret</DialogTitle>
-          <DialogDescription>Create a new secret. You will be added as the Owner.</DialogDescription>
+          <DialogDescription>Create a new secret in the project. As its creator you keep access to it.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
           <div>
@@ -234,19 +250,23 @@ export function CreateSecretDialog({
             <Alert>
               <AlertDescription>
                 <p className="font-medium text-foreground">The secret was created. These grants were not written:</p>
-                <ul aria-label="Grants not written" className="list-disc pl-4">
-                  {unwritten.map((result) => (
-                    <li key={`${result.grant?.principal}-${result.grant?.role}`}>
-                      {result.grant?.principal} ({roleLabel(result.grant?.role)}): {result.message}
-                    </li>
-                  ))}
-                </ul>
+                <GrantResultList label="Grants not written" results={unwritten} />
+              </AlertDescription>
+            </Alert>
+          )}
+          {noted.length > 0 && !finishing && (
+            <Alert>
+              <AlertDescription>
+                <p className="font-medium text-foreground">
+                  {unwritten ? 'These grants were written with a note:' : 'The secret was created. These grants were written with a note:'}
+                </p>
+                <GrantResultList label="Grants written with a note" results={noted} />
               </AlertDescription>
             </Alert>
           )}
         </div>
         <DialogFooter>
-          {unwritten ? (
+          {unwritten || noted.length > 0 ? (
             <>
               {anyPending && (
                 <Button variant="ghost" onClick={() => void handleTryAgain()} disabled={finishing}>
@@ -266,5 +286,18 @@ export function CreateSecretDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** GrantResultList lists the results of grants, each with its message. */
+function GrantResultList({ label, results }: { label: string; results: GrantResult[] }) {
+  return (
+    <ul aria-label={label} className="list-disc pl-4">
+      {results.map((result) => (
+        <li key={`${result.grant?.principal}-${result.grant?.role}`}>
+          {result.grant?.principal} ({roleLabel(result.grant?.role)}): {result.message}
+        </li>
+      ))}
+    </ul>
   )
 }
