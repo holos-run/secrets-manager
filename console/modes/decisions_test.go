@@ -20,13 +20,34 @@ type decision struct {
 	// annotations and kubernetes are the codes of the outcome in each mode;
 	// connect.Code(0) is success.
 	annotations, kubernetes connect.Code
+	// shadow is the disagreement the shadow mode counts, if any: its
+	// direction, and whether the move to RBAC is expected to cause it.
+	shadow *disagreement
 }
+
+type disagreement struct {
+	direction string
+	expected  bool
+}
+
+var (
+	expectedMore   = &disagreement{authz.RBACAllowsMore, true}
+	unexpectedMore = &disagreement{authz.RBACAllowsMore, false}
+	expectedLess   = &disagreement{authz.RBACAllowsLess, true}
+)
 
 var decisions = []decision{
 	{
 		name: "project viewer reads a Secret", person: carol,
 		call:        getSecret("db"),
 		annotations: connect.CodePermissionDenied, kubernetes: 0,
+		shadow: expectedMore,
+	},
+	{
+		name: "edit role holder reads a Secret", person: erin,
+		call:        getSecret("db"),
+		annotations: connect.CodePermissionDenied, kubernetes: 0,
+		shadow: unexpectedMore,
 	},
 	{name: "secret owner reads it", person: dave, call: getSecret("db")},
 	{
@@ -42,6 +63,16 @@ var decisions = []decision{
 	{
 		name: "secret owner deletes it", person: dave, call: deleteSecret("db"),
 		annotations: 0, kubernetes: connect.CodePermissionDenied,
+		shadow: expectedLess,
+	},
+	{
+		name: "secret owner lists Secrets", person: dave,
+		call: func(ctx context.Context, c *console, f *fixture) error {
+			_, err := c.secrets.ListSecrets(ctx, connect.NewRequest(&consolev1.ListSecretsRequest{Project: f.project}))
+			return err
+		},
+		annotations: 0, kubernetes: connect.CodePermissionDenied,
+		shadow: expectedLess,
 	},
 	{
 		name: "project editor deletes a Secret", person: bob, call: deleteSecret("db"),
@@ -55,6 +86,7 @@ var decisions = []decision{
 			return err
 		},
 		annotations: 0, kubernetes: connect.CodePermissionDenied,
+		shadow: expectedLess,
 	},
 	{
 		name: "project owner deletes the project", person: alice,
@@ -63,6 +95,7 @@ var decisions = []decision{
 			return err
 		},
 		annotations: 0, kubernetes: connect.CodePermissionDenied,
+		shadow: expectedLess,
 	},
 	{
 		name: "a stranger gets the project", person: gina,
@@ -91,6 +124,7 @@ var decisions = []decision{
 			return err
 		},
 		annotations: 0, kubernetes: connect.CodeFailedPrecondition,
+		shadow: expectedLess,
 	},
 }
 
@@ -124,25 +158,31 @@ func updateOrganization(ctx context.Context, c *console, f *fixture) error {
 
 // TestDecisions makes each request in each mode against a fixture of its
 // own, and checks its outcome: the model's changes are the rows whose codes
-// differ between the modes.
+// differ between the modes. In the shadow mode it also checks that RBAC was
+// asked, and the disagreement it counted.
 func TestDecisions(t *testing.T) {
 	requireEnv(t)
-	for _, mode := range []authz.Mode{authz.Annotations, authz.Kubernetes} {
+	for _, mode := range modes {
 		t.Run(string(mode), func(t *testing.T) {
 			c := newConsole(t, mode)
 			for _, d := range decisions {
 				t.Run(d.name, func(t *testing.T) {
 					f := newFixture(t)
 					want := d.annotations
-					if mode == authz.Kubernetes {
+					if decides(mode) == authz.ModeKubernetes {
 						want = d.kubernetes
 					}
+					before := readMetrics(t)
 					err := d.call(as(d.person), c, f)
 					switch {
 					case want == 0 && err != nil:
 						t.Errorf("err = %v, want success", err)
 					case want != 0 && connect.CodeOf(err) != want:
 						t.Errorf("err = %v, want %s", err, want)
+					}
+					if mode == authz.ModeShadow {
+						c.shadow.Wait()
+						readMetrics(t).since(before).check(t, d.shadow)
 					}
 				})
 			}

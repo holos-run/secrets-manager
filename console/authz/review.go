@@ -30,6 +30,12 @@ func Namespace(verb, namespace string) authorizationv1.ResourceAttributes {
 	return authorizationv1.ResourceAttributes{Verb: verb, Version: "v1", Resource: "namespaces", Namespace: namespace, Name: namespace}
 }
 
+// Namespaces is the question of a verb on Namespaces, of no Namespace, such
+// as create.
+func Namespaces(verb string) authorizationv1.ResourceAttributes {
+	return authorizationv1.ResourceAttributes{Verb: verb, Version: "v1", Resource: "namespaces"}
+}
+
 // Project is the question of a verb on projects.secrets.holos.run in a
 // Namespace: get marks a project's members, update its owners, and create in
 // an organization Namespace those who may create a project in it.

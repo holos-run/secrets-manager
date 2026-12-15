@@ -16,6 +16,9 @@ import (
 // reviewer returns a clientset whose SelfSubjectAccessReviews allow exactly
 // the attributes allow returns true for, and the reviews it was asked.
 func reviewer(allow func(authorizationv1.ResourceAttributes) bool) (*fake.Clientset, *[]authorizationv1.ResourceAttributes) {
+	if allow == nil {
+		allow = grants()
+	}
 	cs := fake.NewClientset()
 	var asked []authorizationv1.ResourceAttributes
 	cs.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -133,4 +136,8 @@ func TestProjectRoles(t *testing.T) {
 			t.Errorf("%s: %s, want %s", namespaces[i], got[i], want[i])
 		}
 	}
+}
+
+func failReview(k8stesting.Action) (bool, runtime.Object, error) {
+	return true, nil, errors.New("unreachable")
 }

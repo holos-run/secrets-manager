@@ -168,7 +168,7 @@ const markerInterval = 10 * time.Second
 // reading it until ctx is done, and builds the person's clients.
 func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*authz.Authorizer, error) {
 	ceiling := s.cfg.AuthorizationMode
-	if ceiling == "" || ceiling == authz.Annotations {
+	if ceiling == "" || ceiling == authz.ModeAnnotations {
 		return nil, nil
 	}
 	if _, err := authz.ParseMode(string(ceiling)); err != nil {
@@ -200,7 +200,7 @@ func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*auth
 		slog.String("marker", s.cfg.PolicyParam.String()),
 		slog.String("backend", s.cfg.KubernetesBackendURL),
 	)
-	return &authz.Authorizer{Modes: modes, Clients: clients}, nil
+	return &authz.Authorizer{Modes: modes, Clients: clients, Shadow: authz.NewShadow()}, nil
 }
 
 // OIDCConfig is the OIDC configuration injected into the frontend.
@@ -318,7 +318,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			// email is not verified; refuse it first, as Unauthenticated,
 			// so the person signs in again rather than fail every call.
 			authOptions = append(authOptions, rpc.RequireVerifiedEmail(func() bool {
-				return authorizer.Mode() != authz.Annotations
+				return authorizer.Mode() != authz.ModeAnnotations
 			}))
 		}
 		protectedInterceptors = connect.WithInterceptors(

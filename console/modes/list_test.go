@@ -12,7 +12,17 @@ import (
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
-var listModes = []authz.Mode{authz.Annotations, authz.Kubernetes}
+// modes are the authorization modes; the shadow mode decides as the
+// annotations mode does.
+var modes = []authz.Mode{authz.ModeAnnotations, authz.ModeShadow, authz.ModeKubernetes}
+
+// decides returns the mode whose decisions mode makes.
+func decides(mode authz.Mode) authz.Mode {
+	if mode == authz.ModeShadow {
+		return authz.ModeAnnotations
+	}
+	return mode
+}
 
 // TestMarkerAsConsole reads the mode marker as the console's ServiceAccount,
 // with the RBAC config/deploy/console/base gives it.
@@ -27,7 +37,7 @@ func TestMarkerAsConsole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the marker as the console: %v", err)
 	}
-	if got != authz.Annotations {
+	if got != authz.ModeAnnotations {
 		t.Errorf("Read() = %s, want annotations, as config/policy installs it", got)
 	}
 }
@@ -42,7 +52,7 @@ func TestListOrganizations(t *testing.T) {
 		erin:  rbac.RoleUnspecified,
 		gina:  rbac.RoleUnspecified,
 	}
-	for _, mode := range listModes {
+	for _, mode := range modes {
 		t.Run(string(mode), func(t *testing.T) {
 			c := newConsole(t, mode)
 			for person, role := range want {
@@ -69,7 +79,7 @@ func TestListOrganizations(t *testing.T) {
 				if got.UserRole != role {
 					t.Errorf("%s: role %s, want %s", person, got.UserRole, role)
 				}
-				if mode == authz.Kubernetes && len(got.UserGrants)+len(got.RoleGrants) > 0 {
+				if mode == authz.ModeKubernetes && len(got.UserGrants)+len(got.RoleGrants) > 0 {
 					t.Errorf("%s: the organization carries the share annotations, which decide nothing in the kubernetes mode", person)
 				}
 			}
@@ -93,7 +103,7 @@ func TestListProjects(t *testing.T) {
 		{erin, nil, rbac.RoleUnspecified},
 		{gina, nil, rbac.RoleUnspecified},
 	}
-	for _, mode := range listModes {
+	for _, mode := range modes {
 		t.Run(string(mode), func(t *testing.T) {
 			c := newConsole(t, mode)
 			for _, w := range want {
@@ -124,7 +134,7 @@ func TestListProjects(t *testing.T) {
 				if got.Organization != f.org {
 					t.Errorf("%s: organization %q, want %q", w.person, got.Organization, f.org)
 				}
-				if mode == authz.Kubernetes && len(got.UserGrants)+len(got.RoleGrants) > 0 {
+				if mode == authz.ModeKubernetes && len(got.UserGrants)+len(got.RoleGrants) > 0 {
 					t.Errorf("%s: the project carries the share annotations, which decide nothing in the kubernetes mode", w.person)
 				}
 			}
@@ -147,24 +157,24 @@ func TestListSecrets(t *testing.T) {
 		roles  []string
 		modes  map[authz.Mode]want
 	}{
-		{person: alice, modes: map[authz.Mode]want{authz.Annotations: {accessible: all}, authz.Kubernetes: {accessible: all}}},
-		{person: carol, modes: map[authz.Mode]want{authz.Annotations: {accessible: all}, authz.Kubernetes: {accessible: all}}},
-		{person: frank, roles: []string{platform}, modes: map[authz.Mode]want{authz.Annotations: {accessible: all}, authz.Kubernetes: {accessible: all}}},
+		{person: alice, modes: map[authz.Mode]want{authz.ModeAnnotations: {accessible: all}, authz.ModeKubernetes: {accessible: all}}},
+		{person: carol, modes: map[authz.Mode]want{authz.ModeAnnotations: {accessible: all}, authz.ModeKubernetes: {accessible: all}}},
+		{person: frank, roles: []string{platform}, modes: map[authz.Mode]want{authz.ModeAnnotations: {accessible: all}, authz.ModeKubernetes: {accessible: all}}},
 		// A grant on one Secret lists that Secret in the annotations mode;
 		// in Kubernetes it is a get of one Secret, which lists nothing.
 		{person: dave, modes: map[authz.Mode]want{
-			authz.Annotations: {accessible: map[string]bool{"db": true, "api": false}},
-			authz.Kubernetes:  {denied: "requires project viewer"},
+			authz.ModeAnnotations: {accessible: map[string]bool{"db": true, "api": false}},
+			authz.ModeKubernetes:  {denied: "requires project viewer"},
 		}},
 		// The cluster's edit role lists and reads every Secret.
-		{person: erin, modes: map[authz.Mode]want{authz.Annotations: {accessible: none}, authz.Kubernetes: {accessible: all}}},
-		{person: gina, modes: map[authz.Mode]want{authz.Annotations: {accessible: none}, authz.Kubernetes: {denied: "requires project viewer"}}},
+		{person: erin, modes: map[authz.Mode]want{authz.ModeAnnotations: {accessible: none}, authz.ModeKubernetes: {accessible: all}}},
+		{person: gina, modes: map[authz.Mode]want{authz.ModeAnnotations: {accessible: none}, authz.ModeKubernetes: {denied: "requires project viewer"}}},
 	}
-	for _, mode := range listModes {
+	for _, mode := range modes {
 		t.Run(string(mode), func(t *testing.T) {
 			c := newConsole(t, mode)
 			for _, tt := range tests {
-				w := tt.modes[mode]
+				w := tt.modes[decides(mode)]
 				resp, err := c.secrets.ListSecrets(as(tt.person, tt.roles...), connect.NewRequest(&consolev1.ListSecretsRequest{Project: f.project}))
 				if w.denied != "" {
 					if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), w.denied) {

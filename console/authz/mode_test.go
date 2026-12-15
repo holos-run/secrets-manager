@@ -46,12 +46,12 @@ func TestParseMode(t *testing.T) {
 
 func TestLesser(t *testing.T) {
 	tests := []struct{ a, b, want Mode }{
-		{Annotations, Kubernetes, Annotations},
-		{Kubernetes, Annotations, Annotations},
-		{Shadow, Kubernetes, Shadow},
-		{Kubernetes, Shadow, Shadow},
-		{Kubernetes, Kubernetes, Kubernetes},
-		{Shadow, Shadow, Shadow},
+		{ModeAnnotations, ModeKubernetes, ModeAnnotations},
+		{ModeKubernetes, ModeAnnotations, ModeAnnotations},
+		{ModeShadow, ModeKubernetes, ModeShadow},
+		{ModeKubernetes, ModeShadow, ModeShadow},
+		{ModeKubernetes, ModeKubernetes, ModeKubernetes},
+		{ModeShadow, ModeShadow, ModeShadow},
 	}
 	for _, tt := range tests {
 		if got := Lesser(tt.a, tt.b); got != tt.want {
@@ -66,12 +66,12 @@ func TestMarkerRead(t *testing.T) {
 		objs []runtime.Object
 		want Mode
 	}{
-		{name: "missing param", want: Annotations},
-		{name: "no annotation", objs: []runtime.Object{param("")}, want: Annotations},
-		{name: "unknown mode", objs: []runtime.Object{param("rbac")}, want: Annotations},
-		{name: "annotations", objs: []runtime.Object{param("annotations")}, want: Annotations},
-		{name: "shadow", objs: []runtime.Object{param("shadow")}, want: Shadow},
-		{name: "kubernetes", objs: []runtime.Object{param("kubernetes")}, want: Kubernetes},
+		{name: "missing param", want: ModeAnnotations},
+		{name: "no annotation", objs: []runtime.Object{param("")}, want: ModeAnnotations},
+		{name: "unknown mode", objs: []runtime.Object{param("rbac")}, want: ModeAnnotations},
+		{name: "annotations", objs: []runtime.Object{param("annotations")}, want: ModeAnnotations},
+		{name: "shadow", objs: []runtime.Object{param("shadow")}, want: ModeShadow},
+		{name: "kubernetes", objs: []runtime.Object{param("kubernetes")}, want: ModeKubernetes},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -105,14 +105,14 @@ func TestNewModes(t *testing.T) {
 		want    Mode
 		wantErr bool
 	}{
-		{name: "annotations ignores the marker", ceiling: Annotations, marker: "kubernetes", want: Annotations},
-		{name: "shadow under kubernetes", ceiling: Shadow, marker: "kubernetes", want: Shadow},
-		{name: "shadow over annotations", ceiling: Shadow, marker: "annotations", want: Annotations},
-		{name: "shadow without a param", ceiling: Shadow, want: Annotations},
-		{name: "kubernetes", ceiling: Kubernetes, marker: "kubernetes", want: Kubernetes},
-		{name: "kubernetes refused over shadow", ceiling: Kubernetes, marker: "shadow", wantErr: true},
-		{name: "kubernetes refused over annotations", ceiling: Kubernetes, marker: "annotations", wantErr: true},
-		{name: "kubernetes refused without a param", ceiling: Kubernetes, wantErr: true},
+		{name: "annotations ignores the marker", ceiling: ModeAnnotations, marker: "kubernetes", want: ModeAnnotations},
+		{name: "shadow under kubernetes", ceiling: ModeShadow, marker: "kubernetes", want: ModeShadow},
+		{name: "shadow over annotations", ceiling: ModeShadow, marker: "annotations", want: ModeAnnotations},
+		{name: "shadow without a param", ceiling: ModeShadow, want: ModeAnnotations},
+		{name: "kubernetes", ceiling: ModeKubernetes, marker: "kubernetes", want: ModeKubernetes},
+		{name: "kubernetes refused over shadow", ceiling: ModeKubernetes, marker: "shadow", wantErr: true},
+		{name: "kubernetes refused over annotations", ceiling: ModeKubernetes, marker: "annotations", wantErr: true},
+		{name: "kubernetes refused without a param", ceiling: ModeKubernetes, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestNewModes(t *testing.T) {
 
 	t.Run("annotations reads nothing", func(t *testing.T) {
 		m, cs := marker(param("kubernetes"))
-		if _, err := NewModes(context.Background(), Annotations, m); err != nil {
+		if _, err := NewModes(context.Background(), ModeAnnotations, m); err != nil {
 			t.Fatal(err)
 		}
 		if n := len(cs.Actions()); n != 0 {
@@ -152,7 +152,7 @@ func TestNewModes(t *testing.T) {
 		cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
 			return true, nil, errors.New("unreachable")
 		})
-		if _, err := NewModes(context.Background(), Shadow, m); err == nil {
+		if _, err := NewModes(context.Background(), ModeShadow, m); err == nil {
 			t.Fatal("NewModes succeeded without reading the marker")
 		}
 	})
@@ -164,7 +164,7 @@ func TestNewModes(t *testing.T) {
 func TestModesRefresh(t *testing.T) {
 	ctx := context.Background()
 	m, cs := marker(param("kubernetes"))
-	modes, err := NewModes(ctx, Kubernetes, m)
+	modes, err := NewModes(ctx, ModeKubernetes, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,11 +178,11 @@ func TestModesRefresh(t *testing.T) {
 		marker string
 		want   Mode
 	}{
-		{"shadow", Shadow},
-		{"annotations", Annotations},
-		{"kubernetes", Kubernetes},
-		{"bogus", Annotations},
-		{"shadow", Shadow},
+		{"shadow", ModeShadow},
+		{"annotations", ModeAnnotations},
+		{"kubernetes", ModeKubernetes},
+		{"bogus", ModeAnnotations},
+		{"shadow", ModeShadow},
 	}
 	for _, s := range steps {
 		set(s.marker)
@@ -200,7 +200,7 @@ func TestModesRefresh(t *testing.T) {
 	if err := modes.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := modes.Mode(); got != Annotations {
+	if got := modes.Mode(); got != ModeAnnotations {
 		t.Errorf("after the param is deleted: Mode() = %s, want annotations", got)
 	}
 
@@ -210,13 +210,13 @@ func TestModesRefresh(t *testing.T) {
 	if err := modes.Refresh(ctx); err == nil {
 		t.Error("Refresh succeeded on an error")
 	}
-	if got := modes.Mode(); got != Annotations {
+	if got := modes.Mode(); got != ModeAnnotations {
 		t.Errorf("after a read error: Mode() = %s, want annotations as before", got)
 	}
 
 	t.Run("shadow ceiling", func(t *testing.T) {
 		m, cs := marker(param("annotations"))
-		modes, err := NewModes(ctx, Shadow, m)
+		modes, err := NewModes(ctx, ModeShadow, m)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,20 +226,20 @@ func TestModesRefresh(t *testing.T) {
 		if err := modes.Refresh(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got := modes.Mode(); got != Shadow {
+		if got := modes.Mode(); got != ModeShadow {
 			t.Errorf("Mode() = %s, want the shadow ceiling", got)
 		}
 	})
 }
 
 func TestStaticModes(t *testing.T) {
-	for _, m := range []Mode{Annotations, Shadow, Kubernetes} {
+	for _, m := range []Mode{ModeAnnotations, ModeShadow, ModeKubernetes} {
 		if got := StaticModes(m).Mode(); got != m {
 			t.Errorf("StaticModes(%s).Mode() = %s", m, got)
 		}
 	}
 	var nilModes *Modes
-	if got := nilModes.Mode(); got != Annotations {
+	if got := nilModes.Mode(); got != ModeAnnotations {
 		t.Errorf("nil Modes: Mode() = %s, want annotations", got)
 	}
 }

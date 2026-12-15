@@ -20,17 +20,17 @@ type Mode string
 
 // The authorization modes, in increasing order.
 const (
-	Annotations Mode = "annotations"
-	Shadow      Mode = "shadow"
-	Kubernetes  Mode = "kubernetes"
+	ModeAnnotations Mode = "annotations"
+	ModeShadow      Mode = "shadow"
+	ModeKubernetes  Mode = "kubernetes"
 )
 
 // rank orders the modes; an unknown mode ranks lowest, with annotations.
 func (m Mode) rank() int {
 	switch m {
-	case Shadow:
+	case ModeShadow:
 		return 1
-	case Kubernetes:
+	case ModeKubernetes:
 		return 2
 	default:
 		return 0
@@ -40,7 +40,7 @@ func (m Mode) rank() int {
 // ParseMode parses the value of the --authorization-mode flag.
 func ParseMode(s string) (Mode, error) {
 	switch m := Mode(s); m {
-	case Annotations, Shadow, Kubernetes:
+	case ModeAnnotations, ModeShadow, ModeKubernetes:
 		return m, nil
 	default:
 		return "", fmt.Errorf("unknown authorization mode %q: want annotations, shadow or kubernetes", s)
@@ -72,13 +72,13 @@ func (m *Marker) Read(ctx context.Context) (Mode, error) {
 	cm, err := m.Client.CoreV1().ConfigMaps(m.Param.Namespace).Get(ctx, m.Param.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return Annotations, nil
+			return ModeAnnotations, nil
 		}
 		return "", fmt.Errorf("reading the authorization mode of %s: %w", m.Param, err)
 	}
 	mode, err := ParseMode(cm.Annotations[m.Annotation])
 	if err != nil {
-		return Annotations, nil
+		return ModeAnnotations, nil
 	}
 	return mode, nil
 }
@@ -99,15 +99,15 @@ type Modes struct {
 // refuses any ceiling above annotations if the marker cannot be read.
 func NewModes(ctx context.Context, ceiling Mode, marker *Marker) (*Modes, error) {
 	m := &Modes{ceiling: ceiling, marker: marker}
-	if ceiling == Annotations {
-		m.current.Store(Annotations)
+	if ceiling == ModeAnnotations {
+		m.current.Store(ModeAnnotations)
 		return m, nil
 	}
 	got, err := marker.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if ceiling == Kubernetes && got != Kubernetes {
+	if ceiling == ModeKubernetes && got != ModeKubernetes {
 		return nil, fmt.Errorf("--authorization-mode=kubernetes needs the authorization mode of %s to be kubernetes, not %s", marker.Param, got)
 	}
 	m.current.Store(Lesser(ceiling, got))
@@ -125,11 +125,11 @@ func StaticModes(mode Mode) *Modes {
 // Mode returns the current mode.
 func (m *Modes) Mode() Mode {
 	if m == nil {
-		return Annotations
+		return ModeAnnotations
 	}
 	mode, _ := m.current.Load().(Mode)
 	if mode == "" {
-		return Annotations
+		return ModeAnnotations
 	}
 	return mode
 }
@@ -138,7 +138,7 @@ func (m *Modes) Mode() Mode {
 // ceiling and the marker. If the marker cannot be read the mode stays as it
 // was, and Refresh returns the error.
 func (m *Modes) Refresh(ctx context.Context) error {
-	if m.marker == nil || m.ceiling == Annotations {
+	if m.marker == nil || m.ceiling == ModeAnnotations {
 		return nil
 	}
 	got, err := m.marker.Read(ctx)
@@ -162,7 +162,7 @@ func (m *Modes) Refresh(ctx context.Context) error {
 // down takes effect within an interval. A failed read is logged, and the mode
 // stays as it was until a read succeeds.
 func (m *Modes) Run(ctx context.Context, interval time.Duration) {
-	if m.marker == nil || m.ceiling == Annotations {
+	if m.marker == nil || m.ceiling == ModeAnnotations {
 		return
 	}
 	ticker := time.NewTicker(interval)

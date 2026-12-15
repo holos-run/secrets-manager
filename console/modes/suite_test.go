@@ -350,18 +350,28 @@ type console struct {
 	organizations *organizations.Handler
 	// guard is the ServiceAccount's guard in the kubernetes mode.
 	guard *guard
+	// shadow asks RBAC beside each decision in the shadow mode.
+	shadow *authz.Shadow
 }
 
 // newConsole builds the handlers as console.Server does, in mode.
 func newConsole(t *testing.T, mode authz.Mode) *console {
 	t.Helper()
+	return newConsoleWith(t, mode, people{})
+}
+
+// newConsoleWith builds the handlers in mode with a person's client factory.
+func newConsoleWith(t *testing.T, mode authz.Mode, clients kubeclient.Factory) *console {
+	t.Helper()
 	c := &console{}
 	cfg := impersonating(consoleUser, "system:serviceaccounts", "system:serviceaccounts:secrets-manager")
 	var a *authz.Authorizer
-	if mode != authz.Annotations {
-		a = &authz.Authorizer{Modes: authz.StaticModes(mode), Clients: people{}}
+	if mode != authz.ModeAnnotations {
+		c.shadow = authz.NewShadow()
+		a = &authz.Authorizer{Modes: authz.StaticModes(mode), Clients: clients, Shadow: c.shadow}
+		t.Cleanup(c.shadow.Wait)
 	}
-	if mode == authz.Kubernetes {
+	if mode == authz.ModeKubernetes {
 		c.guard = &guard{}
 		cfg.Wrap(c.guard.RoundTrip)
 		t.Cleanup(func() { c.guard.check(t) })

@@ -114,7 +114,7 @@ func Command() *cobra.Command {
 	cmd.Flags().StringVar(&rolesClaim, "roles-claim", "groups", "OIDC ID token claim name for role memberships")
 
 	// Authorization flags
-	cmd.Flags().StringVar(&authorizationMode, "authorization-mode", string(authz.Annotations), "Highest authorization mode to run in: annotations, shadow or kubernetes. The console runs in the lesser of this and the authorization mode of the policy param, and refuses to start in kubernetes unless the param says kubernetes")
+	cmd.Flags().StringVar(&authorizationMode, "authorization-mode", string(authz.ModeAnnotations), "Highest authorization mode to run in: annotations, shadow or kubernetes. The console runs in the lesser of this and the authorization mode of the policy param, and refuses to start in kubernetes unless the param says kubernetes")
 	cmd.Flags().StringVar(&kubernetesBackendURL, "kubernetes-backend-url", "", "https URL of the holos-authenticator Backend the console calls the Kubernetes API through as the person, with their ID token; required in the shadow and kubernetes modes")
 	cmd.Flags().StringVar(&kubernetesBackendCAFile, "kubernetes-backend-ca-file", "", "PEM-encoded CA bundle to verify the Backend's certificate with (system roots if empty)")
 	cmd.Flags().StringVar(&policyNamespace, "policy-namespace", controller.DefaultParam.Namespace, "Namespace of the policy param ConfigMap")

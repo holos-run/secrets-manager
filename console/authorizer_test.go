@@ -50,14 +50,14 @@ func TestServerAuthorizer(t *testing.T) {
 		want    authz.Mode
 		wantErr bool
 	}{
-		{name: "kubernetes", mode: authz.Kubernetes, marker: "kubernetes", want: authz.Kubernetes},
-		{name: "kubernetes ahead of the marker", mode: authz.Kubernetes, marker: "shadow", wantErr: true},
-		{name: "shadow below the marker", mode: authz.Shadow, marker: "kubernetes", want: authz.Shadow},
-		{name: "shadow above the marker", mode: authz.Shadow, marker: "annotations", want: authz.Annotations},
-		{name: "no backend", mode: authz.Shadow, marker: "shadow", edit: func(c *Config) { c.KubernetesBackendURL = "" }, wantErr: true},
-		{name: "plain http backend", mode: authz.Shadow, marker: "shadow", edit: func(c *Config) { c.KubernetesBackendURL = "http://backend.example.test" }, wantErr: true},
-		{name: "no issuer", mode: authz.Shadow, marker: "shadow", edit: func(c *Config) { c.Issuer = "" }, wantErr: true},
-		{name: "no cluster", mode: authz.Shadow, marker: "shadow", noKube: true, wantErr: true},
+		{name: "kubernetes", mode: authz.ModeKubernetes, marker: "kubernetes", want: authz.ModeKubernetes},
+		{name: "kubernetes ahead of the marker", mode: authz.ModeKubernetes, marker: "shadow", wantErr: true},
+		{name: "shadow below the marker", mode: authz.ModeShadow, marker: "kubernetes", want: authz.ModeShadow},
+		{name: "shadow above the marker", mode: authz.ModeShadow, marker: "annotations", want: authz.ModeAnnotations},
+		{name: "no backend", mode: authz.ModeShadow, marker: "shadow", edit: func(c *Config) { c.KubernetesBackendURL = "" }, wantErr: true},
+		{name: "plain http backend", mode: authz.ModeShadow, marker: "shadow", edit: func(c *Config) { c.KubernetesBackendURL = "http://backend.example.test" }, wantErr: true},
+		{name: "no issuer", mode: authz.ModeShadow, marker: "shadow", edit: func(c *Config) { c.Issuer = "" }, wantErr: true},
+		{name: "no cluster", mode: authz.ModeShadow, marker: "shadow", noKube: true, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -84,6 +84,9 @@ func TestServerAuthorizer(t *testing.T) {
 			}
 			if got := a.Mode(); got != tt.want {
 				t.Errorf("Mode() = %s, want %s", got, tt.want)
+			}
+			if a != nil && a.Shadow == nil {
+				t.Error("the Authorizer has no Shadow to compare decisions with")
 			}
 		})
 	}

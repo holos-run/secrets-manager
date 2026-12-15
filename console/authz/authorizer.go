@@ -16,13 +16,15 @@ type Authorizer struct {
 	Modes *Modes
 	// Clients returns the client of the person who made a request.
 	Clients kubeclient.Factory
+	// Shadow asks RBAC beside each decision in the shadow mode.
+	Shadow *Shadow
 }
 
 // Mode returns the current authorization mode. A request reads it once, so
 // a change of mode never applies halfway through one.
 func (a *Authorizer) Mode() Mode {
 	if a == nil {
-		return Annotations
+		return ModeAnnotations
 	}
 	return a.Modes.Mode()
 }
@@ -35,4 +37,13 @@ func (a *Authorizer) Clientset(ctx context.Context) (kubernetes.Interface, error
 		return nil, KubeError(err, "", "")
 	}
 	return cs, nil
+}
+
+// Compare sends checks to the Shadow in the shadow mode, and does nothing
+// in any other. mode is the mode the request read.
+func (a *Authorizer) Compare(ctx context.Context, mode Mode, checks ...Check) {
+	if a == nil || a.Shadow == nil || mode != ModeShadow {
+		return
+	}
+	a.Shadow.Compare(ctx, a.Clients, checks...)
 }

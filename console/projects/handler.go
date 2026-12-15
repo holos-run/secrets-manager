@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 
@@ -49,7 +50,8 @@ func (h *Handler) ListProjects(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.listProjectsAsPerson(ctx, claims, req.Msg.Organization)
 	}
 
@@ -60,6 +62,7 @@ func (h *Handler) ListProjects(
 
 	now := time.Now()
 	var result []*consolev1.Project
+	var checks []authz.Check
 	for _, ns := range allProjects {
 		shareUsers, _ := GetShareUsers(h.k8s.Resolver, ns)
 		shareRoles, _ := GetShareRoles(h.k8s.Resolver, ns)
@@ -67,15 +70,27 @@ func (h *Handler) ListProjects(
 		activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 		// Check project-level grants
-		if err := CheckProjectListAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
-			if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsList); err != nil {
-				continue
-			}
+		listed := CheckProjectListAccess(claims.Email, claims.Roles, activeUsers, activeRoles) == nil ||
+			h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsList) == nil
+		if mode == authz.ModeShadow {
+			// The membership question the kubernetes mode asks of each project.
+			role := rbac.BestRoleFromGrants(claims.Email, claims.Roles, activeUsers, activeRoles)
+			checks = append(checks, authz.Check{
+				RPC:        "ListProjects",
+				Namespace:  ns.Name,
+				Attributes: []authorizationv1.ResourceAttributes{authz.Project("get", ns.Name)},
+				Allowed:    listed,
+			}.Expect(role, rbac.RoleViewer, rbac.RoleViewer))
+		}
+		if !listed {
+			continue
 		}
 
 		userRole := h.bestRoleWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, ns)
 		result = append(result, h.buildProject(ns, shareUsers, shareRoles, userRole))
 	}
+
+	h.authz.Compare(ctx, mode, checks...)
 
 	slog.InfoContext(ctx, "projects listed",
 		slog.String("action", "project_list"),
@@ -105,7 +120,8 @@ func (h *Handler) GetProject(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		ns, role, err := h.getProjectAsPerson(ctx, claims, req.Msg.Name, "project_read")
 		if err != nil {
 			return nil, err
@@ -125,7 +141,9 @@ func (h *Handler) GetProject(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	org := GetOrganization(h.k8s.Resolver, ns)
-	if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsRead); err != nil {
+	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsRead)
+	h.shadow(ctx, mode, "GetProject", req.Msg.Name, authz.Namespace("get", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleViewer, rbac.RoleViewer)
+	if err != nil {
 		slog.WarnContext(ctx, "project access denied",
 			slog.String("action", "project_read_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -167,7 +185,8 @@ func (h *Handler) CreateProject(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return nil, errCreateUnavailable
 	}
 
@@ -177,10 +196,30 @@ func (h *Handler) CreateProject(
 	if err != nil {
 		return nil, mapK8sError(err)
 	}
-	if err := CheckProjectCreateAccess(h.k8s.Resolver, claims.Email, claims.Roles, allProjects); err != nil {
-		// Fall back to org-level grants for create permission
+	// Owning any project, or owning the organization, lets a person create
+	// a project in the organization.
+	byProject := CheckProjectCreateAccess(h.k8s.Resolver, claims.Email, claims.Roles, allProjects) == nil
+	var byOrg error
+	if !byProject || mode == authz.ModeShadow {
 		orgUsers, orgRoles := h.resolveOrgGrants(ctx, req.Msg.Organization)
-		if err := rbac.CheckAccessGrants(claims.Email, claims.Roles, orgUsers, orgRoles, rbac.PermissionProjectsCreate); err != nil {
+		byOrg = rbac.CheckAccessGrants(claims.Email, claims.Roles, orgUsers, orgRoles, rbac.PermissionProjectsCreate)
+	}
+	if mode == authz.ModeShadow && req.Msg.Organization != "" {
+		// config/rbac lets only an owner of the organization create a
+		// project in it, who also holds holos-namespace-creator, so owning
+		// a project alone is an expected disagreement.
+		orgNS := h.k8s.Resolver.OrgNamespace(req.Msg.Organization)
+		h.authz.Compare(ctx, mode, authz.Check{
+			RPC:        "CreateProject",
+			Namespace:  orgNS,
+			Name:       req.Msg.Name,
+			Attributes: []authorizationv1.ResourceAttributes{authz.Namespaces("create"), authz.Project("create", orgNS)},
+			Allowed:    byProject || byOrg == nil,
+			ExpectLess: byOrg != nil,
+		})
+	}
+	if !byProject {
+		if err := byOrg; err != nil {
 			slog.WarnContext(ctx, "project create denied",
 				slog.String("action", "project_create_denied"),
 				slog.String("resource_type", auditResourceType),
@@ -232,7 +271,8 @@ func (h *Handler) UpdateProject(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.updateProjectAsPerson(ctx, claims, req.Msg)
 	}
 
@@ -248,7 +288,9 @@ func (h *Handler) UpdateProject(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	org := GetOrganization(h.k8s.Resolver, ns)
-	if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsWrite); err != nil {
+	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsWrite)
+	h.shadow(ctx, mode, "UpdateProject", req.Msg.Name, authz.Namespace("update", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleEditor, rbac.RoleOwner)
+	if err != nil {
 		slog.WarnContext(ctx, "project update denied",
 			slog.String("action", "project_update_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -289,7 +331,8 @@ func (h *Handler) DeleteProject(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.deleteProjectAsPerson(ctx, claims, req.Msg.Name)
 	}
 
@@ -305,7 +348,9 @@ func (h *Handler) DeleteProject(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	org := GetOrganization(h.k8s.Resolver, ns)
-	if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsDelete); err != nil {
+	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsDelete)
+	h.shadow(ctx, mode, "DeleteProject", req.Msg.Name, authz.Namespace("delete", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, authz.NoRole)
+	if err != nil {
 		slog.WarnContext(ctx, "project delete denied",
 			slog.String("action", "project_delete_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -346,7 +391,8 @@ func (h *Handler) UpdateProjectSharing(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return nil, errSharingUnavailable
 	}
 
@@ -362,7 +408,9 @@ func (h *Handler) UpdateProjectSharing(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	org := GetOrganization(h.k8s.Resolver, ns)
-	if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsAdmin); err != nil {
+	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsAdmin)
+	h.shadow(ctx, mode, "UpdateProjectSharing", req.Msg.Name, authz.RoleBindings("create", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, rbac.RoleOwner)
+	if err != nil {
 		slog.WarnContext(ctx, "project sharing update denied",
 			slog.String("action", "project_sharing_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -415,7 +463,8 @@ func (h *Handler) UpdateProjectDefaultSharing(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.updateProjectDefaultSharingAsPerson(ctx, claims, req.Msg)
 	}
 
@@ -431,7 +480,9 @@ func (h *Handler) UpdateProjectDefaultSharing(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	org := GetOrganization(h.k8s.Resolver, ns)
-	if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsAdmin); err != nil {
+	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsAdmin)
+	h.shadow(ctx, mode, "UpdateProjectDefaultSharing", req.Msg.Name, authz.Project("update", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, rbac.RoleOwner)
+	if err != nil {
 		slog.WarnContext(ctx, "project default sharing update denied",
 			slog.String("action", "project_default_sharing_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -484,7 +535,8 @@ func (h *Handler) GetProjectRaw(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.getProjectRawAsPerson(ctx, claims, req.Msg.Name)
 	}
 
@@ -500,7 +552,9 @@ func (h *Handler) GetProjectRaw(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	org := GetOrganization(h.k8s.Resolver, ns)
-	if err := h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsRead); err != nil {
+	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsRead)
+	h.shadow(ctx, mode, "GetProjectRaw", req.Msg.Name, authz.Namespace("get", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleViewer, rbac.RoleViewer)
+	if err != nil {
 		slog.WarnContext(ctx, "project raw access denied",
 			slog.String("action", "project_raw_denied"),
 			slog.String("resource_type", auditResourceType),

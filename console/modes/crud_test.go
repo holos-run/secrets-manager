@@ -34,7 +34,7 @@ func wantCode(t *testing.T, who string, err error, code connect.Code, contains s
 
 func TestSecretsAsPerson(t *testing.T) {
 	f := newFixture(t)
-	c := newConsole(t, authz.Kubernetes)
+	c := newConsole(t, authz.ModeKubernetes)
 	ctx := context.Background()
 
 	t.Run("get", func(t *testing.T) {
@@ -182,7 +182,7 @@ func TestSecretsAsPerson(t *testing.T) {
 
 func TestProjectsAsPerson(t *testing.T) {
 	f := newFixture(t)
-	c := newConsole(t, authz.Kubernetes)
+	c := newConsole(t, authz.ModeKubernetes)
 	ctx := context.Background()
 
 	t.Run("get", func(t *testing.T) {
@@ -259,7 +259,7 @@ func TestProjectsAsPerson(t *testing.T) {
 
 func TestOrganizationsAsPerson(t *testing.T) {
 	f := newFixture(t)
-	c := newConsole(t, authz.Kubernetes)
+	c := newConsole(t, authz.ModeKubernetes)
 
 	t.Run("get", func(t *testing.T) {
 		resp, err := c.organizations.GetOrganization(as(carol), connect.NewRequest(&consolev1.GetOrganizationRequest{Name: f.org}))

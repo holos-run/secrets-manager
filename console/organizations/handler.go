@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 
@@ -55,7 +56,8 @@ func (h *Handler) ListOrganizations(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.listOrganizationsAsPerson(ctx, claims)
 	}
 
@@ -66,19 +68,33 @@ func (h *Handler) ListOrganizations(
 
 	now := time.Now()
 	var result []*consolev1.Organization
+	var checks []authz.Check
 	for _, ns := range allOrgs {
 		shareUsers, _ := GetShareUsers(h.k8s.resolver, ns)
 		shareRoles, _ := GetShareRoles(h.k8s.resolver, ns)
 		activeUsers := secrets.ActiveGrantsMap(shareUsers, now)
 		activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
-		if err := CheckOrgListAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
+		listed := CheckOrgListAccess(claims.Email, claims.Roles, activeUsers, activeRoles) == nil
+		userRole := rbac.BestRoleFromGrants(claims.Email, claims.Roles, activeUsers, activeRoles)
+		if mode == authz.ModeShadow {
+			// The membership question the kubernetes mode asks of each
+			// organization.
+			checks = append(checks, authz.Check{
+				RPC:        "ListOrganizations",
+				Namespace:  ns.Name,
+				Attributes: []authorizationv1.ResourceAttributes{authz.Organization("get", ns.Name)},
+				Allowed:    listed,
+			}.Expect(userRole, rbac.RoleViewer, rbac.RoleViewer))
+		}
+		if !listed {
 			continue
 		}
 
-		userRole := rbac.BestRoleFromGrants(claims.Email, claims.Roles, activeUsers, activeRoles)
 		result = append(result, buildOrganization(h.k8s, ns, shareUsers, shareRoles, userRole))
 	}
+
+	h.authz.Compare(ctx, mode, checks...)
 
 	slog.InfoContext(ctx, "organizations listed",
 		slog.String("action", "organization_list"),
@@ -106,7 +122,8 @@ func (h *Handler) GetOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		ns, role, err := h.getOrganizationAsPerson(ctx, claims, req.Msg.Name, "organization_read")
 		if err != nil {
 			return nil, err
@@ -125,7 +142,9 @@ func (h *Handler) GetOrganization(
 	activeUsers := secrets.ActiveGrantsMap(shareUsers, now)
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
-	if err := CheckOrgReadAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
+	err = CheckOrgReadAccess(claims.Email, claims.Roles, activeUsers, activeRoles)
+	h.shadow(ctx, mode, "GetOrganization", req.Msg.Name, authz.Namespace("get", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleViewer, rbac.RoleViewer)
+	if err != nil {
 		slog.WarnContext(ctx, "organization access denied",
 			slog.String("action", "organization_read_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -164,13 +183,27 @@ func (h *Handler) CreateOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return nil, errCreateUnavailable
 	}
 
 	// Implicit grant: all authenticated principals can create orgs unless disabled.
 	// Explicit grants via --org-creator-users/--org-creator-roles always apply.
-	if h.disableCreation && !h.isOrgCreator(claims.Email, claims.Roles) {
+	creator := h.isOrgCreator(claims.Email, claims.Roles)
+	if mode == authz.ModeShadow {
+		// config/rbac lets a holder of holos-org-creator and
+		// holos-namespace-creator create an organization: the implicit grant
+		// has no counterpart unless they are bound to every person.
+		h.authz.Compare(ctx, mode, authz.Check{
+			RPC:        "CreateOrganization",
+			Name:       req.Msg.Name,
+			Attributes: []authorizationv1.ResourceAttributes{authz.Namespaces("create"), authz.Organization("create", "")},
+			Allowed:    !h.disableCreation || creator,
+			ExpectLess: !creator,
+		})
+	}
+	if h.disableCreation && !creator {
 		slog.WarnContext(ctx, "organization create denied",
 			slog.String("action", "organization_create_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -217,7 +250,8 @@ func (h *Handler) UpdateOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.updateOrganizationAsPerson(ctx, claims, req.Msg)
 	}
 
@@ -232,7 +266,9 @@ func (h *Handler) UpdateOrganization(
 	activeUsers := secrets.ActiveGrantsMap(shareUsers, now)
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
-	if err := CheckOrgWriteAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
+	err = CheckOrgWriteAccess(claims.Email, claims.Roles, activeUsers, activeRoles)
+	h.shadow(ctx, mode, "UpdateOrganization", req.Msg.Name, authz.Namespace("update", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleEditor, rbac.RoleEditor)
+	if err != nil {
 		slog.WarnContext(ctx, "organization update denied",
 			slog.String("action", "organization_update_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -271,7 +307,8 @@ func (h *Handler) DeleteOrganization(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.deleteOrganizationAsPerson(ctx, claims, req.Msg.Name)
 	}
 
@@ -286,7 +323,9 @@ func (h *Handler) DeleteOrganization(
 	activeUsers := secrets.ActiveGrantsMap(shareUsers, now)
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
-	if err := CheckOrgDeleteAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
+	err = CheckOrgDeleteAccess(claims.Email, claims.Roles, activeUsers, activeRoles)
+	h.shadow(ctx, mode, "DeleteOrganization", req.Msg.Name, authz.Namespace("delete", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, authz.NoRole)
+	if err != nil {
 		slog.WarnContext(ctx, "organization delete denied",
 			slog.String("action", "organization_delete_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -329,7 +368,8 @@ func (h *Handler) UpdateOrganizationSharing(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return nil, errSharingUnavailable
 	}
 
@@ -344,7 +384,9 @@ func (h *Handler) UpdateOrganizationSharing(
 	activeUsers := secrets.ActiveGrantsMap(shareUsers, now)
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
-	if err := CheckOrgAdminAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
+	err = CheckOrgAdminAccess(claims.Email, claims.Roles, activeUsers, activeRoles)
+	h.shadow(ctx, mode, "UpdateOrganizationSharing", req.Msg.Name, authz.RoleBindings("create", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, rbac.RoleOwner)
+	if err != nil {
 		slog.WarnContext(ctx, "organization sharing update denied",
 			slog.String("action", "organization_sharing_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -395,7 +437,8 @@ func (h *Handler) GetOrganizationRaw(
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
-	if h.authz.Mode() == authz.Kubernetes {
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
 		return h.getOrganizationRawAsPerson(ctx, claims, req.Msg.Name)
 	}
 
@@ -410,7 +453,9 @@ func (h *Handler) GetOrganizationRaw(
 	activeUsers := secrets.ActiveGrantsMap(shareUsers, now)
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
-	if err := CheckOrgReadAccess(claims.Email, claims.Roles, activeUsers, activeRoles); err != nil {
+	err = CheckOrgReadAccess(claims.Email, claims.Roles, activeUsers, activeRoles)
+	h.shadow(ctx, mode, "GetOrganizationRaw", req.Msg.Name, authz.Namespace("get", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleViewer, rbac.RoleViewer)
+	if err != nil {
 		slog.WarnContext(ctx, "organization raw access denied",
 			slog.String("action", "organization_raw_denied"),
 			slog.String("resource_type", auditResourceType),
