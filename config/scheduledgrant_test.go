@@ -55,24 +55,24 @@ func TestScheduledGrant(t *testing.T) {
 	t.Run("cluster-admin denied", func(t *testing.T) {
 		f := newFixture(t)
 		g := newScheduledGrant(f.projectNamespace, alice, "ClusterRole", "cluster-admin")
-		requireDenied(t, as(t, alice).Create(ctx, g), scheduledGrantPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, g), scheduledGrantPolicy, "roleRef must name a holos role")
 	})
 
 	t.Run("organization role denied in a project", func(t *testing.T) {
 		f := newFixture(t)
 		g := newScheduledGrant(f.projectNamespace, alice, "ClusterRole", "holos-org-owner")
-		requireDenied(t, as(t, alice).Create(ctx, g), scheduledGrantPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, g), scheduledGrantPolicy, "roleRef must name a holos role")
 	})
 
 	t.Run("denied outside organization and project namespaces", func(t *testing.T) {
 		g := newScheduledGrant("default", "", "ClusterRole", "holos-project-viewer")
-		requireDenied(t, admin.Create(ctx, g), scheduledGrantPolicy)
+		requireDenied(t, admin.Create(ctx, g), scheduledGrantPolicy, "must be in an organization or project Namespace")
 	})
 
 	t.Run("creator annotation must be the requester", func(t *testing.T) {
 		f := newFixture(t)
 		g := newScheduledGrant(f.projectNamespace, bob, "ClusterRole", "holos-project-viewer")
-		requireDenied(t, as(t, alice).Create(ctx, g), scheduledGrantPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, g), scheduledGrantPolicy, "must carry the creator annotation")
 	})
 
 	t.Run("role the creator does not hold denied", func(t *testing.T) {
@@ -97,8 +97,8 @@ func TestScheduledGrant(t *testing.T) {
 		bind(t, f.projectNamespace, dave, "holos-project-viewer")
 
 		requireAllowed(t, as(t, dave).Create(ctx, newScheduledGrant(f.projectNamespace, dave, "ClusterRole", "holos-project-viewer")))
-		requireDenied(t, as(t, dave).Create(ctx, newScheduledGrant(f.projectNamespace, dave, "ClusterRole", "holos-project-editor")), scheduledGrantPolicy)
-		requireDenied(t, as(t, dave).Create(ctx, newScheduledGrant(f.projectNamespace, dave, "Role", "holos-secret-0123abcd-editor")), scheduledGrantPolicy)
+		requireDenied(t, as(t, dave).Create(ctx, newScheduledGrant(f.projectNamespace, dave, "ClusterRole", "holos-project-editor")), scheduledGrantPolicy, "must hold the role it grants")
+		requireDenied(t, as(t, dave).Create(ctx, newScheduledGrant(f.projectNamespace, dave, "Role", "holos-secret-0123abcd-editor")), scheduledGrantPolicy, "must hold the role it grants")
 	})
 
 	t.Run("creator annotation cannot change", func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestScheduledGrant(t *testing.T) {
 		g := newScheduledGrant(f.projectNamespace, alice, "ClusterRole", "holos-project-viewer")
 		requireAllowed(t, as(t, alice).Create(ctx, g))
 		g.Annotations[creatorAnnotation] = bob
-		requireDenied(t, admin.Update(ctx, g), scheduledGrantPolicy)
+		requireDenied(t, admin.Update(ctx, g), scheduledGrantPolicy, "must carry the creator annotation")
 	})
 
 	t.Run("spec is immutable", func(t *testing.T) {

@@ -45,31 +45,31 @@ func TestControllerRBAC(t *testing.T) {
 
 	t.Run("role outside holos namespaces denied", func(t *testing.T) {
 		r := secretRole("default", "holos-secret-0123abcd-viewer", []string{"example"}, "get")
-		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "only in organization and project Namespaces")
 	})
 
 	t.Run("role on two secrets denied", func(t *testing.T) {
 		f := newFixture(t)
 		r := secretRole(f.projectNamespace, "holos-secret-0123abcd-viewer", []string{"one", "two"}, "get")
-		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "writes only per-secret Roles")
 	})
 
 	t.Run("role on every secret denied", func(t *testing.T) {
 		f := newFixture(t)
 		r := secretRole(f.projectNamespace, "holos-secret-0123abcd-viewer", nil, "get")
-		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "writes only per-secret Roles")
 	})
 
 	t.Run("role with list denied", func(t *testing.T) {
 		f := newFixture(t)
 		r := secretRole(f.projectNamespace, "holos-secret-0123abcd-viewer", []string{"example"}, "get", "list")
-		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "writes only per-secret Roles")
 	})
 
 	t.Run("role with another name denied", func(t *testing.T) {
 		f := newFixture(t)
 		r := secretRole(f.projectNamespace, "example", []string{"example"}, "get")
-		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "writes only per-secret Roles")
 	})
 
 	t.Run("binding to a holos role in a project", func(t *testing.T) {
@@ -81,14 +81,14 @@ func TestControllerRBAC(t *testing.T) {
 
 	t.Run("binding outside holos namespaces denied", func(t *testing.T) {
 		rb := roleBinding("default", "ClusterRole", "holos-project-viewer", carol)
-		requireDenied(t, as(t, controllerUser).Create(ctx, rb), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, rb), controllerRBACPolicy, "only in organization and project Namespaces")
 	})
 
 	t.Run("binding to another role denied", func(t *testing.T) {
 		f := newFixture(t)
 		requireAllowed(t, admin.Create(ctx, secretRole(f.projectNamespace, "example", []string{"example"}, "get")))
 		rb := roleBinding(f.projectNamespace, "Role", "example", carol)
-		requireDenied(t, as(t, controllerUser).Create(ctx, rb), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Create(ctx, rb), controllerRBACPolicy, "only RoleBindings to a holos ClusterRole")
 	})
 
 	t.Run("delete of another binding denied", func(t *testing.T) {
@@ -96,7 +96,7 @@ func TestControllerRBAC(t *testing.T) {
 		requireAllowed(t, admin.Create(ctx, secretRole(f.projectNamespace, "example", []string{"example"}, "get")))
 		rb := roleBinding(f.projectNamespace, "Role", "example", carol)
 		requireAllowed(t, admin.Create(ctx, rb))
-		requireDenied(t, as(t, controllerUser).Delete(ctx, rb), controllerRBACPolicy)
+		requireDenied(t, as(t, controllerUser).Delete(ctx, rb), controllerRBACPolicy, "only RoleBindings to a holos ClusterRole")
 	})
 }
 
@@ -121,14 +121,14 @@ func TestRoleBindingProvenance(t *testing.T) {
 		f := newFixture(t)
 		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
 		rb.Annotations = map[string]string{domain + "/granted-by": bob}
-		requireDenied(t, as(t, alice).Create(ctx, rb), provenancePolicy)
+		requireDenied(t, as(t, alice).Create(ctx, rb), provenancePolicy, "granted-by and source annotations")
 	})
 
 	t.Run("source denied for a person", func(t *testing.T) {
 		f := newFixture(t)
 		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
 		rb.Annotations = map[string]string{domain + "/source": "migration"}
-		requireDenied(t, as(t, alice).Create(ctx, rb), provenancePolicy)
+		requireDenied(t, as(t, alice).Create(ctx, rb), provenancePolicy, "granted-by and source annotations")
 	})
 
 	t.Run("provenance allowed for the controller", func(t *testing.T) {

@@ -288,17 +288,21 @@ func requireAllowed(t *testing.T, err error) {
 }
 
 // requireDenied fails the test unless the named admission policy refused
-// the request.
-func requireDenied(t *testing.T, err error, policy string) {
+// the request with a message containing message, so a test cannot pass on a
+// refusal by another validation of the same policy.
+func requireDenied(t *testing.T, err error, policy, message string) {
 	t.Helper()
 	if err == nil {
-		t.Fatalf("want denied by %s, got allowed", policy)
+		t.Fatalf("want denied by %s (%q), got allowed", policy, message)
 	}
 	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
-		t.Fatalf("want denied by %s, got: %v", policy, err)
+		t.Fatalf("want denied by %s (%q), got: %v", policy, message, err)
 	}
 	if want := fmt.Sprintf("ValidatingAdmissionPolicy '%s'", policy); !strings.Contains(err.Error(), want) {
-		t.Fatalf("want denied by %s, got: %v", policy, err)
+		t.Fatalf("want denied by %s (%q), got: %v", policy, message, err)
+	}
+	if message == "" || !strings.Contains(err.Error(), message) {
+		t.Fatalf("want denied by %s with %q, got: %v", policy, message, err)
 	}
 }
 

@@ -24,17 +24,17 @@ func TestNamespaceCreate(t *testing.T) {
 
 	t.Run("organization denied without create organizations", func(t *testing.T) {
 		org := uniqueName("org")
-		requireDenied(t, as(t, bob).Create(ctx, organizationNamespace(org, bob)), namespaceCreate)
+		requireDenied(t, as(t, bob).Create(ctx, organizationNamespace(org, bob)), namespaceCreate, "creating an organization needs create organizations")
 	})
 
 	t.Run("unlabelled namespace denied for a person", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("squat")}}
-		requireDenied(t, as(t, bob).Create(ctx, ns), namespaceCreate)
+		requireDenied(t, as(t, bob).Create(ctx, ns), namespaceCreate, "needs create unmanagednamespaces")
 	})
 
 	t.Run("unlabelled namespace with a project name denied for a person", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "holos-prj-" + uniqueName("squat")}}
-		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate)
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "needs create unmanagednamespaces")
 	})
 
 	t.Run("unlabelled namespace allowed with create unmanagednamespaces", func(t *testing.T) {
@@ -44,25 +44,25 @@ func TestNamespaceCreate(t *testing.T) {
 
 	t.Run("creator annotation must be the requester", func(t *testing.T) {
 		org := uniqueName("org")
-		requireDenied(t, as(t, alice).Create(ctx, organizationNamespace(org, bob)), namespaceCreate)
+		requireDenied(t, as(t, alice).Create(ctx, organizationNamespace(org, bob)), namespaceCreate, "must carry the creator annotation")
 	})
 
 	t.Run("creator annotation is required", func(t *testing.T) {
 		ns := organizationNamespace(uniqueName("org"), alice)
 		ns.Annotations = nil
-		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate)
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "must carry the creator annotation")
 	})
 
 	t.Run("organization name must match its label", func(t *testing.T) {
 		ns := organizationNamespace(uniqueName("org"), alice)
 		ns.Name = "holos-org-" + uniqueName("other")
-		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate)
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "must be named")
 	})
 
 	t.Run("organization must be managed by the metadata domain", func(t *testing.T) {
 		ns := organizationNamespace(uniqueName("org"), alice)
 		ns.Labels[managedByLabel] = "example.com"
-		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate)
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "app.kubernetes.io/managed-by label")
 	})
 
 	t.Run("organization owner creates a project", func(t *testing.T) {
@@ -74,19 +74,19 @@ func TestNamespaceCreate(t *testing.T) {
 	t.Run("project denied without organization owner", func(t *testing.T) {
 		f := newFixture(t)
 		project := uniqueName("web")
-		requireDenied(t, as(t, bob).Create(ctx, projectNamespace(project, f.org, bob)), namespaceCreate)
+		requireDenied(t, as(t, bob).Create(ctx, projectNamespace(project, f.org, bob)), namespaceCreate, "create projects.secrets.holos.run in the organization")
 	})
 
 	t.Run("project denied for an organization viewer", func(t *testing.T) {
 		f := newFixture(t)
 		bind(t, f.orgNamespace, bob, "holos-org-viewer")
 		project := uniqueName("web")
-		requireDenied(t, as(t, bob).Create(ctx, projectNamespace(project, f.org, bob)), namespaceCreate)
+		requireDenied(t, as(t, bob).Create(ctx, projectNamespace(project, f.org, bob)), namespaceCreate, "create projects.secrets.holos.run in the organization")
 	})
 
 	t.Run("project denied without an organization", func(t *testing.T) {
 		project := uniqueName("web")
-		requireDenied(t, as(t, alice).Create(ctx, projectNamespace(project, "", alice)), namespaceCreate)
+		requireDenied(t, as(t, alice).Create(ctx, projectNamespace(project, "", alice)), namespaceCreate, "create projects.secrets.holos.run in the organization")
 	})
 
 	t.Run("console creates a project without a creator", func(t *testing.T) {
@@ -129,7 +129,7 @@ func TestNamespaceUpdate(t *testing.T) {
 	t.Run("creator cannot change", func(t *testing.T) {
 		requireDenied(t, update(t, alice, func(_ fixture, ns *corev1.Namespace) {
 			ns.Annotations[creatorAnnotation] = bob
-		}), namespaceUpdate)
+		}), namespaceUpdate, "creator annotation of a Namespace cannot be")
 	})
 
 	t.Run("creator cannot be removed by the cluster admin", func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestNamespaceUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		delete(ns.Annotations, creatorAnnotation)
-		requireDenied(t, admin.Update(ctx, ns), namespaceUpdate)
+		requireDenied(t, admin.Update(ctx, ns), namespaceUpdate, "creator annotation of a Namespace cannot be")
 	})
 
 	t.Run("holos labels cannot change", func(t *testing.T) {
@@ -149,20 +149,20 @@ func TestNamespaceUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		ns.Labels[organizationLabel] = uniqueName("other")
-		requireDenied(t, admin.Update(ctx, ns), namespaceUpdate)
+		requireDenied(t, admin.Update(ctx, ns), namespaceUpdate, "holos labels of a Namespace cannot be")
 	})
 
 	t.Run("holos labels cannot be added to another namespace", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unmanaged")}}
 		requireAllowed(t, admin.Create(ctx, ns))
 		ns.Labels = map[string]string{managedByLabel: domain, resourceTypeLabel: "project"}
-		requireDenied(t, admin.Update(ctx, ns), namespaceUpdate)
+		requireDenied(t, admin.Update(ctx, ns), namespaceUpdate, "holos labels of a Namespace cannot be")
 	})
 
 	t.Run("share annotations denied for a person", func(t *testing.T) {
 		requireDenied(t, update(t, alice, func(_ fixture, ns *corev1.Namespace) {
 			ns.Annotations[domain+"/share-users"] = `[{"principal":"bob@example.com","role":"owner"}]`
-		}), namespaceUpdate)
+		}), namespaceUpdate, "share annotations are written only by the console")
 	})
 
 	t.Run("share annotations allowed for the console", func(t *testing.T) {
@@ -174,13 +174,13 @@ func TestNamespaceUpdate(t *testing.T) {
 	t.Run("other labels denied for a person", func(t *testing.T) {
 		requireDenied(t, update(t, alice, func(_ fixture, ns *corev1.Namespace) {
 			ns.Labels["example.com/team"] = "platform"
-		}), namespaceUpdate)
+		}), namespaceUpdate, "a person may change only the display name")
 	})
 
 	t.Run("controller markers denied for the console", func(t *testing.T) {
 		requireDenied(t, update(t, consoleUser, func(_ fixture, ns *corev1.Namespace) {
 			ns.Annotations[domain+"/owner-bound"] = "true"
-		}), namespaceUpdate)
+		}), namespaceUpdate, "are controller markers")
 	})
 
 	t.Run("controller markers allowed for the controller", func(t *testing.T) {

@@ -38,7 +38,7 @@ func TestSecret(t *testing.T) {
 		f := newFixture(t)
 		s := newSecret(f.projectNamespace)
 		s.Annotations = map[string]string{domain + "/share-users": `[{"principal":"bob@example.com","role":"viewer"}]`}
-		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy, "share annotations are written only by the console")
 	})
 
 	t.Run("share annotation update denied for a person", func(t *testing.T) {
@@ -46,7 +46,7 @@ func TestSecret(t *testing.T) {
 		s := newSecret(f.projectNamespace)
 		requireAllowed(t, as(t, alice).Create(ctx, s))
 		s.Annotations = map[string]string{domain + "/share-roles": `[{"principal":"platform","role":"editor"}]`}
-		requireDenied(t, as(t, alice).Update(ctx, s), secretPolicy)
+		requireDenied(t, as(t, alice).Update(ctx, s), secretPolicy, "share annotations are written only by the console")
 	})
 
 	t.Run("share annotation allowed for the console", func(t *testing.T) {
@@ -60,7 +60,7 @@ func TestSecret(t *testing.T) {
 		f := newFixture(t)
 		s := newSecret(f.projectNamespace)
 		s.Annotations = map[string]string{creatorAnnotation: bob}
-		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy, "creator annotation of a Secret must equal")
 	})
 
 	t.Run("ownerReference denied for a person", func(t *testing.T) {
@@ -72,7 +72,7 @@ func TestSecret(t *testing.T) {
 			Name:       "example",
 			UID:        "00000000-0000-0000-0000-000000000000",
 		}}
-		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy, "ownerReferences or finalizers")
 	})
 
 	t.Run("finalizer denied for a person", func(t *testing.T) {
@@ -80,7 +80,7 @@ func TestSecret(t *testing.T) {
 		s := newSecret(f.projectNamespace)
 		requireAllowed(t, as(t, alice).Create(ctx, s))
 		s.Finalizers = []string{"example.com/hold"}
-		requireDenied(t, as(t, alice).Update(ctx, s), secretPolicy)
+		requireDenied(t, as(t, alice).Update(ctx, s), secretPolicy, "ownerReferences or finalizers")
 	})
 
 	t.Run("service account token denied", func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestSecret(t *testing.T) {
 		s.Type = corev1.SecretTypeServiceAccountToken
 		s.Annotations = map[string]string{corev1.ServiceAccountNameKey: "default"}
 		s.StringData = nil
-		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy)
+		requireDenied(t, as(t, alice).Create(ctx, s), secretPolicy, "service-account-token Secrets are not allowed")
 	})
 
 	t.Run("service account token allowed outside holos namespaces", func(t *testing.T) {
@@ -109,12 +109,13 @@ func TestSecretDelete(t *testing.T) {
 		name    string
 		opts    []client.DeleteOption
 		allowed bool
+		message string
 	}{
 		{name: "background", opts: []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationBackground)}, allowed: true},
 		{name: "default", allowed: true},
-		{name: "dry run", opts: []client.DeleteOption{client.DryRunAll}},
-		{name: "foreground", opts: []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationForeground)}},
-		{name: "orphan", opts: []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationOrphan)}},
+		{name: "dry run", opts: []client.DeleteOption{client.DryRunAll}, message: "cannot be deleted as a dry run"},
+		{name: "foreground", opts: []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationForeground)}, message: "Background propagation policy"},
+		{name: "orphan", opts: []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationOrphan)}, message: "Background propagation policy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -124,7 +125,7 @@ func TestSecretDelete(t *testing.T) {
 			if tc.allowed {
 				requireAllowed(t, err)
 			} else {
-				requireDenied(t, err, secretDeletePolicy)
+				requireDenied(t, err, secretDeletePolicy, tc.message)
 			}
 		})
 	}
