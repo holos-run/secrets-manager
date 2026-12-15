@@ -263,8 +263,8 @@ func isBindable(name string) bool {
 }
 
 // TestHolosClusterRoleNames keeps the lists of bindable holos ClusterRoles in
-// the controller policy and the controller's RBAC equal to the organization
-// and project roles in config/rbac.
+// the controller and RoleBinding subjects policies and the controller's RBAC
+// equal to the organization and project roles in config/rbac.
 func TestHolosClusterRoleNames(t *testing.T) {
 	var want []string
 	for name := range rbacClusterRoles(t) {
@@ -274,11 +274,13 @@ func TestHolosClusterRoleNames(t *testing.T) {
 	}
 	sort.Strings(want)
 
-	var fence []string
-	evaluate(t, policyVariable(t, filepath.Join("policy", "controller_rbac.yaml"), "holosClusterRoles"), &fence)
-	sort.Strings(fence)
-	if !slices.Equal(fence, want) {
-		t.Errorf("controller policy holosClusterRoles: got %v, want %v", fence, want)
+	for _, file := range []string{"controller_rbac.yaml", "rolebinding_subjects.yaml"} {
+		var got []string
+		evaluate(t, policyVariable(t, filepath.Join("policy", file), "holosClusterRoles"), &got)
+		sort.Strings(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holosClusterRoles: got %v, want %v", file, got, want)
+		}
 	}
 
 	var bind []string

@@ -1,8 +1,9 @@
 # The ValidatingAdmissionPolicies of the secrets manager and their bindings.
 # They cover what RBAC cannot say: who may create an organization or project
 # Namespace, which metadata a person may change, which Secret deletes are
-# allowed, which roles a ScheduledGrant may name, and how far the controller's
-# bind and escalate reach. They need Kubernetes 1.30 or later.
+# allowed, which roles a ScheduledGrant may name, whom a person may share
+# with, and how far the controller's bind and escalate reach. They need
+# Kubernetes 1.30 or later.
 #
 # Every policy fails closed (failurePolicy: Fail), and every binding with a
 # param denies when the param, the secrets-manager-policy ConfigMap, is
@@ -33,3 +34,4 @@ resources:
   - scheduledgrant.yaml
   - controller_rbac.yaml
   - rolebinding_provenance.yaml
+  - rolebinding_subjects.yaml

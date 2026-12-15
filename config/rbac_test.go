@@ -11,6 +11,7 @@ import (
 const (
 	controllerRBACPolicy = "holos-secrets-manager-controller-rbac"
 	provenancePolicy     = "holos-secrets-manager-rolebinding-provenance"
+	subjectsPolicy       = "holos-secrets-manager-rolebinding-subjects"
 )
 
 func secretRole(namespace, name string, resourceNames []string, verbs ...string) *rbacv1.Role {
@@ -136,5 +137,87 @@ func TestRoleBindingProvenance(t *testing.T) {
 		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
 		rb.Annotations = map[string]string{domain + "/granted-by": alice, domain + "/source": "creator"}
 		requireAllowed(t, as(t, controllerUser).Create(ctx, rb))
+	})
+}
+
+func TestRoleBindingSubjects(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	const message = "only to Users and Groups whose names start with oidc:"
+
+	for _, subject := range []rbacv1.Subject{
+		{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: "default"},
+		{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:authenticated"},
+		{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:serviceaccounts"},
+		{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "system:serviceaccount:default:default"},
+		{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "carol@example.com"},
+	} {
+		t.Run(subject.Kind+" "+subject.Name+" denied for a person", func(t *testing.T) {
+			f := newFixture(t)
+			rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
+			rb.Subjects = append(rb.Subjects, subject)
+			requireDenied(t, as(t, alice).Create(ctx, rb), subjectsPolicy, message)
+		})
+	}
+
+	t.Run("organization role to a ServiceAccount denied for a person", func(t *testing.T) {
+		f := newFixture(t)
+		rb := roleBinding(f.orgNamespace, "ClusterRole", "holos-org-viewer", carol)
+		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.orgNamespace}}
+		requireDenied(t, as(t, alice).Create(ctx, rb), subjectsPolicy, message)
+	})
+
+	t.Run("adding a ServiceAccount by update denied for a person", func(t *testing.T) {
+		// henry owns the project and may update RoleBindings, which the
+		// holos roles do not grant.
+		const henry = "oidc:henry@example.com"
+		f := newFixture(t)
+		bind(t, f.projectNamespace, henry, "holos-project-owner")
+		requireAllowed(t, admin.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "binding-updater"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{rbacv1.GroupName},
+				Resources: []string{"rolebindings"},
+				Verbs:     []string{"update"},
+			}},
+		}))
+		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "binding-updater"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "binding-updater"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: henry}},
+		}))
+		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
+		requireAllowed(t, as(t, alice).Create(ctx, rb))
+		rb.Labels = map[string]string{"example.com/team": "platform"}
+		requireAllowed(t, as(t, henry).Update(ctx, rb))
+		rb.Subjects = append(rb.Subjects, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace})
+		requireDenied(t, as(t, henry).Update(ctx, rb), subjectsPolicy, message)
+	})
+
+	t.Run("group subject allowed", func(t *testing.T) {
+		f := newFixture(t)
+		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-editor", carol)
+		rb.Subjects = append(rb.Subjects, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:platform-team"})
+		requireAllowed(t, as(t, alice).Create(ctx, rb))
+	})
+
+	t.Run("ServiceAccount allowed for the cluster admin and the controller", func(t *testing.T) {
+		f := newFixture(t)
+		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
+		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace}}
+		requireAllowed(t, admin.Create(ctx, rb))
+		rb = roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
+		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace}}
+		requireAllowed(t, as(t, controllerUser).Create(ctx, rb))
+	})
+
+	t.Run("binding to another role allowed", func(t *testing.T) {
+		// Only holos roles are the secrets manager's to police; the API
+		// server's escalation check still applies.
+		f := newFixture(t)
+		requireAllowed(t, admin.Create(ctx, secretRole(f.projectNamespace, "example", []string{"example"}, "get")))
+		rb := roleBinding(f.projectNamespace, "Role", "example", carol)
+		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace}}
+		requireAllowed(t, as(t, alice).Create(ctx, rb))
 	})
 }

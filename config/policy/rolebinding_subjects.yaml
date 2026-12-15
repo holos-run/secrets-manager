@@ -1,0 +1,89 @@
+# holos-secrets-manager-rolebinding-subjects limits whom a person shares an
+# organization, project or Secret with. In organization and project
+# Namespaces a RoleBinding a person writes to a holos role, a holos
+# ClusterRole or a per-secret Role, names only Users and Groups whose names
+# start with the subjectPrefix of the param, the people of the authenticator.
+# A ServiceAccount, or a system: user or group such as system:authenticated,
+# would hand the role to a workload or to everyone. The console, the
+# controller and the control plane are exempt; holos-secrets-manager-scheduledgrant
+# limits the subject of a ScheduledGrant the same way.
+#
+# Its binding selects organization and project Namespaces by their labels, so
+# a missing param refuses RoleBinding writes there, and nowhere else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-rolebinding-subjects
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+  variables:
+    - name: isConsole
+      expression: request.userInfo.username == params.data.consoleServiceAccount
+    - name: isController
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+    - name: isControlPlane
+      expression: >-
+        request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
+        request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
+    - name: isPerson
+      expression: '!(variables.isConsole || variables.isController || variables.isControlPlane)'
+    - name: holosClusterRoles
+      expression: >-
+        ['holos-project-viewer', 'holos-project-editor', 'holos-project-owner',
+        'holos-org-viewer', 'holos-org-editor', 'holos-org-owner']
+    - name: isHolosRole
+      expression: >-
+        object.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+        (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in variables.holosClusterRoles ||
+        object.roleRef.kind == 'Role' && object.roleRef.name.matches('^holos-secret-[a-z0-9]+-(viewer|editor)$'))
+    - name: subjects
+      expression: object.?subjects.orValue([])
+    - name: subjectsChanged
+      expression: >-
+        request.operation == 'CREATE' || oldObject.?subjects.orValue([]) != variables.subjects
+  validations:
+    - expression: >-
+        !variables.isPerson || !variables.isHolosRole || !variables.subjectsChanged ||
+        variables.subjects.all(s,
+          s.kind in ['User', 'Group'] &&
+          s.name.startsWith(params.data.subjectPrefix) &&
+          !s.name.startsWith('system:'))
+      messageExpression: >-
+        'a person may bind a holos role only to Users and Groups whose names
+        start with ' + params.data.subjectPrefix
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-rolebinding-subjects
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-rolebinding-subjects
+  validationActions: [Deny]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: holos.run
+      matchExpressions:
+        - key: holos.run/resource-type
+          operator: In
+          values: [organization, project]
