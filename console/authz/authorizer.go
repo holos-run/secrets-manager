@@ -16,6 +16,9 @@ type Authorizer struct {
 	Modes *Modes
 	// Clients returns the client of the person who made a request.
 	Clients kubeclient.Factory
+	// Reviews asks SelfSubjectAccessReviews as the person and keeps the
+	// answers for ReviewTTL. Nil keeps none.
+	Reviews *Reviewer
 	// Shadow asks RBAC beside each decision in the shadow mode.
 	Shadow *Shadow
 }

@@ -148,7 +148,7 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
   - `version.go` - Version info with embedded version files and ldflags
   - `rpc/` - ConnectRPC handler implementations and auth interceptor
   - `oidc/` - Embedded Dex OIDC provider
-  - `authz/` - Authorization modes (`annotations`, `shadow`, `kubernetes`): the mode marker and the `--authorization-mode` ceiling, SelfSubjectAccessReviews as the person (membership and role tiers), the shadow comparison and its metrics, and the mapping of Kubernetes API errors to Connect errors. See `docs/authorization-modes.md`
+  - `authz/` - Authorization modes (`annotations`, `shadow`, `kubernetes`): the mode marker and the `--authorization-mode` ceiling, SelfSubjectAccessReviews as the person (membership and role tiers, answers kept 30 seconds per ID token by `authz.Reviewer`), the shadow comparison and its metrics, and the mapping of Kubernetes API errors to Connect errors. See `docs/authorization-modes.md`
   - `kubeclient/` - The person's Kubernetes clients in the shadow and kubernetes modes: a `rest.Config` per verified ID token against the holos-authenticator Backend, cached until the token expires
   - `modes/` - Envtest tests (no non-test code) that run the organization, project and secret handlers in all three modes against `config/rbac`, `config/deploy` and `config/policy`
   - `organizations/` - OrganizationService with K8s Namespace backend and annotation-based grants; `kubernetes.go` is the kubernetes mode, `shadow.go` the shadow comparison

@@ -367,8 +367,9 @@ func newConsoleWith(t *testing.T, mode authz.Mode, clients kubeclient.Factory) *
 	cfg := impersonating(consoleUser, "system:serviceaccounts", "system:serviceaccounts:secrets-manager")
 	var a *authz.Authorizer
 	if mode != authz.ModeAnnotations {
-		c.shadow = authz.NewShadow()
-		a = &authz.Authorizer{Modes: authz.StaticModes(mode), Clients: clients, Shadow: c.shadow}
+		reviews := authz.NewReviewer()
+		c.shadow = authz.NewShadow(reviews)
+		a = &authz.Authorizer{Modes: authz.StaticModes(mode), Clients: clients, Reviews: reviews, Shadow: c.shadow}
 		t.Cleanup(c.shadow.Wait)
 	}
 	if mode == authz.ModeKubernetes {

@@ -207,7 +207,8 @@ func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*auth
 		slog.String("marker", s.cfg.PolicyParam.String()),
 		slog.String("backend", s.cfg.KubernetesBackendURL),
 	)
-	return &authz.Authorizer{Modes: modes, Clients: clients, Shadow: authz.NewShadow()}, nil
+	reviews := authz.NewReviewer()
+	return &authz.Authorizer{Modes: modes, Clients: clients, Reviews: reviews, Shadow: authz.NewShadow(reviews)}, nil
 }
 
 // requireVerifiedEmail returns when the auth interceptor refuses an ID token

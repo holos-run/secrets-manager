@@ -43,7 +43,7 @@ func (h *Handler) listOrganizationsAsPerson(ctx context.Context, claims *rpc.Cla
 	if err != nil {
 		return nil, mapK8sError(err)
 	}
-	roles, err := authz.OrganizationRoles(ctx, cs, namespaceNames(allOrgs))
+	roles, err := h.authz.Reviews.OrganizationRoles(ctx, cs, namespaceNames(allOrgs))
 	if err != nil {
 		return nil, authz.KubeError(err, "organizations", "organization viewer")
 	}
@@ -121,7 +121,7 @@ func (h *Handler) getOrganizationAsPerson(ctx context.Context, claims *rpc.Claim
 		}
 		return nil, rbac.RoleUnspecified, err
 	}
-	role, err := authz.OrganizationRole(ctx, cs, ns.Name)
+	role, err := h.authz.Reviews.OrganizationRole(ctx, cs, ns.Name)
 	if err != nil {
 		return nil, rbac.RoleUnspecified, authz.KubeError(err, organizationName(name), needViewer)
 	}

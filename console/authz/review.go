@@ -2,14 +2,18 @@ package authz
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/rbac"
+	"github.com/holos-run/secrets-manager/console/rpc"
 )
 
 // Group is the API group of the virtual resources of config/rbac:
@@ -75,6 +79,91 @@ func Allowed(ctx context.Context, cs kubernetes.Interface, attrs ...authorizatio
 	return true, nil
 }
 
+const (
+	// ReviewTTL is how long a Reviewer keeps the answer of a review, allowed
+	// or denied, for one ID token. A list of organizations or projects asks
+	// up to three reviews of each Namespace, so a page that lists them again
+	// and again asks the API server once in this window. It is the window in
+	// which a revoked membership may still list a Namespace's name and role
+	// badge; it never reads a Secret or decides a write, which the API server
+	// decides as the person on every call.
+	ReviewTTL = 30 * time.Second
+	// reviewCacheSize bounds the answers a Reviewer keeps, of every ID token
+	// together; past it the least recently used is dropped.
+	reviewCacheSize = 10000
+	// reviewConcurrency bounds the reviews one list asks at once.
+	reviewConcurrency = 8
+)
+
+// Reviewer asks SelfSubjectAccessReviews as a person and keeps each answer
+// for ReviewTTL, by the SHA-256 of the person's ID token and the question,
+// as the API server's webhook authorizer caches its answers. A request whose
+// context carries no ID token is asked every time. A nil *Reviewer caches
+// nothing.
+type Reviewer struct {
+	answers *cache.LRUExpireCache
+	ttl     time.Duration
+}
+
+// NewReviewer returns a Reviewer.
+func NewReviewer() *Reviewer {
+	return newReviewer(cache.NewLRUExpireCache(reviewCacheSize))
+}
+
+func newReviewer(answers *cache.LRUExpireCache) *Reviewer {
+	return &Reviewer{answers: answers, ttl: ReviewTTL}
+}
+
+// reviewKey is a question of one ID token. The questions this package asks
+// set no field or label selector.
+type reviewKey struct {
+	token       [sha256.Size]byte
+	namespace   string
+	verb        string
+	group       string
+	version     string
+	resource    string
+	subresource string
+	name        string
+}
+
+// Allowed is the package's Allowed, with the answers kept for ReviewTTL.
+// Errors are not kept.
+func (r *Reviewer) Allowed(ctx context.Context, cs kubernetes.Interface, attrs ...authorizationv1.ResourceAttributes) (bool, error) {
+	token, ok := rpc.IDTokenFromContext(ctx)
+	if r == nil || !ok {
+		return Allowed(ctx, cs, attrs...)
+	}
+	hash := sha256.Sum256([]byte(token.Raw))
+	for _, a := range attrs {
+		key := reviewKey{
+			token:       hash,
+			namespace:   a.Namespace,
+			verb:        a.Verb,
+			group:       a.Group,
+			version:     a.Version,
+			resource:    a.Resource,
+			subresource: a.Subresource,
+			name:        a.Name,
+		}
+		if v, ok := r.answers.Get(key); ok {
+			if !v.(bool) {
+				return false, nil
+			}
+			continue
+		}
+		allowed, err := Allowed(ctx, cs, a)
+		if err != nil {
+			return false, err
+		}
+		r.answers.Add(key, allowed, r.ttl)
+		if !allowed {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // tiers are the questions that tell the tiers of config/rbac apart, from the
 // highest: each is granted by its tier and those above it, and by none
 // below.
@@ -105,19 +194,19 @@ var organizationTiers = tiers{
 // role returns the person's tier in a Namespace, or rbac.RoleUnspecified if
 // they are not a member. Membership is reviewed first: a role such as the
 // cluster's edit or admin, bound in the Namespace, makes no one a member.
-func (t tiers) role(ctx context.Context, cs kubernetes.Interface, ns string) (rbac.Role, error) {
-	member, err := Allowed(ctx, cs, t.member(ns))
+func (r *Reviewer) role(ctx context.Context, cs kubernetes.Interface, t tiers, ns string) (rbac.Role, error) {
+	member, err := r.Allowed(ctx, cs, t.member(ns))
 	if err != nil || !member {
 		return rbac.RoleUnspecified, err
 	}
-	owner, err := Allowed(ctx, cs, t.owner(ns))
+	owner, err := r.Allowed(ctx, cs, t.owner(ns))
 	if err != nil {
 		return rbac.RoleUnspecified, err
 	}
 	if owner {
 		return rbac.RoleOwner, nil
 	}
-	editor, err := Allowed(ctx, cs, t.editor(ns))
+	editor, err := r.Allowed(ctx, cs, t.editor(ns))
 	if err != nil {
 		return rbac.RoleUnspecified, err
 	}
@@ -127,32 +216,15 @@ func (t tiers) role(ctx context.Context, cs kubernetes.Interface, ns string) (rb
 	return rbac.RoleViewer, nil
 }
 
-// ProjectRole returns the person's role in a project Namespace, by the
-// questions that tell the holos-project roles apart, or rbac.RoleUnspecified
-// if they are not a member of the project.
-func ProjectRole(ctx context.Context, cs kubernetes.Interface, namespace string) (rbac.Role, error) {
-	return projectTiers.role(ctx, cs, namespace)
-}
-
-// OrganizationRole returns the person's role in an organization Namespace,
-// by the questions that tell the holos-org roles apart, or
-// rbac.RoleUnspecified if they are not a member of the organization.
-func OrganizationRole(ctx context.Context, cs kubernetes.Interface, namespace string) (rbac.Role, error) {
-	return organizationTiers.role(ctx, cs, namespace)
-}
-
-// reviewConcurrency bounds the reviews one list asks at once.
-const reviewConcurrency = 8
-
 // roles returns the role of each Namespace, asking for up to
 // reviewConcurrency of them at once.
-func roles(ctx context.Context, cs kubernetes.Interface, t tiers, namespaces []string) ([]rbac.Role, error) {
+func (r *Reviewer) roles(ctx context.Context, cs kubernetes.Interface, t tiers, namespaces []string) ([]rbac.Role, error) {
 	out := make([]rbac.Role, len(namespaces))
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(reviewConcurrency)
 	for i, ns := range namespaces {
 		g.Go(func() error {
-			role, err := t.role(ctx, cs, ns)
+			role, err := r.role(ctx, cs, t, ns)
 			out[i] = role
 			return err
 		})
@@ -163,14 +235,28 @@ func roles(ctx context.Context, cs kubernetes.Interface, t tiers, namespaces []s
 	return out, nil
 }
 
+// ProjectRole returns the person's role in a project Namespace, by the
+// questions that tell the holos-project roles apart, or rbac.RoleUnspecified
+// if they are not a member of the project.
+func (r *Reviewer) ProjectRole(ctx context.Context, cs kubernetes.Interface, namespace string) (rbac.Role, error) {
+	return r.role(ctx, cs, projectTiers, namespace)
+}
+
+// OrganizationRole returns the person's role in an organization Namespace,
+// by the questions that tell the holos-org roles apart, or
+// rbac.RoleUnspecified if they are not a member of the organization.
+func (r *Reviewer) OrganizationRole(ctx context.Context, cs kubernetes.Interface, namespace string) (rbac.Role, error) {
+	return r.role(ctx, cs, organizationTiers, namespace)
+}
+
 // ProjectRoles returns the person's role in each project Namespace, as
 // ProjectRole does.
-func ProjectRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
-	return roles(ctx, cs, projectTiers, namespaces)
+func (r *Reviewer) ProjectRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
+	return r.roles(ctx, cs, projectTiers, namespaces)
 }
 
 // OrganizationRoles returns the person's role in each organization
 // Namespace, as OrganizationRole does.
-func OrganizationRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
-	return roles(ctx, cs, organizationTiers, namespaces)
+func (r *Reviewer) OrganizationRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
+	return r.roles(ctx, cs, organizationTiers, namespaces)
 }

@@ -2,12 +2,19 @@ package authz
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/holos-run/secrets-manager/console/rbac"
 )
@@ -27,7 +34,7 @@ func disagreementCount(rpc, direction, expected string) float64 {
 func TestShadowCompare(t *testing.T) {
 	const ns = "holos-prj-example"
 	cs, _ := reviewer(grants(Secret("get", ns, "db")))
-	s := NewShadow()
+	s := NewShadow(NewReviewer())
 	ctx := context.Background()
 
 	get := func(rpc string, allowed, expectMore, expectLess bool, name string) Check {
@@ -137,5 +144,61 @@ func TestCheckExpect(t *testing.T) {
 				t.Errorf("Expect = more %v less %v, want more %v less %v", c.ExpectMore, c.ExpectLess, tt.wantMore, tt.wantLess)
 			}
 		})
+	}
+}
+
+// TestShadowCompareConcurrent asserts that the checks of a list, one for
+// each Namespace, are asked at once, up to reviewConcurrency of them. The
+// fake clientset runs its reactors one at a time, so the reviews go to an
+// API server stand-in.
+func TestShadowCompareConcurrent(t *testing.T) {
+	var inFlight, most atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		var review authorizationv1.SelfSubjectAccessReview
+		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+		review.Status.Allowed = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&review)
+	}))
+	defer server.Close()
+	cs, err := kubernetes.NewForConfig(&rest.Config{
+		Host:          server.URL,
+		QPS:           -1,
+		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var checks []Check
+	for i := range 3 * reviewConcurrency {
+		ns := fmt.Sprintf("holos-prj-%d", i)
+		checks = append(checks, Check{
+			RPC: "TestConcurrent", Namespace: ns,
+			Attributes: []authorizationv1.ResourceAttributes{Project("get", ns)},
+			Allowed:    true,
+		})
+	}
+	errs := testutil.ToFloat64(shadowErrors.WithLabelValues("TestConcurrent"))
+	s := NewShadow(nil)
+	s.Compare(context.Background(), factory{cs: cs}, checks...)
+	s.Wait()
+	if got := testutil.ToFloat64(shadowErrors.WithLabelValues("TestConcurrent")) - errs; got != 0 {
+		t.Fatalf("%v shadow errors counted, want none", got)
+	}
+	if got := most.Load(); got < 2 || got > reviewConcurrency {
+		t.Errorf("at most %d reviews at once, want between 2 and %d", got, reviewConcurrency)
 	}
 }

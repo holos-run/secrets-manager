@@ -49,7 +49,7 @@ func (h *Handler) listProjectsAsPerson(ctx context.Context, claims *rpc.Claims, 
 	for i, ns := range allProjects {
 		names[i] = ns.Name
 	}
-	roles, err := authz.ProjectRoles(ctx, cs, names)
+	roles, err := h.authz.Reviews.ProjectRoles(ctx, cs, names)
 	if err != nil {
 		return nil, authz.KubeError(err, "projects", "project viewer")
 	}
@@ -120,7 +120,7 @@ func (h *Handler) getProjectAsPerson(ctx context.Context, claims *rpc.Claims, na
 		}
 		return nil, rbac.RoleUnspecified, err
 	}
-	role, err := authz.ProjectRole(ctx, cs, ns.Name)
+	role, err := h.authz.Reviews.ProjectRole(ctx, cs, ns.Name)
 	if err != nil {
 		return nil, rbac.RoleUnspecified, authz.KubeError(err, projectName(name), needViewer)
 	}
@@ -172,7 +172,7 @@ func (h *Handler) updateProjectDefaultSharingAsPerson(ctx context.Context, claim
 	if err != nil {
 		return nil, authz.KubeError(err, projectName(msg.Name), needOwner)
 	}
-	role, err := authz.ProjectRole(ctx, cs, updated.Name)
+	role, err := h.authz.Reviews.ProjectRole(ctx, cs, updated.Name)
 	if err != nil {
 		return nil, authz.KubeError(err, projectName(msg.Name), needViewer)
 	}

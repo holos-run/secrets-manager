@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -104,13 +105,15 @@ const (
 // disagreements. It asks after the request has its answer, in the
 // background, so it never changes or delays a decision.
 type Shadow struct {
-	slots chan struct{}
-	wg    sync.WaitGroup
+	reviews *Reviewer
+	slots   chan struct{}
+	wg      sync.WaitGroup
 }
 
-// NewShadow returns a Shadow.
-func NewShadow() *Shadow {
-	return &Shadow{slots: make(chan struct{}, shadowSlots)}
+// NewShadow returns a Shadow that asks its reviews with reviews, which may
+// be nil to keep no answers.
+func NewShadow(reviews *Reviewer) *Shadow {
+	return &Shadow{reviews: reviews, slots: make(chan struct{}, shadowSlots)}
 }
 
 // Compare asks RBAC the questions of checks as the person whose ID token
@@ -144,9 +147,17 @@ func (s *Shadow) Compare(ctx context.Context, clients kubeclient.Factory, checks
 		defer func() { <-s.slots }()
 		ctx, cancel := context.WithTimeout(ctx, shadowTimeout)
 		defer cancel()
+		// A list sends a check for each Namespace: ask up to
+		// reviewConcurrency of them at once, as the kubernetes mode does.
+		var g errgroup.Group
+		g.SetLimit(reviewConcurrency)
 		for _, c := range checks {
-			s.compare(ctx, cs, c)
+			g.Go(func() error {
+				s.compare(ctx, cs, c)
+				return nil
+			})
 		}
+		_ = g.Wait()
 	}()
 }
 
@@ -170,7 +181,7 @@ func (s *Shadow) failed(ctx context.Context, checks []Check, err error) {
 }
 
 func (s *Shadow) compare(ctx context.Context, cs kubernetes.Interface, c Check) {
-	allowed, err := Allowed(ctx, cs, c.Attributes...)
+	allowed, err := s.reviews.Allowed(ctx, cs, c.Attributes...)
 	if err != nil {
 		s.failed(ctx, []Check{c}, err)
 		return

@@ -115,6 +115,17 @@ A person who is not a member has no role, even with the cluster's `edit` or
 `admin` bound in the Namespace. Organization roles never raise a project's
 badge (ADR 007).
 
+A list asks these reviews of up to 8 Namespaces at once. `authz.Reviewer`
+keeps each answer, allowed or denied, for 30 seconds (`authz.ReviewTTL`), by
+the SHA-256 of the person's ID token and the question, as the API server's
+webhook authorizer keeps its answers; it keeps at most 10,000 answers, and
+drops the least recently used past that. A UI that lists the same
+organizations again and again so asks the API server once in the window.
+The window is how long a revoked membership may still list a Namespace's
+name, display name and role badge: never a Secret, and never a write, which
+the API server decides as the person on every call. Failed reviews are not
+kept.
+
 ### Errors
 
 `authz.KubeError` maps an API error to a Connect error the person can act on,
@@ -141,8 +152,10 @@ decision the handler sends an `authz.Check` to `Authorizer.Compare`: the RPC,
 the object, the annotations' decision, and the questions RBAC is asked. The
 `Shadow` asks them with SelfSubjectAccessReviews as the person, through the
 Backend, in the background after the request has its answer: at most 64
-requests' reviews at once (more are dropped and counted as errors), and 10
-seconds for each request's reviews. A failure never changes a decision.
+requests' reviews at once (more are dropped and counted as errors), up to 8
+reviews of one request at once (a list sends one check per Namespace), and
+10 seconds for each request's reviews. The answers are kept by the same
+`authz.Reviewer`, for 30 seconds. A failure never changes a decision.
 
 | RPC | Question |
 |-----|----------|
