@@ -278,6 +278,41 @@ func TestPlanAdopts(t *testing.T) {
 		})
 	}
 
+	// The granted-by annotation names who asked for a grant: adoption sets
+	// it where the binding has none, and never replaces one it has.
+	t.Run("granted-by", func(t *testing.T) {
+		const asked = "oidc:alice@example.com"
+		for _, tt := range []struct {
+			name, has, want string
+		}{
+			{name: "none", want: testConfig.ControllerUser},
+			{name: "empty", has: "", want: testConfig.ControllerUser},
+			{name: "a person", has: asked, want: asked},
+		} {
+			for _, live := range []rbacv1.RoleBinding{project, secret} {
+				rb := *live.DeepCopy()
+				if tt.name != "none" {
+					rb.Annotations = map[string]string{domain + "/granted-by": tt.has}
+				}
+				var adopted *rbacv1.RoleBinding
+				for _, bc := range c.Plan(want, []rbacv1.RoleBinding{rb}, nil).RoleBindings {
+					if bc.RoleBinding.Name == rb.Name && bc.Change == Update {
+						adopted = bc.RoleBinding
+					}
+				}
+				if adopted == nil {
+					t.Fatalf("%s, %s: not adopted", tt.name, rb.Name)
+				}
+				if got := adopted.Annotations[domain+"/granted-by"]; got != tt.want {
+					t.Errorf("%s, %s: granted-by %q, want %q", tt.name, rb.Name, got, tt.want)
+				}
+				if got := changes(c.Plan(want, []rbacv1.RoleBinding{*adopted}, nil)); !slices.Equal(got["RoleBinding "+rb.Name], []Change{Unchanged}) {
+					t.Errorf("%s, %s: changes = %v, want the adopted binding unchanged", tt.name, rb.Name, got)
+				}
+			}
+		}
+	})
+
 	t.Run("not one of another role, subject or source, or without the label", func(t *testing.T) {
 		for name, change := range map[string]func(*rbacv1.RoleBinding){
 			"another subject": func(rb *rbacv1.RoleBinding) { rb.Subjects[0].Name = "oidc:mallory@example.com" },

@@ -106,7 +106,11 @@ adopts the person's binding: one with the managed-by label and no source
 annotation that binds the role of the grant to its subject alone, under the
 name conversion writes or, for a Secret's grant, the name of the per-secret
 RoleBinding. It writes the migration source on it, with the provenance,
-expiry and owners of the grant, and writes no second binding beside it. From
+expiry and owners of the grant, and writes no second binding beside it. It
+keeps a `holos.run/granted-by` the binding has (`updateMeta`); the console's
+bindings have none, as the provenance policy lets only the controller write
+it, so an adopted binding names the controller, and the person who asked is
+in the Kubernetes audit log's `create` of that RoleBinding's name. From
 then on the binding is of the migration source, and goes when the
 annotations no longer ask for the grant. The controller's own bindings, of
 the creator and of default sharing, carry a source and are never adopted.
