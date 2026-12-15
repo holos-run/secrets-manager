@@ -191,7 +191,8 @@ or none; one of another expiry, or another role or subject, is `FAILED`. A
 binding of an earlier Secret of the name, which the garbage collector
 deletes, leaves the grant `PENDING`, as a missing Role does.
 
-Sending the same request again is safe. If the person's create answers
+A create sent again answers again rather than `AlreadyExists`, as long as
+what it created is still there. If the person's create answers
 `AlreadyExists`, the console checks whether the person made it: a Namespace
 by its creator, display name and description annotations, and for a project
 its organization label (the ServiceAccount lists it, as the person may not
@@ -200,7 +201,15 @@ and data. If so it waits again and answers as before, writing the grants
 still pending, and logs the `*_create_retried` audit action in place of
 `*_create`; if not, the person gets `AlreadyExists`. Only those allowed to
 create learn that a name exists: the API server authorizes and admits a
-create before it looks for the object. The SPA's create dialogs send a
+create before it looks for the object. A create sent again is still a
+create: if what it made was deleted in between, it makes it again.
+
+To finish a Secret's pending grants without that risk, a client sends the
+request again with `retry_uid` set to the `uid` of the response. That
+creates nothing: it writes the grants on the Secret if it still has that UID
+and the person created it, and answers `NotFound` otherwise. The other modes
+refuse `retry_uid` with `FailedPrecondition`.
+The SPA's create dialogs send a
 pending create again once a second, up to 20 times, showing "Finishing
 setup", and list each grant not written.
 

@@ -437,7 +437,16 @@ type CreateSecretRequest struct {
 	// url is a URL associated with the secret (e.g. link to the service that uses it).
 	Url *string `protobuf:"bytes,7,opt,name=url,proto3,oneof" json:"url,omitempty"`
 	// project is the project (namespace) containing the secret.
-	Project       string `protobuf:"bytes,8,opt,name=project,proto3" json:"project,omitempty"`
+	Project string `protobuf:"bytes,8,opt,name=project,proto3" json:"project,omitempty"`
+	// retry_uid, when set, sends again a create that answered pending: it is
+	// the uid of that create's response. The console creates nothing: it
+	// writes the request's grants on the Secret of the name if it still has
+	// this UID and the person created it, and answers NotFound otherwise, such
+	// as once the Secret was deleted, so a retry never creates a Secret again.
+	// The data, description and URL of the request are not read. Only the
+	// kubernetes authorization mode answers pending; the other modes refuse a
+	// retry with FailedPrecondition.
+	RetryUid      string `protobuf:"bytes,9,opt,name=retry_uid,json=retryUid,proto3" json:"retry_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -528,6 +537,13 @@ func (x *CreateSecretRequest) GetProject() string {
 	return ""
 }
 
+func (x *CreateSecretRequest) GetRetryUid() string {
+	if x != nil {
+		return x.RetryUid
+	}
+	return ""
+}
+
 // CreateSecretResponse contains the name of the created secret.
 type CreateSecretResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -536,9 +552,11 @@ type CreateSecretResponse struct {
 	// pending is true when a grant of the request is not written yet: in the
 	// kubernetes authorization mode a grant is a RoleBinding to a per-secret
 	// Role, which the controller writes once the Secret exists, and the
-	// console waits a few seconds for it. Sending the same request again as
-	// the Secret's creator, with the same data, writes the grants still
-	// pending, and returns the Secret again, not AlreadyExists.
+	// console waits a few seconds for it. A request with retry_uid set to
+	// uid writes the grants still pending. The same request sent again
+	// without it, as the Secret's creator, with the same data, does too, and
+	// returns the Secret again, not AlreadyExists; but if the Secret was
+	// deleted in between, it creates it again.
 	Pending bool `protobuf:"varint,2,opt,name=pending,proto3" json:"pending,omitempty"`
 	// user_grant_results and role_grant_results are, in the kubernetes
 	// authorization mode, what became of each grant of the request's
@@ -546,8 +564,11 @@ type CreateSecretResponse struct {
 	// modes, which write every grant with the Secret.
 	UserGrantResults []*GrantResult `protobuf:"bytes,3,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
 	RoleGrantResults []*GrantResult `protobuf:"bytes,4,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// uid is, in the kubernetes authorization mode, the UID of the Secret,
+	// which retry_uid of a request sent again names.
+	Uid           string `protobuf:"bytes,5,opt,name=uid,proto3" json:"uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateSecretResponse) Reset() {
@@ -606,6 +627,13 @@ func (x *CreateSecretResponse) GetRoleGrantResults() []*GrantResult {
 		return x.RoleGrantResults
 	}
 	return nil
+}
+
+func (x *CreateSecretResponse) GetUid() string {
+	if x != nil {
+		return x.Uid
+	}
+	return ""
 }
 
 // GrantResult is what became of one grant of a request.
@@ -1183,7 +1211,7 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n" +
 	"\f_descriptionB\x06\n" +
 	"\x04_url\"\x16\n" +
-	"\x14UpdateSecretResponse\"\xac\x04\n" +
+	"\x14UpdateSecretResponse\"\xc9\x04\n" +
 	"\x13CreateSecretRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12C\n" +
 	"\x04data\x18\x02 \x03(\v2/.holos.console.v1.CreateSecretRequest.DataEntryR\x04data\x12V\n" +
@@ -1195,7 +1223,8 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"roleGrants\x12%\n" +
 	"\vdescription\x18\x06 \x01(\tH\x00R\vdescription\x88\x01\x01\x12\x15\n" +
 	"\x03url\x18\a \x01(\tH\x01R\x03url\x88\x01\x01\x12\x18\n" +
-	"\aproject\x18\b \x01(\tR\aproject\x1a7\n" +
+	"\aproject\x18\b \x01(\tR\aproject\x12\x1b\n" +
+	"\tretry_uid\x18\t \x01(\tR\bretryUid\x1a7\n" +
 	"\tDataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\x1a=\n" +
@@ -1203,12 +1232,13 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n" +
 	"\f_descriptionB\x06\n" +
-	"\x04_url\"\xde\x01\n" +
+	"\x04_url\"\xf0\x01\n" +
 	"\x14CreateSecretResponse\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\apending\x18\x02 \x01(\bR\apending\x12K\n" +
 	"\x12user_grant_results\x18\x03 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
-	"\x12role_grant_results\x18\x04 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"\x8f\x01\n" +
+	"\x12role_grant_results\x18\x04 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\x12\x10\n" +
+	"\x03uid\x18\x05 \x01(\tR\x03uid\"\x8f\x01\n" +
 	"\vGrantResult\x122\n" +
 	"\x05grant\x18\x01 \x01(\v2\x1c.holos.console.v1.ShareGrantR\x05grant\x122\n" +
 	"\x05state\x18\x02 \x01(\x0e2\x1c.holos.console.v1.GrantStateR\x05state\x12\x18\n" +

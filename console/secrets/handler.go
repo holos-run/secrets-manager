@@ -252,6 +252,10 @@ func (h *Handler) CreateSecret(
 	if mode == authz.ModeKubernetes {
 		return h.createSecretAsPerson(ctx, claims, req.Msg)
 	}
+	if req.Msg.RetryUid != "" {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
+			"a create is sent again with retry_uid only in the kubernetes authorization mode, where a create answers pending"))
+	}
 
 	// Convert proto ShareGrant slices to annotation grants
 	shareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)

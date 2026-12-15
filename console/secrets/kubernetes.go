@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
@@ -128,10 +129,12 @@ func (h *Handler) getSecretAsPerson(ctx context.Context, claims *rpc.Claims, pro
 // becomes nothing more on the Secret than their project role already makes
 // them.
 //
-// A request sent again by the creator, with the same data, description and
-// URL, finds the Secret they created and writes the grants not written yet,
-// in place of AlreadyExists, so the SPA sends it again while grants are
-// pending.
+// A request sent again with the UID of the response, as the SPA sends it
+// while grants are pending, creates nothing: it writes the grants on that
+// Secret, if it is still there (createdSecret). One sent again by the
+// creator without it, with the same data, description and URL, finds the
+// Secret they created and writes the grants not written yet, in place of
+// AlreadyExists.
 func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.CreateSecretRequest) (*connect.Response[consolev1.CreateSecretResponse], error) {
 	cs, k8s, err := h.asPerson(ctx)
 	if err != nil {
@@ -149,12 +152,17 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 	if msg.Url != nil && *msg.Url != "" {
 		annotations[h.k8s.Resolver.URLAnnotation()] = *msg.Url
 	}
-	data := mergeStringData(msg.Data, msg.StringData)
-	ns := h.k8s.Resolver.ProjectNamespace(msg.Project)
-	secret, err := k8s.create(ctx, ns, msg.Name, data, annotations)
-	retried := apierrors.IsAlreadyExists(err)
+	var secret *corev1.Secret
+	retried := msg.RetryUid != ""
 	if retried {
-		secret, err = h.ownSecret(ctx, k8s, msg.Project, msg.Name, annotations, data, err)
+		secret, err = h.createdSecret(ctx, k8s, msg.Project, msg.Name, user, types.UID(msg.RetryUid))
+	} else {
+		data := mergeStringData(msg.Data, msg.StringData)
+		secret, err = k8s.create(ctx, h.k8s.Resolver.ProjectNamespace(msg.Project), msg.Name, data, annotations)
+		if apierrors.IsAlreadyExists(err) {
+			retried = true
+			secret, err = h.ownSecret(ctx, k8s, msg.Project, msg.Name, annotations, data, err)
+		}
 	}
 	if err != nil {
 		err = authz.KubeError(err, scope, secretName(msg.Name), needEditor)
@@ -190,7 +198,25 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 		Pending:          pending,
 		UserGrantResults: users,
 		RoleGrantResults: roles,
+		Uid:              string(secret.UID),
 	}), nil
+}
+
+// createdSecret returns the Secret a create that answered pending made, for
+// a request sent again with its UID: the managed Secret of the name, read as
+// the person, if it has that UID and the person created it. Otherwise it
+// answers NotFound: the Secret was deleted since, and perhaps created again.
+func (h *Handler) createdSecret(ctx context.Context, k8s *K8sClient, project, name, user string, uid types.UID) (*corev1.Secret, error) {
+	secret, err := k8s.GetManagedSecret(ctx, project, name)
+	var notManaged *resolver.NotManagedError
+	switch {
+	case apierrors.IsNotFound(err), errors.As(err, &notManaged):
+	case err != nil:
+		return nil, err
+	case secret.UID == uid && secret.DeletionTimestamp == nil && secret.Annotations[h.k8s.Resolver.CreatorAnnotation()] == user:
+		return secret, nil
+	}
+	return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("%s of the create sent again was deleted", secretName(name)))
 }
 
 // ownSecret returns the managed Secret of a name, read as the person, if it

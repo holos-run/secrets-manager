@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -206,9 +207,16 @@ func TestCreateAsPerson(t *testing.T) {
 		wantCode(t, alice, err, connect.CodeInvalidArgument, "organization is required")
 	})
 
+	var sharedUID string
 	t.Run("secret grants pending", func(t *testing.T) {
 		resp, err := createShared()
 		must(t, err)
+		secret, err := admin.CoreV1().Secrets(f.projectNS).Get(ctx, "shared", metav1.GetOptions{})
+		must(t, err)
+		if resp.Uid != string(secret.UID) {
+			t.Errorf("uid = %q, want the Secret's, %q", resp.Uid, secret.UID)
+		}
+		sharedUID = resp.Uid
 		want := map[string]consolev1.GrantState{
 			alice: consolev1.GrantState_GRANT_STATE_SKIPPED,
 			dave:  consolev1.GrantState_GRANT_STATE_PENDING,
@@ -306,6 +314,41 @@ func TestCreateAsPerson(t *testing.T) {
 		must(t, waitAllowed(ctx, dave, authz.Secret("get", f.projectNS, "shared")))
 		_, err = c.secrets.GetSecret(as(dave), connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: "shared"}))
 		must(t, err)
+
+		// Sent again by its UID, without its data, it finds them written.
+		retry, err := c.secrets.CreateSecret(as(alice), connect.NewRequest(&consolev1.CreateSecretRequest{
+			Project: f.project, Name: "shared", RetryUid: sharedUID,
+			UserGrants: shared.UserGrants, RoleGrants: shared.RoleGrants,
+		}))
+		must(t, err)
+		if got := grantState(retry.Msg.UserGrantResults); retry.Msg.Pending || !equalStates(got, want) {
+			t.Errorf("sent again by its UID: user grants = %v, pending %v; want %v", got, retry.Msg.Pending, want)
+		}
+	})
+
+	t.Run("secret deleted before it is sent again", func(t *testing.T) {
+		req := &consolev1.CreateSecretRequest{Project: f.project, Name: uniqueName("s"), StringData: map[string]string{"k": "example"}}
+		resp, err := c.secrets.CreateSecret(as(alice), connect.NewRequest(req))
+		must(t, err)
+		must(t, admin.CoreV1().Secrets(f.projectNS).Delete(ctx, req.Name, metav1.DeleteOptions{}))
+
+		retry := &consolev1.CreateSecretRequest{Project: f.project, Name: req.Name, RetryUid: resp.Msg.Uid}
+		_, err = c.secrets.CreateSecret(as(alice), connect.NewRequest(retry))
+		wantCode(t, alice, err, connect.CodeNotFound, "deleted")
+		if _, err := admin.CoreV1().Secrets(f.projectNS).Get(ctx, req.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Errorf("a create sent again by its UID made the Secret again: %v", err)
+		}
+
+		// Created again by another request, it is not the one of the UID.
+		_, err = c.secrets.CreateSecret(as(alice), connect.NewRequest(req))
+		must(t, err)
+		_, err = c.secrets.CreateSecret(as(alice), connect.NewRequest(retry))
+		wantCode(t, alice, err, connect.CodeNotFound, "deleted")
+		// Nor is one of another creator.
+		_, err = c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
+			Project: f.project, Name: "shared", RetryUid: sharedUID,
+		}))
+		wantCode(t, bob, err, connect.CodeNotFound, "deleted")
 	})
 }
 
@@ -349,6 +392,11 @@ func TestCreateResponses(t *testing.T) {
 			if secResp.Msg.Pending || len(secResp.Msg.UserGrantResults)+len(secResp.Msg.RoleGrantResults) != 0 {
 				t.Errorf("CreateSecret = %v", secResp.Msg)
 			}
+			// No create answers pending, so none is sent again.
+			_, err = c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
+				Project: f.project, Name: secResp.Msg.Name, RetryUid: "example-uid",
+			}))
+			wantCode(t, bob, err, connect.CodeFailedPrecondition, "retry_uid")
 			// The share annotations carry the grants, the creator's among
 			// them as owner.
 			s, err := admin.CoreV1().Secrets(f.projectNS).Get(context.Background(), secResp.Msg.Name, metav1.GetOptions{})

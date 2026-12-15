@@ -239,6 +239,20 @@ export declare type CreateSecretRequest = Message<"holos.console.v1.CreateSecret
    * @generated from field: string project = 8;
    */
   project: string;
+
+  /**
+   * retry_uid, when set, sends again a create that answered pending: it is
+   * the uid of that create's response. The console creates nothing: it
+   * writes the request's grants on the Secret of the name if it still has
+   * this UID and the person created it, and answers NotFound otherwise, such
+   * as once the Secret was deleted, so a retry never creates a Secret again.
+   * The data, description and URL of the request are not read. Only the
+   * kubernetes authorization mode answers pending; the other modes refuse a
+   * retry with FailedPrecondition.
+   *
+   * @generated from field: string retry_uid = 9;
+   */
+  retryUid: string;
 };
 
 /**
@@ -264,9 +278,11 @@ export declare type CreateSecretResponse = Message<"holos.console.v1.CreateSecre
    * pending is true when a grant of the request is not written yet: in the
    * kubernetes authorization mode a grant is a RoleBinding to a per-secret
    * Role, which the controller writes once the Secret exists, and the
-   * console waits a few seconds for it. Sending the same request again as
-   * the Secret's creator, with the same data, writes the grants still
-   * pending, and returns the Secret again, not AlreadyExists.
+   * console waits a few seconds for it. A request with retry_uid set to
+   * uid writes the grants still pending. The same request sent again
+   * without it, as the Secret's creator, with the same data, does too, and
+   * returns the Secret again, not AlreadyExists; but if the Secret was
+   * deleted in between, it creates it again.
    *
    * @generated from field: bool pending = 2;
    */
@@ -286,6 +302,14 @@ export declare type CreateSecretResponse = Message<"holos.console.v1.CreateSecre
    * @generated from field: repeated holos.console.v1.GrantResult role_grant_results = 4;
    */
   roleGrantResults: GrantResult[];
+
+  /**
+   * uid is, in the kubernetes authorization mode, the UID of the Secret,
+   * which retry_uid of a request sent again names.
+   *
+   * @generated from field: string uid = 5;
+   */
+  uid: string;
 };
 
 /**
