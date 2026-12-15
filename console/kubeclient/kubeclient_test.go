@@ -141,8 +141,6 @@ func TestBackendClientset(t *testing.T) {
 	})
 }
 
-// TestBackendClientsetBounded asserts that the cache keeps at most its size
-// of clients, maxClients in the console, dropping the least recently used.
 // TestBackendDynamic asserts that the dynamic client of a token sends it as
 // its bearer, and is kept with the token's clientset.
 func TestBackendDynamic(t *testing.T) {
@@ -175,6 +173,8 @@ func TestBackendDynamic(t *testing.T) {
 	}
 }
 
+// TestBackendClientsetBounded asserts that the cache keeps at most its size
+// of clients, maxClients in the console, dropping the least recently used.
 func TestBackendClientsetBounded(t *testing.T) {
 	b, caFile := newBackend(t)
 	f, err := NewBackend(b.URL, caFile)
