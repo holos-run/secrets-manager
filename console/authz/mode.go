@@ -247,9 +247,10 @@ func (m *Modes) state() modeState {
 
 // Refresh reads the marker again and sets the mode to the lesser of the
 // ceiling and the marker. If the marker cannot be read the mode stays as it
-// was, and Refresh returns the error.
+// was, and Refresh returns the error. A Modes that reads no marker reads
+// nothing.
 func (m *Modes) Refresh(ctx context.Context) error {
-	if m.source == nil || m.ceiling == ModeAnnotations {
+	if m == nil || m.source == nil || m.ceiling == ModeAnnotations {
 		return nil
 	}
 	got, err := m.source.Read(ctx)

@@ -197,12 +197,6 @@ func (h *Handler) CreateProject(
 	if mode == authz.ModeKubernetes {
 		return h.createProjectAsPerson(ctx, claims, req.Msg)
 	}
-	// The creator owns a new project by its share annotations, which the
-	// controller no longer converts in the flip window: refuse the create.
-	if err := h.authz.GrantWrites(mode); err != nil {
-		return nil, err
-	}
-
 	// Check create access: user must be owner on at least one existing project
 	// or have owner grant on the organization
 	allProjects, err := h.k8s.ListProjects(ctx, "")
@@ -251,6 +245,21 @@ func (h *Handler) CreateProject(
 
 	// Ensure creator is included as owner
 	shareUsers = ensureCreatorOwner(shareUsers, claims.Email)
+
+	// The creator owns a new project by its share annotations, which the
+	// controller no longer converts in the flip window: refuse the create.
+	if err := h.authz.GrantWrites(ctx, mode); err != nil {
+		slog.WarnContext(ctx, "project create refused while the authorization mode changes",
+			slog.String("action", "project_create_refused"),
+			slog.String("resource_type", auditResourceType),
+			slog.String("project", req.Msg.Name),
+			slog.String("organization", req.Msg.Organization),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+			slog.String("code", connect.CodeOf(err).String()),
+		)
+		return nil, err
+	}
 
 	created, err := h.k8s.CreateProject(ctx, req.Msg.Name, req.Msg.DisplayName, req.Msg.Description, req.Msg.Organization, shareUsers, shareRoles)
 	if err != nil {
@@ -409,9 +418,6 @@ func (h *Handler) UpdateProjectSharing(
 	if mode == authz.ModeKubernetes {
 		return h.updateProjectSharingAsPerson(ctx, claims, req.Msg)
 	}
-	if err := h.authz.GrantWrites(mode); err != nil {
-		return nil, err
-	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
 	if err != nil {
@@ -441,6 +447,19 @@ func (h *Handler) UpdateProjectSharing(
 
 	newShareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	newShareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
+
+	if err := h.authz.GrantWrites(ctx, mode); err != nil {
+		slog.WarnContext(ctx, "project sharing update refused while the authorization mode changes",
+			slog.String("action", "project_sharing_refused"),
+			slog.String("resource_type", auditResourceType),
+			slog.String("project", req.Msg.Name),
+			slog.String("organization", org),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+			slog.String("code", connect.CodeOf(err).String()),
+		)
+		return nil, err
+	}
 
 	updated, err := h.k8s.UpdateProjectSharing(ctx, req.Msg.Name, newShareUsers, newShareRoles)
 	if err != nil {

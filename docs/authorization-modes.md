@@ -55,7 +55,7 @@ Two gauges show the mode a console runs in:
 `secrets_manager_authorization_mode{mode}` is 1 for the current mode and 0
 for the others, and
 `secrets_manager_authorization_mode_last_read_timestamp_seconds` is the
-Unix time of the last read of the marker that succeeded (unset in the
+Unix time of the last read of the marker that succeeded (0 in the
 annotations mode, which reads none). A last read older than a few intervals
 means the console has kept its mode without seeing the marker.
 
@@ -72,10 +72,16 @@ annotations console loses nothing: the conversion runs.
 
 `authz.GrantsLost(mode, marker)` is that rule, `mode != kubernetes &&
 marker == kubernetes`, and `Modes` keeps the marker it last read beside the
-mode (`Modes.Marker`, `Modes.Changing`). `Authorizer.GrantWrites(mode)`, with
-the mode the request read, returns `FailedPrecondition`, "the authorization
-mode is changing to kubernetes: …", when it holds. The handlers ask it, in
-the annotations and shadow modes, before:
+mode (`Modes.Marker`, `Modes.Changing`). `Authorizer.GrantWrites(ctx, mode)`,
+with the mode the request read, returns `FailedPrecondition`, "the
+authorization mode is changing to kubernetes: …", when it holds. Below the
+kubernetes mode it first reads the marker (`Modes.Refresh`, one GET as the
+ServiceAccount), and sets the console's state and gauge from that read: the
+controller sees a move of the marker at once, and the poll of up to 10
+seconds ago would let a save through that is never converted. If the read
+fails it returns `Unavailable`, as it cannot tell. The handlers ask it, in
+the annotations and shadow modes, once the caller may make the change and
+just before they write it:
 
 - `UpdateOrganizationSharing`, `UpdateProjectSharing` and `UpdateSharing`;
 - `CreateOrganization` and `CreateProject`: the creator owns the new
@@ -92,8 +98,20 @@ Reads, `UpdateSecret`, deletes, `UpdateOrganization`, `UpdateProject` and
 `UpdateProjectDefaultSharing` go on: the controller applies a project's
 default sharing from its annotation in the kubernetes mode too.
 
-The console learns the marker by reading it, every 10 seconds, so a request
-up to 10 seconds after the marker's move may still write the annotations.
+Each refusal is an audit line of its own action, at `Warn`:
+`organization_create_refused`, `organization_sharing_refused`,
+`project_create_refused`, `project_sharing_refused`,
+`secret_create_refused` and `sharing_update_refused`, with the Connect code.
+
+Two windows remain, both short: the time between the read and the write
+(milliseconds), and the time between a write and the controller's
+conversion of it, which a marker move in between stops. A Secret created just
+before the move has the same window for its default sharing: in the shadow
+mode the `DefaultSharingReconciler` only marks its viewer Role, the
+conversion carries the default grants, and once marked it never applies
+them in the kubernetes mode. The checklist's `migrate --dry-run` check in
+step 8 finds what either window lost, as a `create` or a `delete`.
+
 A console at the annotations ceiling reads no marker, and so has no guard:
 move the ceiling to `shadow` before the marker to `kubernetes`, as the
 checklist does. With the kubernetes ceiling a request that read the shadow

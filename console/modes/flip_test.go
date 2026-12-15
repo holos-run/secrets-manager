@@ -14,26 +14,30 @@ import (
 // TestFlipWindow runs a console at the shadow ceiling while the marker says
 // kubernetes, as between the marker's move and the console's rollout: it
 // refuses every request that would write a grant the controller no longer
-// converts, writes nothing for it, and serves every other request. Once the
-// marker comes down it shares again.
+// converts, writes nothing for it, and serves every other request. It reads
+// the marker before a grant change, so it refuses from the marker's move on,
+// not from its next poll. Once the marker comes down it shares again.
 func TestFlipWindow(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	setMarker(t, authz.ModeKubernetes)
+	setMarker(t, authz.ModeShadow)
 	modes, err := authz.NewModes(ctx, authz.ModeShadow, &authz.Marker{
 		Client:     consoleClient(),
 		Param:      typesParam(),
 		Annotation: domain + "/authorization-mode",
 	})
 	must(t, err)
-	if !modes.Changing() || modes.Mode() != authz.ModeShadow {
-		t.Fatalf("Mode() = %s, Changing() = %v, want shadow and changing", modes.Mode(), modes.Changing())
+	// The marker moves, and the console has not polled it since.
+	setMarker(t, authz.ModeKubernetes)
+	if modes.Changing() || modes.Mode() != authz.ModeShadow {
+		t.Fatalf("Mode() = %s, Changing() = %v, want shadow and not yet changing", modes.Mode(), modes.Changing())
 	}
 	c := newConsole(t, authz.ModeShadow)
 	c.authorizer.Modes = modes
 
 	bobViewer := []*consolev1.ShareGrant{share(bob, consolev1.Role_ROLE_VIEWER)}
 	ownGrant := []*consolev1.ShareGrant{share(alice, consolev1.Role_ROLE_OWNER)}
+	newOrg, newProject := uniqueName("o"), uniqueName("p")
 	refused := map[string]func(context.Context) error{
 		"UpdateOrganizationSharing": func(ctx context.Context) error {
 			_, err := c.organizations.UpdateOrganizationSharing(ctx, connect.NewRequest(&consolev1.UpdateOrganizationSharingRequest{Name: f.org, UserGrants: bobViewer}))
@@ -48,10 +52,12 @@ func TestFlipWindow(t *testing.T) {
 			return err
 		},
 		"CreateOrganization": func(ctx context.Context) error {
-			return createOrganization(ctx, c, f)
+			_, err := c.organizations.CreateOrganization(ctx, connect.NewRequest(&consolev1.CreateOrganizationRequest{Name: newOrg}))
+			return err
 		},
 		"CreateProject": func(ctx context.Context) error {
-			return createProject(ctx, c, f)
+			_, err := c.projects.CreateProject(ctx, connect.NewRequest(&consolev1.CreateProjectRequest{Name: newProject, Organization: f.org}))
+			return err
 		},
 		"CreateSecret shared with others": func(ctx context.Context) error {
 			_, err := c.secrets.CreateSecret(ctx, connect.NewRequest(&consolev1.CreateSecretRequest{
@@ -67,11 +73,19 @@ func TestFlipWindow(t *testing.T) {
 			wantCode(t, name, do(as(alice)), connect.CodeFailedPrecondition, "the authorization mode is changing")
 		})
 	}
+	if !modes.Changing() {
+		t.Error("Changing() = false after the requests read the moved marker")
+	}
 	if after := namespaceAnnotations(t, f); after != before {
 		t.Errorf("a refused request changed the share annotations:\nbefore %s\nafter  %s", before, after)
 	}
 	if _, err := admin.CoreV1().Secrets(f.projectNS).Get(ctx, "shared", metav1.GetOptions{}); err == nil {
 		t.Error("a refused CreateSecret created the Secret")
+	}
+	for _, ns := range []string{testResolver.OrgNamespace(newOrg), testResolver.ProjectNamespace(newProject)} {
+		if _, err := admin.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err == nil {
+			t.Errorf("a refused create created Namespace %s", ns)
+		}
 	}
 
 	allowed := map[string]func(context.Context) error{

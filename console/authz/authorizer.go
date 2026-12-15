@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"connectrpc.com/connect"
@@ -49,18 +50,37 @@ var errModeChanging = errors.New("the authorization mode is changing to kubernet
 	"sharing, and creating an organization, a project or a secret shared with others, " +
 	"wait until this console runs in the kubernetes mode; try again in a few minutes")
 
-// GrantWrites returns a FailedPrecondition error if a request that read
-// mode would write grants that are lost (GrantsLost): while the marker says
-// kubernetes and the console runs below it, as between the marker's move
-// and the console's rollout. The handlers ask it before they change a grant
-// in the annotations and shadow modes: a save of sharing, and a create whose
+// errMarkerUnread refuses a request that changes grants when the marker
+// cannot be read: the console cannot tell whether the grants would be lost.
+var errMarkerUnread = errors.New("the console could not read the authorization mode, " +
+	"so it does not change grants now; try again in a moment")
+
+// GrantWrites returns an error if a request that read mode would write
+// grants that are lost (GrantsLost): while the marker says kubernetes and
+// the console runs below it, as between the marker's move and the console's
+// rollout. The handlers ask it before they change a grant in the
+// annotations and shadow modes: a save of sharing, and a create whose
 // grants only the share annotations would carry. Reads, data edits,
 // deletes and the default sharing of a project, which the controller
 // applies from its annotation in the kubernetes mode too, never ask it.
 // mode is the mode the request read, so a request that read a lower mode
 // before the console moved up is refused rather than lost.
-func (a *Authorizer) GrantWrites(mode Mode) error {
-	if a == nil || !GrantsLost(mode, a.Modes.Marker()) {
+//
+// Below the kubernetes mode it reads the marker first (Modes.Refresh), and
+// so sets the console's state from it: the controller sees a move of the
+// marker at once, and the read of up to an interval ago would let a save
+// through that the controller never converts. It returns FailedPrecondition
+// in the flip window, and Unavailable if it cannot read the marker.
+func (a *Authorizer) GrantWrites(ctx context.Context, mode Mode) error {
+	if a == nil || mode == ModeKubernetes {
+		return nil
+	}
+	if err := a.Modes.Refresh(ctx); err != nil {
+		slog.WarnContext(ctx, "reading the authorization mode marker before a change of grants failed; refusing the change",
+			slog.Any("error", err))
+		return connect.NewError(connect.CodeUnavailable, errMarkerUnread)
+	}
+	if !GrantsLost(mode, a.Modes.Marker()) {
 		return nil
 	}
 	return connect.NewError(connect.CodeFailedPrecondition, errModeChanging)

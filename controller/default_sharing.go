@@ -70,7 +70,11 @@ import (
 // In the shadow mode the console still applies the default sharing to the
 // share annotations of a new Secret, which the conversion of annotation
 // grants carries into RoleBindings. So in the shadow mode the reconciler
-// only marks the Role.
+// only marks the Role. A Secret marked so never gets the default sharing from the
+// reconciler, in the kubernetes mode either: an owner may have revoked a
+// default grant in the shadow mode, and nothing tells that from a
+// conversion the move to the kubernetes mode stopped. The checklist's
+// migrate --dry-run check of the move finds such a Secret.
 type DefaultSharingReconciler struct {
 	Config
 	Client client.Client

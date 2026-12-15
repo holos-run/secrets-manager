@@ -275,11 +275,9 @@ func (h *Handler) CreateSecret(
 	}
 
 	// In the flip window the share annotations no longer become
-	// RoleBindings: refuse a create with a grant only they would carry.
-	if err := h.authz.GrantWrites(mode); err != nil &&
-		grantsOnlyAnnotationsCarry(claims.Email, shareUsers, shareRoles, defaultUsers, defaultRoles, time.Now()) {
-		return nil, err
-	}
+	// RoleBindings: a create with a grant only they would carry is refused,
+	// below, once the caller may create the Secret.
+	carries := grantsOnlyAnnotationsCarry(claims.Email, shareUsers, shareRoles, defaultUsers, defaultRoles, time.Now())
 
 	// Merge the default grants. Request-supplied grants override defaults
 	// for the same principal via DeduplicateGrants (highest role wins, so
@@ -309,6 +307,21 @@ func (h *Handler) CreateSecret(
 
 	// Ensure creator is always an owner after access check passes.
 	shareUsers = ensureCreatorOwner(shareUsers, claims.Email)
+
+	if carries {
+		if err := h.authz.GrantWrites(ctx, mode); err != nil {
+			slog.WarnContext(ctx, "secret create refused while the authorization mode changes",
+				slog.String("action", "secret_create_refused"),
+				slog.String("resource_type", auditResourceType),
+				slog.String("secret", req.Msg.Name),
+				slog.String("project", project),
+				slog.String("sub", claims.Sub),
+				slog.String("email", claims.Email),
+				slog.String("code", connect.CodeOf(err).String()),
+			)
+			return nil, err
+		}
+	}
 
 	// Merge string_data into data (string_data takes precedence)
 	data := mergeStringData(req.Msg.Data, req.Msg.StringData)
@@ -445,9 +458,6 @@ func (h *Handler) UpdateSharing(
 	if mode == authz.ModeKubernetes {
 		return h.updateSharingAsPerson(ctx, claims, req.Msg)
 	}
-	if err := h.authz.GrantWrites(mode); err != nil {
-		return nil, err
-	}
 
 	// Get existing secret to check RBAC
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
@@ -480,6 +490,19 @@ func (h *Handler) UpdateSharing(
 	// Convert proto ShareGrant slices to annotation grants
 	newShareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	newShareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
+
+	if err := h.authz.GrantWrites(ctx, mode); err != nil {
+		slog.WarnContext(ctx, "sharing update refused while the authorization mode changes",
+			slog.String("action", "sharing_update_refused"),
+			slog.String("resource_type", auditResourceType),
+			slog.String("secret", req.Msg.Name),
+			slog.String("project", project),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+			slog.String("code", connect.CodeOf(err).String()),
+		)
+		return nil, err
+	}
 
 	// Persist the sharing annotations
 	updated, err := h.k8s.UpdateSharing(ctx, project, req.Msg.Name, newShareUsers, newShareRoles)
