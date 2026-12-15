@@ -3,7 +3,8 @@
 #
 # In the kubernetes authorization mode a create answers `pending` until the
 # controller has bound the creator owner, or made a new secret's per-secret
-# Roles. The page answers the console's RPCs in the browser, as
+# Roles; the dialog then reads the organization, or sends the secret's create
+# again by its UID. The page answers the console's RPCs in the browser, as
 # frontend/e2e/finishing-setup.spec.ts does, so no cluster is needed; it signs
 # in through the backend's embedded Dex.
 #
@@ -34,7 +35,11 @@ const { chromium } = require('playwright')
 const base = process.env.HOLOS_BACKEND_URL
 const out = process.env.PR_SCREENSHOT_DIR
 
-// mockConsole answers the named console RPCs with JSON; others go to the server.
+// denied is the answer of a read the person may not make yet.
+const denied = { status: 403, error: { code: 'permission_denied', message: 'permission denied: requires organization viewer' } }
+
+// mockConsole answers the named console RPCs with JSON, or with the error of
+// an answer that has one; others go to the server.
 async function mockConsole(page, handlers) {
   await page.unrouteAll()
   await page.route(/\/holos\.console\.v1\.\w+\/\w+$/, async (route) => {
@@ -42,7 +47,11 @@ async function mockConsole(page, handlers) {
     const handler = handlers[method]
     if (!handler) return route.fallback()
     const body = route.request().postDataJSON() ?? {}
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(await handler(body)) })
+    const answer = await handler(body)
+    if (answer.error) {
+      return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.error) })
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) })
   })
 }
 
@@ -77,6 +86,7 @@ async function shot(page, name) {
   const org = { name: 'acme', displayName: 'Acme', userRole: 'ROLE_OWNER' }
   await mockConsole(page, {
     ListOrganizations: () => ({ organizations: [] }),
+    GetOrganization: () => denied,
     ListProjects: () => ({ projects: [] }),
     CreateOrganization: () => ({ name: 'acme', pending: true }),
   })
@@ -89,7 +99,8 @@ async function shot(page, name) {
   await page.getByText('setup is taking longer than expected').waitFor({ timeout: 60000 })
   await shot(page, 'create-org-setup-slow.png')
 
-  // 3, 4. A secret whose grant is pending, then refused.
+  // 3, 4. A secret whose grants are pending, then one refused and one
+  // written as editor.
   const project = { name: 'payments', displayName: 'Payments', organization: 'acme', userRole: 'ROLE_EDITOR' }
   let release
   const released = new Promise((resolve) => (release = resolve))
@@ -101,12 +112,32 @@ async function shot(page, name) {
     GetProject: () => ({ project }),
     ListSecrets: () => ({ secrets: [] }),
     CreateSecret: async (body) => {
-      const grant = (body.userGrants ?? []).find((g) => g.principal === 'dave@example.com')
+      const grant = (principal) => (body.userGrants ?? []).find((g) => g.principal === principal)
       if (++creates === 1) {
-        return { pending: true, userGrantResults: [{ grant, state: 'GRANT_STATE_PENDING', message: 'waiting for the secret’s roles' }] }
+        return {
+          name: 'api-key',
+          uid: 'uid-api-key',
+          pending: true,
+          userGrantResults: [
+            { grant: grant('dave@example.com'), state: 'GRANT_STATE_PENDING', message: 'waiting for the secret’s roles' },
+            { grant: grant('erin@example.com'), state: 'GRANT_STATE_PENDING', message: 'waiting for the secret’s roles' },
+          ],
+        }
       }
+      // Sent again by the secret's UID.
       await released
-      return { userGrantResults: [{ grant, state: 'GRANT_STATE_FAILED', message: 'permission denied: requires project owner' }] }
+      return {
+        name: 'api-key',
+        uid: body.retryUid,
+        userGrantResults: [
+          { grant: grant('dave@example.com'), state: 'GRANT_STATE_FAILED', message: 'permission denied: requires project owner' },
+          {
+            grant: grant('erin@example.com'),
+            state: 'GRANT_STATE_WRITTEN',
+            message: 'written as editor of the Secret: deleting and sharing a Secret are for the project’s owners',
+          },
+        ],
+      }
     },
   })
   await page.goto(`${base}/projects/payments/secrets`)
@@ -116,6 +147,10 @@ async function shot(page, name) {
   await dialog.getByLabel('Description').fill('Payments API key')
   await dialog.getByRole('button', { name: /add user/i }).click()
   await dialog.getByPlaceholder(/email/i).last().fill('dave@example.com')
+  await dialog.getByRole('button', { name: /add user/i }).click()
+  await dialog.getByPlaceholder(/email/i).last().fill('erin@example.com')
+  await dialog.getByRole('combobox').last().click()
+  await page.getByRole('option', { name: 'Owner' }).click()
   await dialog.getByRole('button', { name: /^create$/i }).click()
   await dialog.getByRole('status').waitFor()
   await dialog.getByRole('status').scrollIntoViewIfNeeded()
@@ -125,6 +160,7 @@ async function shot(page, name) {
   // The warning toast covers the Done button; wait for it to go.
   await page.locator('[data-sonner-toast]').first().waitFor({ state: 'detached', timeout: 15000 })
   await dialog.getByRole('button', { name: 'Done' }).scrollIntoViewIfNeeded()
+  await dialog.getByRole('list', { name: 'Grants written with a note' }).waitFor()
   await shot(page, 'create-secret-grants-not-written.png')
 
   await browser.close()
