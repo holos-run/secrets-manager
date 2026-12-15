@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -123,5 +124,23 @@ func TestRequireVerifiedEmail(t *testing.T) {
 	}
 	if New(Config{RequireEmailVerified: true}).requireVerifiedEmail(nil) != nil {
 		t.Error("the annotations mode, with no Authorizer, requires a verified email")
+	}
+}
+
+// TestShadowRPCs asserts that the RPCs whose shadow series start at zero
+// include every RPC the handlers compare in the shadow mode.
+func TestShadowRPCs(t *testing.T) {
+	got := shadowRPCs()
+	for _, rpc := range []string{
+		"ListOrganizations", "GetOrganization", "GetOrganizationRaw", "CreateOrganization",
+		"UpdateOrganization", "DeleteOrganization", "UpdateOrganizationSharing",
+		"ListProjects", "GetProject", "GetProjectRaw", "CreateProject", "UpdateProject",
+		"DeleteProject", "UpdateProjectSharing", "UpdateProjectDefaultSharing",
+		"ListSecrets", "GetSecret", "GetSecretRaw", "CreateSecret", "UpdateSecret",
+		"DeleteSecret", "UpdateSharing",
+	} {
+		if !slices.Contains(got, rpc) {
+			t.Errorf("shadowRPCs() = %v, want %s", got, rpc)
+		}
 	}
 }
