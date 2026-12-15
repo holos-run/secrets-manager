@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
 )
@@ -203,6 +204,100 @@ func TestPlan(t *testing.T) {
 	})
 }
 
+// TestPlanAdopts checks that the conversion adopts the binding of a grant a
+// person wrote through the console in the kubernetes mode, so that after a
+// rollback to the shadow mode the grant is revoked when its annotation goes.
+func TestPlanAdopts(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	c := &Converter{Config: testConfig}
+	carol := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:carol@example.com"}
+	grant := grantsJSON(t, secrets.AnnotationGrant{Principal: "carol@example.com", Role: "viewer"})
+	prj := namespace("holos-prj-api", "project", map[string]string{domain + "/share-users": grant})
+	db := secretMeta(prj.Name, "db", map[string]string{domain + "/share-users": grant})
+	want := c.Convert(prj, []metav1.PartialObjectMetadata{db}, now)
+	gone := c.Convert(namespace(prj.Name, "project", nil), []metav1.PartialObjectMetadata{secretMeta(prj.Name, "db", nil)}, now)
+	viewer := bindings.SecretRoleName("db", bindings.SecretViewer)
+
+	// console returns the binding the console writes as a person of a role
+	// to carol: the managed-by label, no provenance, and the Secret as the
+	// owner of a per-secret one.
+	console := func(name string, ref rbacv1.RoleRef) rbacv1.RoleBinding {
+		rb := rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: prj.Name, Name: name, ResourceVersion: "1",
+				Labels: map[string]string{"app.kubernetes.io/managed-by": domain}},
+			RoleRef:  ref,
+			Subjects: []rbacv1.Subject{carol},
+		}
+		if ref.Kind == "Role" {
+			rb.OwnerReferences = []metav1.OwnerReference{bindings.SecretOwnerReference(db.Name, db.UID, false)}
+		}
+		return rb
+	}
+	project := console(BindingName("holos-project-viewer", carol), clusterRole("holos-project-viewer"))
+	secret := console(bindings.SecretBindingName(viewer, carol),
+		rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: viewer})
+	for _, tt := range []struct {
+		name string
+		live rbacv1.RoleBinding
+	}{
+		{"of a project, under the name conversion writes", project},
+		{"of a Secret, under the name of a per-secret binding", secret},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := c.Plan(want, []rbacv1.RoleBinding{tt.live}, nil)
+			got := changes(p)
+			if !slices.Equal(got["RoleBinding "+tt.live.Name], []Change{Update}) {
+				t.Fatalf("changes = %v, want the console's binding updated", got)
+			}
+			if tt.live.RoleRef.Kind == "Role" && len(got["RoleBinding "+BindingName(viewer, carol)]) != 0 {
+				t.Errorf("changes = %v, want no second binding of the grant", got)
+			}
+			for _, f := range p.Findings {
+				if f.Action == Conflict {
+					t.Errorf("finding %v, want none a conflict", f)
+				}
+			}
+			var adopted *rbacv1.RoleBinding
+			for _, bc := range p.RoleBindings {
+				if bc.RoleBinding.Name == tt.live.Name {
+					adopted = bc.RoleBinding
+				}
+			}
+			if adopted.Annotations[domain+"/source"] != controller.SourceMigration || adopted.ResourceVersion != "1" {
+				t.Errorf("adopted = %+v, want the live binding of the migration source", adopted.ObjectMeta)
+			}
+
+			// Adopted, it is a binding of the migration source: kept
+			// while the annotation asks for it, and pruned with it.
+			if got := changes(c.Plan(want, []rbacv1.RoleBinding{*adopted}, nil)); !slices.Equal(got["RoleBinding "+tt.live.Name], []Change{Unchanged}) {
+				t.Errorf("changes = %v, want the adopted binding unchanged", got)
+			}
+			if got := changes(c.Plan(gone, []rbacv1.RoleBinding{*adopted}, nil).Deletes()); !slices.Equal(got["RoleBinding "+tt.live.Name], []Change{Delete}) {
+				t.Errorf("changes = %v, want the adopted binding pruned with its grant", got)
+			}
+		})
+	}
+
+	t.Run("not one of another role, subject or source, or without the label", func(t *testing.T) {
+		for name, change := range map[string]func(*rbacv1.RoleBinding){
+			"another subject": func(rb *rbacv1.RoleBinding) { rb.Subjects[0].Name = "oidc:mallory@example.com" },
+			"two subjects":    func(rb *rbacv1.RoleBinding) { rb.Subjects = append(rb.Subjects, rb.Subjects[0]) },
+			"a source":        func(rb *rbacv1.RoleBinding) { rb.Annotations = map[string]string{domain + "/source": "creator"} },
+			"no label":        func(rb *rbacv1.RoleBinding) { rb.Labels = nil },
+		} {
+			for _, live := range []rbacv1.RoleBinding{project, secret} {
+				rb := *live.DeepCopy()
+				change(&rb)
+				for _, objs := range []*Objects{want, gone} {
+					if got := changes(c.Plan(objs, []rbacv1.RoleBinding{rb}, nil)); len(got["RoleBinding "+rb.Name]) != 0 {
+						t.Errorf("%s, %s: changes = %v, want it left as it is", name, rb.Name, got)
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestNamespaceOfMigration(t *testing.T) {
 	r := &Reconciler{Converter: Converter{Config: testConfig}}
 	for _, tc := range []struct {
@@ -216,6 +311,14 @@ func TestNamespaceOfMigration(t *testing.T) {
 		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "migration-holos-org-viewer-0123"}}, true},
 		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: controller.ScheduledGrantBindingName("migration-holos-org-viewer-0123")}}, true},
 		{&secretsv1alpha1.ScheduledGrant{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "migration-holos-org-viewer-0123"}}, true},
+		// A binding conversion may adopt: the console's of the grant of
+		// a Secret.
+		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "holos-secret-0123-viewer-4567",
+			Labels: map[string]string{"app.kubernetes.io/managed-by": domain}}}, true},
+		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "holos-secret-0123-viewer-4567",
+			Labels: map[string]string{"app.kubernetes.io/managed-by": domain}, Annotations: map[string]string{domain + "/source": "default-sharing"}}}, false},
+		{&secretsv1alpha1.ScheduledGrant{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "grant",
+			Labels: map[string]string{"app.kubernetes.io/managed-by": domain}}}, false},
 		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "holos-org-owner-creator"}}, false},
 		{&secretsv1alpha1.ScheduledGrant{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "grant"}}, false},
 	} {

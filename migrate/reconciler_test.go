@@ -394,6 +394,58 @@ func TestReconciler(t *testing.T) {
 		}
 	})
 
+	t.Run("adopts the bindings the console wrote, and revokes them with their grants", func(t *testing.T) {
+		// After a rollback from the kubernetes mode, the bindings a person
+		// wrote through the console of grants the annotations still ask
+		// for are the migration's, and go when an owner removes the grant.
+		org := uniqueName("acme")
+		grant := shares(t, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		orgNS := newNamespace(t, organizationNamespace(org, grant))
+		prj := newNamespace(t, projectNamespace(uniqueName("api"), org, nil))
+		secret := newSecret(t, prj.Name, "db", grant)
+
+		subject := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol}
+		viewer := bindings.SecretRoleName("db", bindings.SecretViewer)
+		written := []*rbacv1.RoleBinding{
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: orgNS.Name, Name: BindingName("holos-org-viewer", subject)},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-viewer"},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: prj.Name, Name: bindings.SecretBindingName(viewer, subject),
+					OwnerReferences: []metav1.OwnerReference{bindings.SecretOwnerReference(secret.Name, secret.UID, false)}},
+				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: viewer},
+			},
+		}
+		for _, rb := range written {
+			rb.Labels = map[string]string{"app.kubernetes.io/managed-by": domain}
+			rb.Subjects = []rbacv1.Subject{subject}
+			must(t, admin.Create(ctx, rb))
+		}
+		settled(t, orgNS.Name)
+		settled(t, prj.Name)
+		reconcile(t, orgNS.Name)
+		reconcile(t, prj.Name)
+
+		for _, rb := range written {
+			var list rbacv1.RoleBindingList
+			must(t, admin.List(ctx, &list, client.InNamespace(rb.Namespace)))
+			if len(list.Items) != 1 || list.Items[0].Name != rb.Name || list.Items[0].Annotations[domain+"/source"] != controller.SourceMigration {
+				t.Errorf("want %s/%s adopted, and no other binding of the grant, got %+v", rb.Namespace, rb.Name, list.Items)
+			}
+		}
+
+		share(t, orgNS, nil, nil)
+		share(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: prj.Name, Name: "db"}}, nil, nil)
+		reconcile(t, orgNS.Name)
+		reconcile(t, prj.Name)
+		for _, rb := range written {
+			if err := admin.Get(ctx, client.ObjectKeyFromObject(rb), &rbacv1.RoleBinding{}); !apierrors.IsNotFound(err) {
+				t.Errorf("want %s/%s revoked with its grant, got %v", rb.Namespace, rb.Name, err)
+			}
+		}
+	})
+
 	t.Run("moves the bindings of a Secret created again to the new one", func(t *testing.T) {
 		org := uniqueName("acme")
 		newNamespace(t, organizationNamespace(org, nil))

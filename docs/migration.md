@@ -98,17 +98,24 @@ managed-by label and no source annotation, which only the controller may
 write ([authorization-modes.md](authorization-modes.md#sharing)), and a
 Secret's grant under the name of the per-secret RoleBinding. After a
 rollback to the shadow mode the annotations ask for that grant, and `Plan`
-reports the person's binding of its name as a conflict, below, and leaves
-it in force: it binds the same role to the same subject.
+adopts the person's binding: one with the managed-by label and no source
+annotation that binds the role of the grant to its subject alone, under the
+name conversion writes or, for a Secret's grant, the name of the per-secret
+RoleBinding. It writes the migration source on it, with the provenance,
+expiry and owners of the grant, and writes no second binding beside it. From
+then on the binding is of the migration source, and goes when the
+annotations no longer ask for the grant. The controller's own bindings, of
+the creator and of default sharing, carry a source and are never adopted.
 
 `Plan` touches only objects of the migration source: RoleBindings whose
 `holos.run/source` is `migration`, which the provenance policy lets only the
 controller write, and ScheduledGrants whose creator is the controller and
 whose source is `migration`, which the ScheduledGrant policy lets only the
-controller create. It creates what is missing, updates labels, provenance,
-expiry and owners, deletes objects of the migration source the annotations no
-longer ask for, and keeps the RoleBinding a kept ScheduledGrant wrote. An
-object of a name to write that is not of the migration source is a conflict:
+controller create, and the bindings it adopts, above. It creates what is
+missing, updates labels, provenance, expiry and owners, deletes objects of
+the migration source the annotations no longer ask for, and keeps the
+RoleBinding a kept ScheduledGrant wrote. Any other object of a name to write
+that is not of the migration source is a conflict:
 it is left as it is, with a warning Event on the Namespace. So the RBAC
 follows the annotations both ways: a binding deleted by hand in the shadow
 mode is written again, and a ScheduledGrant that ended `Revoked`, `Denied`
@@ -122,8 +129,9 @@ The reconciler works per Namespace. It runs again when the Namespace or one
 of its holos Secrets changes; when a RoleBinding or ScheduledGrant in it
 changes that is of the migration source or of a name it writes
 (`migration-*`, `scheduledgrant-migration-*`), so removing an object in the
-way of a grant writes the grant; when the param changes; and at the next
-expiry of a grant. An object it fails to write or delete does not stop the
+way of a grant writes the grant; when a RoleBinding in it changes that has
+the managed-by label and no source, which it may adopt; when the param
+changes; and at the next expiry of a grant. An object it fails to write or delete does not stop the
 others: it applies the whole plan, then returns every error, and is retried.
 It reads the mode from the cache, and again from the API server just before
 it writes; if they differ it writes nothing, and runs again when the cache
@@ -296,11 +304,13 @@ and ScheduledGrants in organization and project Namespaces. After the
 rollback, run `migrate --dry-run` and check that the plan deletes nothing it
 should keep and creates nothing revoked.
 
-Bindings of other sources stay after the rollback, and the conversion writes
-a migration binding beside each, as the rebuilt annotations ask: a grant
-revoked in the console in the shadow mode after a rollback loses the
+The conversion adopts the bindings people wrote through the console, above,
+so a grant revoked in the console in the shadow mode after a rollback loses
+its binding. Bindings of other sources stay after the rollback, and the
+conversion writes a migration binding beside each, as the rebuilt
+annotations ask: a grant revoked in the console after the rollback loses the
 migration binding, and an owner must also delete the binding of the other
-source.
+source, such as one of default sharing or a person's written with kubectl.
 
 Never set the mode from kubernetes to shadow by hand: the conversion would
 grant again from the stale annotations.

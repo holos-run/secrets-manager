@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/controller"
 )
 
@@ -67,9 +68,16 @@ func (p *Plan) Changed() bool {
 // source annotation is migration, which only the controller may write, and
 // ScheduledGrants of the controller with the migration source. It deletes
 // those the annotations no longer ask for, but not the RoleBinding a
-// ScheduledGrant it keeps wrote. An object of a name to write that is not of
-// the migration source is a conflict, and left as it is.
-func (c *Converter) Plan(want *Objects, bindings []rbacv1.RoleBinding, grants []secretsv1alpha1.ScheduledGrant) *Plan {
+// ScheduledGrant it keeps wrote.
+//
+// It adopts the RoleBinding the console wrote as a person in the kubernetes
+// mode of a grant the annotations ask for, by writing the migration source
+// on it: one with the managed-by label and no source annotation that binds
+// the same role to the same subject alone, under the name conversion writes
+// or, for the grant of a Secret, the name of a per-secret binding. Any other
+// object of a name to write that is not of the migration source is a
+// conflict, and left as it is.
+func (c *Converter) Plan(want *Objects, rbs []rbacv1.RoleBinding, grants []secretsv1alpha1.ScheduledGrant) *Plan {
 	p := &Plan{Namespace: want.Namespace, Findings: slices.Clone(want.Findings)}
 	conflict := func(kind, name string) {
 		p.Findings = append(p.Findings, Finding{
@@ -80,9 +88,9 @@ func (c *Converter) Plan(want *Objects, bindings []rbacv1.RoleBinding, grants []
 	}
 
 	liveBindings := map[string]*rbacv1.RoleBinding{}
-	for i := range bindings {
-		if bindings[i].Namespace == want.Namespace {
-			liveBindings[bindings[i].Name] = &bindings[i]
+	for i := range rbs {
+		if rbs[i].Namespace == want.Namespace {
+			liveBindings[rbs[i].Name] = &rbs[i]
 		}
 	}
 	keep := map[string]bool{}
@@ -95,20 +103,28 @@ func (c *Converter) Plan(want *Objects, bindings []rbacv1.RoleBinding, grants []
 
 	for _, rb := range want.RoleBindings {
 		live, ok := liveBindings[rb.Name]
+		if ok && !live.DeletionTimestamp.IsZero() {
+			ok = false
+		}
+		if alias := c.secretBinding(rb, liveBindings); alias != nil {
+			// The console wrote the grant of a Secret under the name of a
+			// per-secret binding: it is the binding of the grant.
+			keep[alias.Name] = true
+			c.keepBinding(p, alias, rb)
+			if !ok {
+				continue
+			}
+		}
 		switch {
-		case !ok || !live.DeletionTimestamp.IsZero():
+		case !ok:
 			p.binding(Create, rb)
-		case !c.isMigrationBinding(live):
+		case !c.isMigrationBinding(live) && !c.adoptable(live, rb):
 			conflict("RoleBinding", rb.Name)
-		case live.RoleRef != rb.RoleRef || !slices.Equal(live.Subjects, rb.Subjects):
+		case !sameBinding(live, rb):
 			p.binding(Delete, live)
 			p.binding(Create, rb)
 		default:
-			if updated := c.updateMeta(&live.ObjectMeta, &rb.ObjectMeta); updated != nil {
-				p.binding(Update, &rbacv1.RoleBinding{ObjectMeta: *updated, RoleRef: live.RoleRef, Subjects: live.Subjects})
-			} else {
-				p.binding(Unchanged, rb)
-			}
+			c.keepBinding(p, live, rb)
 		}
 	}
 	for _, name := range sortedKeys(liveBindings) {
@@ -195,6 +211,54 @@ func (p *Plan) grant(change Change, sg *secretsv1alpha1.ScheduledGrant) {
 // The admission policies let only the controller write the source annotation.
 func (c *Converter) isMigrationBinding(rb *rbacv1.RoleBinding) bool {
 	return rb.Annotations[c.SourceAnnotation()] == controller.SourceMigration
+}
+
+// adoptable reports whether a RoleBinding not of the migration source is the
+// binding the console writes as a person of the grant want is: it has the
+// managed-by label and no source annotation, and binds the role of want to
+// its subject alone. Conversion adopts it, so that the binding of a grant
+// the console wrote in the kubernetes mode is pruned, after a rollback to
+// the shadow mode, when the annotations no longer ask for it.
+func (c *Converter) adoptable(live, want *rbacv1.RoleBinding) bool {
+	_, sourced := live.Annotations[c.SourceAnnotation()]
+	return !sourced &&
+		live.Labels[c.Resolver.ManagedByLabel()] == c.Resolver.ManagedByValue() &&
+		len(want.Subjects) == 1 && sameBinding(live, want)
+}
+
+// secretBinding returns the live RoleBinding, of the migration source or
+// adoptable, that binds the per-secret Role of want to its subject under
+// the name the console and the controller give it, bindings.SecretBindingName,
+// or nil if there is none.
+func (c *Converter) secretBinding(want *rbacv1.RoleBinding, live map[string]*rbacv1.RoleBinding) *rbacv1.RoleBinding {
+	if want.RoleRef.Kind != "Role" || len(want.Subjects) != 1 {
+		return nil
+	}
+	name := bindings.SecretBindingName(want.RoleRef.Name, want.Subjects[0])
+	rb, ok := live[name]
+	if !ok || name == want.Name || !rb.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if c.isMigrationBinding(rb) && sameBinding(rb, want) || c.adoptable(rb, want) {
+		return rb
+	}
+	return nil
+}
+
+// keepBinding adds to the plan the update of the metadata of live to that of
+// want, or that it is unchanged.
+func (c *Converter) keepBinding(p *Plan, live, want *rbacv1.RoleBinding) {
+	if updated := c.updateMeta(&live.ObjectMeta, &want.ObjectMeta); updated != nil {
+		p.binding(Update, &rbacv1.RoleBinding{ObjectMeta: *updated, RoleRef: live.RoleRef, Subjects: live.Subjects})
+	} else {
+		p.binding(Unchanged, live)
+	}
+}
+
+// sameBinding reports whether two RoleBindings bind the same role to the same
+// subjects.
+func sameBinding(a, b *rbacv1.RoleBinding) bool {
+	return a.RoleRef == b.RoleRef && slices.Equal(a.Subjects, b.Subjects)
 }
 
 // updateMeta returns the metadata of live with the labels, the provenance and

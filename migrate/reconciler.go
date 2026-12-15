@@ -316,11 +316,18 @@ func namespaceOf(_ context.Context, obj client.Object) []reconcile.Request {
 // namespaceOfMigration maps a RoleBinding or ScheduledGrant of the migration
 // source, or of a name conversion writes, to its Namespace. An object of
 // such a name and another source is a conflict, and when it changes or is
-// deleted the conversion runs again, and may write the grant.
+// deleted the conversion runs again, and may write the grant. It maps a
+// RoleBinding with the managed-by label and no source too, which conversion
+// may adopt.
 func (r *Reconciler) namespaceOfMigration(ctx context.Context, obj client.Object) []reconcile.Request {
 	name := obj.GetName()
-	if obj.GetAnnotations()[r.SourceAnnotation()] != controller.SourceMigration &&
-		!strings.HasPrefix(name, NamePrefix) && !strings.HasPrefix(name, controller.ScheduledGrantBindingName(NamePrefix)) {
+	source, sourced := obj.GetAnnotations()[r.SourceAnnotation()]
+	_, binding := obj.(*rbacv1.RoleBinding)
+	switch {
+	case source == controller.SourceMigration:
+	case strings.HasPrefix(name, NamePrefix), strings.HasPrefix(name, controller.ScheduledGrantBindingName(NamePrefix)):
+	case binding && !sourced && obj.GetLabels()[r.Resolver.ManagedByLabel()] == r.Resolver.ManagedByValue():
+	default:
 		return nil
 	}
 	return namespaceOf(ctx, obj)
