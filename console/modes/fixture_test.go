@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 
+	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/secrets"
 )
 
@@ -176,4 +181,16 @@ func plainSecret(name string) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Data:       map[string][]byte{"k": []byte("example")},
 	}
+}
+
+// waitAllowed waits until the API server's RBAC authorizer, which reads
+// RoleBindings from an informer, allows a person a request.
+func waitAllowed(ctx context.Context, person string, attrs authorizationv1.ResourceAttributes) error {
+	cs, err := kubernetes.NewForConfig(impersonating("oidc:" + person))
+	if err != nil {
+		return err
+	}
+	return wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		return authz.Allowed(ctx, cs, attrs)
+	})
 }

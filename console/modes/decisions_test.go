@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/holos-run/secrets-manager/console/authz"
@@ -88,14 +90,38 @@ var decisions = []decision{
 		annotations: 0, kubernetes: connect.CodePermissionDenied,
 		shadow: expectedLess,
 	},
+	{name: "project owner deletes the project", person: alice, call: deleteProject},
 	{
-		name: "project owner deletes the project", person: alice,
-		call: func(ctx context.Context, c *console, f *fixture) error {
-			_, err := c.projects.DeleteProject(ctx, connect.NewRequest(&consolev1.DeleteProjectRequest{Name: f.project}))
+		name: "project editor deletes the project", person: bob, call: deleteProject,
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "organization owner deletes it", person: alice,
+		call: func(ctx context.Context, c *console, _ *fixture) error {
+			// An organization of alice's without projects, which the
+			// console refuses to delete.
+			org := uniqueName("o")
+			ns := organizationNamespace(org, map[string]string{
+				domain + "/share-users": `[{"principal":"` + alice + `","role":"owner"}]`,
+				domain + "/share-roles": "[]",
+			})
+			if _, err := consoleClient().CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil {
+				return err
+			}
+			_, err := admin.RbacV1().RoleBindings(ns.Name).Create(ctx, &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-owner"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-owner"},
+				Subjects:   []rbacv1.Subject{userSubject(alice)},
+			}, metav1.CreateOptions{})
+			if err != nil {
+				return err
+			}
+			if err := waitAllowed(ctx, alice, authz.Namespace("delete", ns.Name)); err != nil {
+				return err
+			}
+			_, err = c.organizations.DeleteOrganization(ctx, connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: org}))
 			return err
 		},
-		annotations: 0, kubernetes: connect.CodePermissionDenied,
-		shadow: expectedLess,
 	},
 	{
 		name: "a stranger gets the project", person: gina,
@@ -149,6 +175,11 @@ func deleteSecret(name string) func(context.Context, *console, *fixture) error {
 		_, err := c.secrets.DeleteSecret(ctx, connect.NewRequest(&consolev1.DeleteSecretRequest{Project: f.project, Name: name}))
 		return err
 	}
+}
+
+func deleteProject(ctx context.Context, c *console, f *fixture) error {
+	_, err := c.projects.DeleteProject(ctx, connect.NewRequest(&consolev1.DeleteProjectRequest{Name: f.project}))
+	return err
 }
 
 func updateOrganization(ctx context.Context, c *console, f *fixture) error {

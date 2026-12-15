@@ -349,7 +349,7 @@ func (h *Handler) DeleteProject(
 
 	org := GetOrganization(h.k8s.Resolver, ns)
 	err = h.checkAccessWithOrg(claims.Email, claims.Roles, activeUsers, activeRoles, rbac.PermissionProjectsDelete)
-	h.shadow(ctx, mode, "DeleteProject", req.Msg.Name, authz.Namespace("delete", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, authz.NoRole)
+	h.shadow(ctx, mode, "DeleteProject", req.Msg.Name, authz.Namespace("delete", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, rbac.RoleOwner)
 	if err != nil {
 		slog.WarnContext(ctx, "project delete denied",
 			slog.String("action", "project_delete_denied"),

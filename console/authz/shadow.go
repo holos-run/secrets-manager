@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -67,10 +66,6 @@ type Check struct {
 	ExpectMore, ExpectLess bool
 }
 
-// NoRole is the tier of a request no role allows, such as deleting a
-// project's Namespace under config/rbac.
-const NoRole rbac.Role = -1
-
 // Expect returns c with its expectations set from the person's role and the
 // tier of the request, the lowest role that allows it, under the share
 // annotations and under config/rbac: a disagreement is expected when the
@@ -78,17 +73,10 @@ const NoRole rbac.Role = -1
 // A project editor updating the project, for one, is allowed by the
 // annotations and denied by config/rbac, which leaves it to an owner.
 func (c Check) Expect(role, annotationsTier, rbacTier rbac.Role) Check {
-	level := tierLevel(role)
-	c.ExpectMore = tierLevel(rbacTier) <= level && level < tierLevel(annotationsTier)
-	c.ExpectLess = tierLevel(annotationsTier) <= level && level < tierLevel(rbacTier)
+	level := rbac.RoleLevel(role)
+	c.ExpectMore = rbac.RoleLevel(rbacTier) <= level && level < rbac.RoleLevel(annotationsTier)
+	c.ExpectLess = rbac.RoleLevel(annotationsTier) <= level && level < rbac.RoleLevel(rbacTier)
 	return c
-}
-
-func tierLevel(r rbac.Role) int {
-	if r == NoRole {
-		return math.MaxInt
-	}
-	return rbac.RoleLevel(r)
 }
 
 const (

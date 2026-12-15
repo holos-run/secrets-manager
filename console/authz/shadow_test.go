@@ -133,8 +133,8 @@ func TestCheckExpect(t *testing.T) {
 		{"same tier", rbac.RoleViewer, rbac.RoleViewer, rbac.RoleViewer, false, false},
 		{"editor updating a project", rbac.RoleEditor, rbac.RoleEditor, rbac.RoleOwner, false, true},
 		{"owner of a project updating it", rbac.RoleOwner, rbac.RoleEditor, rbac.RoleOwner, false, false},
-		{"owner deleting a project", rbac.RoleOwner, rbac.RoleOwner, NoRole, false, true},
-		{"viewer reading a Secret", rbac.RoleViewer, NoRole, rbac.RoleViewer, true, false},
+		{"owner deleting a project", rbac.RoleOwner, rbac.RoleOwner, rbac.RoleOwner, false, false},
+		{"viewer listing what an editor may", rbac.RoleViewer, rbac.RoleEditor, rbac.RoleViewer, true, false},
 		{"no role", rbac.RoleUnspecified, rbac.RoleViewer, rbac.RoleOwner, false, false},
 	}
 	for _, tt := range tests {

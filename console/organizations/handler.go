@@ -324,7 +324,7 @@ func (h *Handler) DeleteOrganization(
 	activeRoles := secrets.ActiveGrantsMap(shareRoles, now)
 
 	err = CheckOrgDeleteAccess(claims.Email, claims.Roles, activeUsers, activeRoles)
-	h.shadow(ctx, mode, "DeleteOrganization", req.Msg.Name, authz.Namespace("delete", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, authz.NoRole)
+	h.shadow(ctx, mode, "DeleteOrganization", req.Msg.Name, authz.Namespace("delete", ns.Name), err == nil, claims, activeUsers, activeRoles, rbac.RoleOwner, rbac.RoleOwner)
 	if err != nil {
 		slog.WarnContext(ctx, "organization delete denied",
 			slog.String("action", "organization_delete_denied"),

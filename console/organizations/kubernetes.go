@@ -74,12 +74,11 @@ func namespaceNames(namespaces []*corev1.Namespace) []string {
 	return names
 }
 
-// The roles a Forbidden needs, as the person is told. No holos role deletes
-// a Namespace.
+// The roles a Forbidden needs, as the person is told.
 const (
 	needViewer = "organization viewer"
 	needEditor = "organization editor"
-	needDelete = "permission to delete the organization's Namespace, which no organization role grants"
+	needOwner  = "organization owner"
 )
 
 var (
@@ -158,10 +157,9 @@ func (h *Handler) updateOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 }
 
 // deleteOrganizationAsPerson deletes an organization Namespace as the
-// person. It gets the Namespace as the person first, so only those who may
-// see the organization learn whether it has projects. No holos role grants
-// delete of a Namespace, so only someone granted it otherwise, such as a
-// cluster administrator, may.
+// person: an organization owner may, as holos-org-owner deletes the
+// Namespace it is bound in. It gets the Namespace as the person first, so
+// only those who may see the organization learn whether it has projects.
 func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.DeleteOrganizationResponse], error) {
 	cs, k8s, err := h.asPerson(ctx)
 	if err != nil {
@@ -169,13 +167,13 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 	}
 	ns, err := k8s.GetOrganization(ctx, name)
 	if err != nil {
-		return nil, authz.KubeError(err, organizationName(name), needDelete)
+		return nil, authz.KubeError(err, organizationName(name), needOwner)
 	}
 	if err := h.checkNoProjects(ctx, name); err != nil {
 		return nil, err
 	}
 	if err := cs.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{}); err != nil {
-		return nil, authz.KubeError(err, organizationName(name), needDelete)
+		return nil, authz.KubeError(err, organizationName(name), needOwner)
 	}
 	audit(ctx, slog.LevelInfo, "organization deleted", "organization_delete", claims, name)
 	return connect.NewResponse(&consolev1.DeleteOrganizationResponse{}), nil

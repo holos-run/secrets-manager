@@ -247,8 +247,17 @@ func TestProjectsAsPerson(t *testing.T) {
 	})
 
 	t.Run("delete", func(t *testing.T) {
+		for _, person := range []string{bob, carol} {
+			_, err := c.projects.DeleteProject(as(person), connect.NewRequest(&consolev1.DeleteProjectRequest{Name: f.project}))
+			wantCode(t, person, err, connect.CodePermissionDenied, "requires project owner")
+		}
 		_, err := c.projects.DeleteProject(as(alice), connect.NewRequest(&consolev1.DeleteProjectRequest{Name: f.project}))
-		wantCode(t, alice, err, connect.CodePermissionDenied, "Namespace")
+		must(t, err)
+		ns, err := admin.CoreV1().Namespaces().Get(ctx, f.projectNS, metav1.GetOptions{})
+		must(t, err)
+		if ns.DeletionTimestamp == nil {
+			t.Error("the project Namespace is not being deleted")
+		}
 	})
 
 	t.Run("create", func(t *testing.T) {
@@ -286,7 +295,7 @@ func TestOrganizationsAsPerson(t *testing.T) {
 	t.Run("delete", func(t *testing.T) {
 		// Whether an organization has projects is told only to its members.
 		_, err := c.organizations.DeleteOrganization(as(gina), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: f.org}))
-		wantCode(t, gina, err, connect.CodePermissionDenied, "Namespace")
+		wantCode(t, gina, err, connect.CodePermissionDenied, "requires organization owner")
 		_, err = c.organizations.DeleteOrganization(as(alice), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: f.org}))
 		wantCode(t, alice, err, connect.CodeFailedPrecondition, "linked project")
 
@@ -294,8 +303,12 @@ func TestOrganizationsAsPerson(t *testing.T) {
 		_, err = consoleClient().CoreV1().Namespaces().Create(context.Background(), organizationNamespace(empty, nil), metav1.CreateOptions{})
 		must(t, err)
 		bind(t, testResolver.OrgNamespace(empty), "ClusterRole", "holos-org-owner", userSubject(alice))
+		bind(t, testResolver.OrgNamespace(empty), "ClusterRole", "holos-org-editor", userSubject(bob))
+		must(t, waitAllowed(context.Background(), alice, authz.Namespace("delete", testResolver.OrgNamespace(empty))))
+		_, err = c.organizations.DeleteOrganization(as(bob), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: empty}))
+		wantCode(t, bob, err, connect.CodePermissionDenied, "requires organization owner")
 		_, err = c.organizations.DeleteOrganization(as(alice), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: empty}))
-		wantCode(t, alice, err, connect.CodePermissionDenied, "Namespace")
+		must(t, err)
 	})
 
 	t.Run("sharing", func(t *testing.T) {

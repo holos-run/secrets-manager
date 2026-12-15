@@ -73,12 +73,10 @@ func (h *Handler) listProjectsAsPerson(ctx context.Context, claims *rpc.Claims, 
 	return connect.NewResponse(&consolev1.ListProjectsResponse{Projects: result}), nil
 }
 
-// The roles a Forbidden needs, as the person is told. No holos role deletes
-// a Namespace.
+// The roles a Forbidden needs, as the person is told.
 const (
 	needViewer = "project viewer"
 	needOwner  = "project owner"
-	needDelete = "permission to delete the project's Namespace, which no project role grants"
 )
 
 var (
@@ -182,16 +180,16 @@ func (h *Handler) updateProjectDefaultSharingAsPerson(ctx context.Context, claim
 	}), nil
 }
 
-// deleteProjectAsPerson deletes a project Namespace as the person. No
-// holos role grants delete of a Namespace, so only someone granted it
-// otherwise, such as a cluster administrator, may.
+// deleteProjectAsPerson deletes a project Namespace as the person: a
+// project owner may, as holos-project-owner deletes the Namespace it is
+// bound in.
 func (h *Handler) deleteProjectAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.DeleteProjectResponse], error) {
 	_, k8s, err := h.asPerson(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := k8s.DeleteProject(ctx, name); err != nil {
-		return nil, authz.KubeError(err, projectName(name), needDelete)
+		return nil, authz.KubeError(err, projectName(name), needOwner)
 	}
 	h.audit(ctx, slog.LevelInfo, "project deleted", "project_delete", claims, name, "")
 	return connect.NewResponse(&consolev1.DeleteProjectResponse{}), nil

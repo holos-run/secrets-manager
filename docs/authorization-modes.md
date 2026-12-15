@@ -90,7 +90,7 @@ organizations and projects, and reads the policy param.
 | `GetOrganization(Raw)`, `GetProject(Raw)` | get the Namespace | role badge by the same reviews |
 | `UpdateOrganization`, `UpdateProject` | update the Namespace | `holos-org-editor` may update an organization; only `holos-project-owner` updates a project Namespace |
 | `UpdateProjectDefaultSharing` | update the Namespace | the admission policy lets only holders of `update projects.secrets.holos.run`, project owners, change it |
-| `DeleteOrganization`, `DeleteProject` | delete the Namespace | no holos role grants it: only someone with delete on Namespaces from elsewhere, such as a cluster administrator. An organization with projects is still refused. |
+| `DeleteOrganization`, `DeleteProject` | delete the Namespace | an owner: `holos-org-owner` and `holos-project-owner` delete the Namespace they are bound in, and no other. An organization with projects is still refused, by the console (below). |
 | `CreateOrganization`, `CreateProject` | — | `Unimplemented`: creating as the person is a later item |
 | `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
 | `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
@@ -98,6 +98,15 @@ organizations and projects, and reads the policy param.
 | `CreateSecret` | create the Secret | a project editor. The request may name only the creator's own grant and grants identical to the project's default sharing (which the controller applies); anything else is `FailedPrecondition`. No share annotations are written. |
 | `UpdateSecret` | update the Secret | a project editor, or an editor of the Secret |
 | `DeleteSecret` | delete the Secret | a project owner |
+
+The console refuses to delete an organization that still has projects, but
+RBAC cannot say so: an organization owner who deletes the organization's
+Namespace with kubectl leaves its projects naming an organization that no
+longer exists. The projects keep their own RoleBindings, and organization
+roles never reach them in this mode (ADR 007); in the annotations and shadow
+modes, though, an organization's grants cascade to its projects, so whoever
+creates an organization of the same name later gains them. Delete the
+projects first.
 
 ### Membership and role badges
 
@@ -201,7 +210,6 @@ annotations and under `config/rbac` (`authz.Check.Expect`):
 | Request | Annotations | config/rbac | Expected disagreement |
 |---------|-------------|-------------|-----------------------|
 | update a project | editor | owner | a project editor: less |
-| delete a project or organization | owner | none | an owner: less |
 | create a project in an organization | owner of any project, or of the organization | organization owner (with `holos-namespace-creator`) | a project owner who does not own the organization: less |
 | create an organization | everyone, unless `--disable-org-creation` | `holos-org-creator` and `holos-namespace-creator` | anyone not named by `--org-creator-users`/`--org-creator-roles`: less |
 
