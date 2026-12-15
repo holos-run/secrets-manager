@@ -120,7 +120,7 @@ make coverage       # Generate HTML coverage report
 # Go: single test by name
 go test -v -run TestNewHandler_Success ./console/oidc
 
-# Go envtest (config/, controller/): without KUBEBUILDER_ASSETS these skip
+# Go envtest (config/, controller/, migrate/): without KUBEBUILDER_ASSETS these skip
 KUBEBUILDER_ASSETS="$(make -s envtest)" go test -v -run TestScheduledGrant ./controller
 
 # UI unit: by file or test name
@@ -138,8 +138,9 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
 ### Package Structure
 
 - `cmd/` - Main entrypoint, calls into cli package
-- `cli/` - Cobra CLI setup with Cobra flags for listen addr, TLS, OIDC, RBAC, logging config, and the `controller` subcommand
+- `cli/` - Cobra CLI setup with Cobra flags for listen addr, TLS, OIDC, RBAC, logging config, and the `controller` and `migrate` subcommands
 - `controller/` - The `secrets-manager controller` subcommand (controller-runtime): binds organization and project creators owner, keeps per-secret Roles, applies default sharing, materializes ScheduledGrants and expires RoleBindings. See `docs/controller.md`
+- `migrate/` - Converts annotation grants into RoleBindings and ScheduledGrants: the controller's shadow-mode reconciler, and the `secrets-manager migrate --dry-run` / `--reverse` subcommand. See `docs/migration.md`
 - `api/` - Kubernetes API types (`secrets.holos.run/v1alpha1` ScheduledGrant); `make manifests` regenerates the CRDs
 - `config/` - Kustomize bases: CRDs, holos ClusterRoles, admission policies, the console and controller deployment (`config/deploy`), and alerts (`config/monitoring`); envtest tests in `config/*_test.go`
 - `console/` - Core server package

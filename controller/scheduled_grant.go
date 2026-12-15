@@ -85,6 +85,16 @@ const roleNotFoundRetry = time.Minute
 // RoleBinding has revoked the grant, and the Granted condition becomes False
 // with the final reason Revoked.
 //
+// A ScheduledGrant the controller itself created, when it converted an
+// annotation grant that starts at nbf in the shadow mode, has no person to
+// record as the requester. It is one whose creator annotation names the
+// controller, which the admission policy lets no one else write, and whose
+// source annotation is migration. For it the reconciler asks the Migration,
+// instead of the authorizer, whether the annotation grant it was converted
+// from still asks for it, and writes the RoleBinding with the migration
+// source, so the conversion prunes it with the grant. Without a Migration
+// such a ScheduledGrant is refused as an InvalidRequester.
+//
 // It writes RoleBindings only in the shadow and kubernetes modes. It deletes
 // the RoleBinding of a grant at expires in every mode, also when the policy
 // param is missing, as that only takes access away.
@@ -97,6 +107,16 @@ type ScheduledGrantReconciler struct {
 	APIReader client.Reader
 	Recorder  events.EventRecorder
 	Clock     clock.PassiveClock
+	// Migration answers for the ScheduledGrants of the migration source.
+	Migration Migration
+}
+
+// Migration is the conversion of annotation grants into RBAC, package
+// migrate, as the ScheduledGrantReconciler needs it.
+type Migration interface {
+	// Wants reports whether the annotation grants still ask for a
+	// ScheduledGrant of the migration source, as it is.
+	Wants(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant) (bool, error)
 }
 
 // Reconcile moves the ScheduledGrant named by req on to its next state.
@@ -265,7 +285,7 @@ func (r *ScheduledGrantReconciler) validate(sg *secretsv1alpha1.ScheduledGrant, 
 
 	sub := sg.Spec.Subject
 	if (sub.Kind != rbacv1.UserKind && sub.Kind != rbacv1.GroupKind) || sub.APIGroup != rbacv1.GroupName ||
-		sub.Namespace != "" || !r.isPerson(sub.Name) {
+		sub.Namespace != "" || !r.IsPerson(sub.Name) {
 		return fmt.Errorf("the subject %s %s is not a User or Group of %s whose name starts with %s",
 			sub.Kind, sub.Name, rbacv1.GroupName, r.SubjectPrefix)
 	}
@@ -275,13 +295,19 @@ func (r *ScheduledGrantReconciler) validate(sg *secretsv1alpha1.ScheduledGrant, 
 // requester returns the user and groups of the creator annotations. The
 // requester must be a person: a user whose name starts with the subject
 // prefix and not with system:. A grant only a person may ask for is one the
-// controller writes for no one else.
+// controller writes for no one else. The one exception is a grant of the
+// migration source, whose requester is the controller.
 func (r *ScheduledGrantReconciler) requester(sg *secretsv1alpha1.ScheduledGrant) (*authenticationv1.UserInfo, error) {
 	user := sg.Annotations[r.CreatorAnnotation()]
 	if user == "" {
 		return nil, fmt.Errorf("the %s annotation is missing", r.CreatorAnnotation())
 	}
-	if !r.isPerson(user) {
+	switch {
+	case r.IsMigrationGrant(sg) && r.Migration == nil:
+		return nil, fmt.Errorf("the requester %s asked for a grant of the %s source, and the migration is not running",
+			user, SourceMigration)
+	case r.IsMigrationGrant(sg):
+	case !r.IsPerson(user):
 		return nil, fmt.Errorf("the requester %s is not a person, whose name starts with %s and not with system",
 			user, r.SubjectPrefix)
 	}
@@ -297,13 +323,20 @@ func (r *ScheduledGrantReconciler) requester(sg *secretsv1alpha1.ScheduledGrant)
 // written. Just before it checks and writes, it reads the ScheduledGrant from
 // the API server, and returns errGrantGone if it has been cancelled.
 func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant, requester *authenticationv1.UserInfo) (*rbacv1.RoleBinding, string, string, error) {
-	name := scheduledGrantBindingName(sg.Name)
+	name := ScheduledGrantBindingName(sg.Name)
+
+	migration := r.IsMigrationGrant(sg)
+	source := string(sg.UID)
+	if migration {
+		source = SourceMigration
+	}
 
 	// A RoleBinding written before the status update that records it failed.
 	var rb rbacv1.RoleBinding
 	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: sg.Namespace, Name: name}, &rb)
 	switch {
-	case err == nil && rb.Annotations[r.SourceAnnotation()] == string(sg.UID):
+	case err == nil && rb.Annotations[r.SourceAnnotation()] == source && rb.RoleRef == sg.Spec.RoleRef &&
+		len(rb.Subjects) == 1 && rb.Subjects[0] == sg.Spec.Subject:
 		return &rb, "", "", nil
 	case err == nil:
 		return nil, ReasonConflict, fmt.Sprintf("RoleBinding %s is there and is not this grant's", name), nil
@@ -321,7 +354,12 @@ func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha
 	if err := r.live(ctx, sg); err != nil {
 		return nil, "", "", err
 	}
-	if denied, err := r.check(ctx, sg.Namespace, requester, rules); err != nil || denied != "" {
+	if migration {
+		wanted, err := r.Migration.Wants(ctx, sg)
+		if err != nil || !wanted {
+			return nil, ReasonDenied, "the annotation grant it was converted from no longer asks for it", err
+		}
+	} else if denied, err := r.check(ctx, sg.Namespace, requester, rules); err != nil || denied != "" {
 		return nil, ReasonDenied, denied, err
 	}
 
@@ -331,17 +369,20 @@ func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha
 			Name:      name,
 			Annotations: map[string]string{
 				r.GrantedByAnnotation(): requester.Username,
-				r.SourceAnnotation():    string(sg.UID),
+				r.SourceAnnotation():    source,
 			},
 		},
 		RoleRef:  sg.Spec.RoleRef,
 		Subjects: []rbacv1.Subject{sg.Spec.Subject},
 	}
+	if migration {
+		rb.Labels = map[string]string{r.Resolver.ManagedByLabel(): r.Resolver.ManagedByValue()}
+	}
 	if sg.Spec.Expires != nil {
 		rb.Annotations[r.ExpiresAnnotation()] = sg.Spec.Expires.UTC().Format(time.RFC3339)
 	}
 	if secret != nil {
-		rb.OwnerReferences = []metav1.OwnerReference{secretOwnerReference(secret, false)}
+		rb.OwnerReferences = []metav1.OwnerReference{SecretOwnerReference(secret, false)}
 	}
 	if err := r.Client.Create(ctx, &rb); err != nil {
 		return nil, "", "", fmt.Errorf("writing RoleBinding %s/%s: %w", sg.Namespace, name, err)
@@ -393,7 +434,7 @@ func (r *ScheduledGrantReconciler) roleRules(ctx context.Context, sg *secretsv1a
 	if name == "" {
 		return role.Rules, nil, nil
 	}
-	secret := secretMetadata()
+	secret := SecretMetadata()
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: sg.Namespace, Name: name}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return role.Rules, nil, nil

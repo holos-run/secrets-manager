@@ -10,8 +10,8 @@ RoleBindings are the source of truth for every grant in force. The controller
 writes the ones no person writes themselves, and every one it writes carries
 `holos.run/granted-by` (the person who asked, or the controller's own user
 where no one person did) and
-`holos.run/source` (a ScheduledGrant's UID, `creator`, `default-sharing` or,
-later, `migration`). Only the controller may write those two annotations
+`holos.run/source` (a ScheduledGrant's UID, `creator`, `default-sharing` or
+`migration`). Only the controller may write those two annotations
 (`holos-secrets-manager-rolebinding-provenance`).
 
 ## Reconcilers
@@ -22,8 +22,9 @@ later, `migration`). Only the controller may write those two annotations
 | `SecretRoleReconciler` | holos Secrets (metadata only), their Roles, RoleBindings | Keeps `holos-secret-<hash>-viewer` (get) and `-editor` (get, update, patch) for each holos Secret of a project; `<hash>` is the first 128 bits of the SHA-256 of the Secret's name in hex, and the name is in the Role's `holos.run/secret` annotation. Sets the Secret as owner, `blockOwnerDeletion: false`, of the Roles and of every RoleBinding to them. Deletes the RoleBindings to them owned by another Secret UID, or with no Secret owner and not created after the Secret (creation times have a resolution of one second, so the same second counts as before), so a recreated Secret never inherits old grants; it does so before it makes the Roles the new Secret's. A share written with a new Secret names the Secret its owner. |
 | `DefaultSharingSinceReconciler` | project Namespaces | Stamps each project Namespace once with `holos.run/default-sharing-since`, the RFC 3339 time the controller first reconciles it in the shadow or kubernetes mode. Only the controller may set or change it (`holos-secrets-manager-namespace-create` and `-update`). |
 | `DefaultSharingReconciler` | holos Secrets, their Roles, project Namespaces | Applies the project's `default-share-users` and `default-share-roles` once per Secret UID, recorded in `holos.run/default-sharing` on the viewer Role once every binding is written. A binding of the name to write already there that is not the Secret's, of the same role and subject, such as an earlier Secret's, is deleted and written again before the mark. Users bind `oidc:<email>`, roles bind Group `oidc:<role>`; viewer binds the viewer Role, editor and owner the editor Role. Each binding's `granted-by` is the controller's own user, never the Secret's creator, who may be an editor who granted nothing; the project owners' change of the default share annotations is in the audit log. Expired grants are skipped; grants with `exp` carry `holos.run/expires`; grants that start in the future are skipped with a warning Event. Applies only to a Secret created after the project's `default-sharing-since`; see below. |
-| `ScheduledGrantReconciler` | ScheduledGrants, RoleBindings named for them | At `notBefore`, checks with one SubjectAccessReview per verb, resource and name of each rule of the live role that the requester (`holos.run/creator` and `holos.run/creator-groups`) still holds it, then writes `scheduledgrant-<name>` with `holos.run/expires`. Just before the reviews and the write it reads the ScheduledGrant again from the API server, and stops if it was deleted, is being deleted or was created again: deleting a ScheduledGrant cancels it. Before it writes, it checks again what the admission policy checks of a person's ScheduledGrant: the roleRef is a holos role of the Namespace's type (an organization ClusterRole in an organization; a project ClusterRole or a per-secret Role in a project), and the subject a User or Group of `rbac.authorization.k8s.io` whose name starts with the subject prefix; otherwise the grant is `Invalid`. Denied, a missing or invalid requester (one who is not a person: a user whose name does not start with the subject prefix, or starts with `system:`), an invalid role or subject, a name conflict and expiry are final. Requeues at the next boundary. Writes the binding at most once, and the status is the record of that: deleting the binding revokes the grant, which the reconciler reports with the final reason `Revoked` and never writes again. |
+| `ScheduledGrantReconciler` | ScheduledGrants, RoleBindings named for them | At `notBefore`, checks with one SubjectAccessReview per verb, resource and name of each rule of the live role that the requester (`holos.run/creator` and `holos.run/creator-groups`) still holds it, then writes `scheduledgrant-<name>` with `holos.run/expires`. Just before the reviews and the write it reads the ScheduledGrant again from the API server, and stops if it was deleted, is being deleted or was created again: deleting a ScheduledGrant cancels it. Before it writes, it checks again what the admission policy checks of a person's ScheduledGrant: the roleRef is a holos role of the Namespace's type (an organization ClusterRole in an organization; a project ClusterRole or a per-secret Role in a project), and the subject a User or Group of `rbac.authorization.k8s.io` whose name starts with the subject prefix; otherwise the grant is `Invalid`. Denied, a missing or invalid requester (one who is not a person: a user whose name does not start with the subject prefix, or starts with `system:`), an invalid role or subject, a name conflict and expiry are final. Requeues at the next boundary. Writes the binding at most once, and the status is the record of that: deleting the binding revokes the grant, which the reconciler reports with the final reason `Revoked` and never writes again. A ScheduledGrant the controller created itself, whose creator is the controller and whose source annotation is `migration`, is checked by asking the migration whether the annotation grant it was converted from still asks for it, in place of the reviews, and is `Denied` if not; its binding carries the `migration` source. |
 | `ExpiryReconciler` | RoleBindings with `holos.run/expires` | Deletes a RoleBinding of a holos role in an organization or project Namespace once its RFC 3339 `holos.run/expires` has passed, in every authorization mode. `OverdueBindings` exports `secrets_manager_overdue_bindings`, the count still there past it; `config/monitoring` alerts on it and on the controller being absent. |
+| `migrate.Reconciler` (package `migrate`, added through `Options.NewMigration`) | organization and project Namespaces, holos Secrets (metadata only), RoleBindings and ScheduledGrants of the `migration` source or of a name it writes, the policy param | In the shadow mode, converts the `share-users` and `share-roles` annotations of each Namespace and of its Secrets into RoleBindings and ScheduledGrants of the `migration` source, and deletes those whose grant is gone. In the annotations mode, only deletes those whose grant is gone; with no param or an unknown mode, and in the kubernetes mode, does nothing. Touches no object of another source. See [migration.md](migration.md). |
 
 The re-check at `notBefore` reviews the requester with the groups recorded in
 `holos.run/creator-groups` when the ScheduledGrant was created, which the
@@ -51,8 +52,16 @@ reconciles everything again when the param changes.
   mode.
 - `shadow`: everything but default sharing, which the console still writes to
   the share annotations of a new Secret; the reconciler only marks the Secret
-  as handled.
-- `kubernetes`: everything.
+  as handled. The migration converts the share annotations into RBAC, which
+  carries those default grants too. The shadow mode is not a dry run: the
+  RoleBindings are in force at once for anyone who calls the Kubernetes API.
+- `kubernetes`: everything but the migration, which writes and deletes
+  nothing: RoleBindings are the source of truth.
+
+The migration also deletes, in the annotations mode, the RoleBindings and
+ScheduledGrants of a grant revoked in the console, so the bindings it wrote
+in the shadow mode never outlive their grant; it writes nothing there, and
+does nothing at all when the param is missing or its mode unknown.
 
 ## Default sharing applies to new Secrets only
 
@@ -103,6 +112,12 @@ RBAC cannot grant list and watch of metadata only: the controller's
 `get` on Secrets. It may `get` the holos ClusterRoles it binds, by name, to
 re-check a ScheduledGrant against the live role.
 
+The migration creates its ScheduledGrants with the controller's own groups
+in `holos.run/creator-groups`, as the admission policy requires, which it
+learns once with a SelfSubjectReview; every authenticated user may create one
+through the default `system:basic-user` ClusterRole. The review also checks
+the controller runs as its `--controller-user`.
+
 Each replica serves its metrics on `:8443` over HTTPS, with a self-signed
 certificate, through controller-runtime's authentication and authorization
 filter: a scrape needs a bearer token the API server authenticates (a
@@ -134,6 +149,9 @@ controller's own cache. `TestRun` runs the whole controller with leader
 election. There is no garbage collector in envtest, so the objects of a deleted
 owner stay, as they may for a while in a cluster.
 
+The tests in `migrate/` install the same bases and run the migration the same
+way, and their `TestRun` runs the whole controller with it.
+
 ```bash
-KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race ./controller
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race ./controller ./migrate
 ```

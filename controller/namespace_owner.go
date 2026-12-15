@@ -69,7 +69,7 @@ func (r *NamespaceOwnerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 
-	if r.isPerson(creator) {
+	if r.IsPerson(creator) {
 		if err := r.bind(ctx, &ns, role, creator); err != nil {
 			return ctrl.Result{}, err
 		}

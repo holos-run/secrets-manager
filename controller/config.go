@@ -106,7 +106,9 @@ func (c *Config) DefaultSharingSinceAnnotation() string { return c.key("default-
 // ModeAnnotation is the authorization mode marker on the policy param.
 func (c *Config) ModeAnnotation() string { return c.key("authorization-mode") }
 
-// The source annotation values of bindings no ScheduledGrant asked for.
+// The source annotation values of bindings no person's ScheduledGrant asked
+// for. SourceMigration is also the source of a ScheduledGrant the controller
+// creates when it converts an annotation grant, and of its RoleBinding.
 const (
 	SourceCreator        = "creator"
 	SourceDefaultSharing = "default-sharing"
@@ -130,6 +132,15 @@ func (c *Config) Mode(ctx context.Context, r client.Reader) (Mode, error) {
 	default:
 		return ModeAnnotations, nil
 	}
+}
+
+// IsMigrationGrant reports whether a ScheduledGrant is one the controller
+// created when it converted an annotation grant: its creator is the
+// controller, which the admission policy lets no one else be, and its source
+// annotation is migration.
+func (c *Config) IsMigrationGrant(sg client.Object) bool {
+	a := sg.GetAnnotations()
+	return a[c.CreatorAnnotation()] == c.ControllerUser && a[c.SourceAnnotation()] == SourceMigration
 }
 
 // ResourceType returns organization or project for an organization or
@@ -156,10 +167,10 @@ func (c *Config) namespaceType(ctx context.Context, r client.Reader, name string
 	return c.ResourceType(&ns), nil
 }
 
-// isPerson reports whether a user or group name is one of the people, or
+// IsPerson reports whether a user or group name is one of the people, or
 // groups of people, of the authenticator, which the admission policies let
 // people name.
-func (c *Config) isPerson(user string) bool {
+func (c *Config) IsPerson(user string) bool {
 	return strings.HasPrefix(user, c.SubjectPrefix) && !strings.HasPrefix(user, "system:")
 }
 

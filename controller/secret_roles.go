@@ -75,7 +75,7 @@ func (r *SecretRoleReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 // ensureRole creates or updates the Role of a tier for a Secret.
 func (r *SecretRoleReconciler) ensureRole(ctx context.Context, secret *metav1.PartialObjectMetadata, tier string) error {
-	want := r.secretRole(secret, tier)
+	want := r.SecretRole(secret, tier)
 
 	var role rbacv1.Role
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(want), &role)
@@ -113,8 +113,9 @@ func (r *SecretRoleReconciler) ensureRole(ctx context.Context, secret *metav1.Pa
 	return nil
 }
 
-// secretRole returns the Role of a tier for a Secret.
-func (r *SecretRoleReconciler) secretRole(secret *metav1.PartialObjectMetadata, tier string) *rbacv1.Role {
+// SecretRole returns the per-secret Role of a tier, viewer or editor, for a
+// Secret, as the SecretRoleReconciler writes it.
+func (c *Config) SecretRole(secret *metav1.PartialObjectMetadata, tier string) *rbacv1.Role {
 	verbs := []string{"get"}
 	if tier == SecretEditor {
 		verbs = []string{"get", "update", "patch"}
@@ -123,9 +124,9 @@ func (r *SecretRoleReconciler) secretRole(secret *metav1.PartialObjectMetadata, 
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:       secret.Namespace,
 			Name:            SecretRoleName(secret.Name, tier),
-			Labels:          map[string]string{r.Resolver.ManagedByLabel(): r.Resolver.ManagedByValue()},
-			Annotations:     map[string]string{r.SecretAnnotation(): secret.Name},
-			OwnerReferences: []metav1.OwnerReference{secretOwnerReference(secret, true)},
+			Labels:          map[string]string{c.Resolver.ManagedByLabel(): c.Resolver.ManagedByValue()},
+			Annotations:     map[string]string{c.SecretAnnotation(): secret.Name},
+			OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(secret, true)},
 		},
 		Rules: []rbacv1.PolicyRule{{
 			APIGroups:     []string{""},
@@ -168,7 +169,7 @@ func (r *SecretRoleReconciler) ownBindings(ctx context.Context, secret *metav1.P
 				"deleted: written for an earlier Secret %s", secret.Name)
 		default:
 			patch := client.MergeFromWithOptions(rb.DeepCopy(), client.MergeFromWithOptimisticLock{})
-			rb.OwnerReferences = append(rb.OwnerReferences, secretOwnerReference(secret, false))
+			rb.OwnerReferences = append(rb.OwnerReferences, SecretOwnerReference(secret, false))
 			if err := r.Client.Patch(ctx, rb, patch); err != nil {
 				return fmt.Errorf("setting the owner of RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
 			}
@@ -182,7 +183,7 @@ func (r *SecretRoleReconciler) ownBindings(ctx context.Context, secret *metav1.P
 // if there is none to reconcile: the Secret is gone, being deleted, or not in
 // a project.
 func (c *Config) projectSecret(ctx context.Context, r client.Reader, req ctrl.Request) (*metav1.PartialObjectMetadata, error) {
-	secret := secretMetadata()
+	secret := SecretMetadata()
 	if err := r.Get(ctx, req.NamespacedName, secret); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
@@ -197,18 +198,18 @@ func (c *Config) projectSecret(ctx context.Context, r client.Reader, req ctrl.Re
 	return secret, nil
 }
 
-// secretMetadata returns an empty PartialObjectMetadata of a Secret, which the
+// SecretMetadata returns an empty PartialObjectMetadata of a Secret, which the
 // client reads from the metadata-only cache.
-func secretMetadata() *metav1.PartialObjectMetadata {
+func SecretMetadata() *metav1.PartialObjectMetadata {
 	m := &metav1.PartialObjectMetadata{}
 	m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 	return m
 }
 
-// secretOwnerReference returns an ownerReference to a Secret. It never blocks
+// SecretOwnerReference returns an ownerReference to a Secret. It never blocks
 // the Secret's deletion: blocking needs update on the Secret's finalizers,
 // which the controller does not hold, and a Secret must be deletable.
-func secretOwnerReference(secret *metav1.PartialObjectMetadata, controller bool) metav1.OwnerReference {
+func SecretOwnerReference(secret *metav1.PartialObjectMetadata, controller bool) metav1.OwnerReference {
 	ref := metav1.OwnerReference{
 		APIVersion:         "v1",
 		Kind:               "Secret",

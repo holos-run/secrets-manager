@@ -37,7 +37,7 @@ func TestRun(t *testing.T) {
 		LeaderElectionNamespace: DefaultParam.Namespace,
 	})
 	must(t, err)
-	must(t, Setup(m, testConfig, clock.RealClock{}))
+	must(t, Setup(m, testConfig, clock.RealClock{}, nil))
 	done := make(chan error, 1)
 	go func() { done <- m.Start(ctx) }()
 	t.Cleanup(func() {
@@ -114,7 +114,7 @@ func TestRun(t *testing.T) {
 		},
 	}
 	must(t, as(t, alice).Create(ctx, sg))
-	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: project.Name, Name: scheduledGrantBindingName(sg.Name)}}
+	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: project.Name, Name: ScheduledGrantBindingName(sg.Name)}}
 	eventually(t, "the RoleBinding of the ScheduledGrant", exists(rb))
 	eventually(t, "the ScheduledGrant to expire", func(ctx context.Context) (bool, error) {
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(sg), sg); err != nil {

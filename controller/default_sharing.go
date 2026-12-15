@@ -197,7 +197,7 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 						r.GrantedByAnnotation(): r.ControllerUser,
 						r.SourceAnnotation():    SourceDefaultSharing,
 					},
-					OwnerReferences: []metav1.OwnerReference{secretOwnerReference(secret, false)},
+					OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(secret, false)},
 				},
 				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
 				Subjects: []rbacv1.Subject{subject},
