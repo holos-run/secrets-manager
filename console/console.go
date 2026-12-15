@@ -33,6 +33,7 @@ import (
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
@@ -45,6 +46,7 @@ import (
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	"github.com/holos-run/secrets-manager/console/secrets"
+	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 	"github.com/holos-run/secrets-manager/gen/holos/console/v1/consolev1connect"
 )
 
@@ -215,12 +217,33 @@ func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*auth
 		slog.String("marker", s.cfg.PolicyParam.String()),
 		slog.String("backend", s.cfg.KubernetesBackendURL),
 	)
+	authz.InitShadowMetrics(shadowRPCs()...)
 	reviews := authz.NewReviewer()
 	prefix := s.cfg.SubjectPrefix
 	if prefix == "" {
 		prefix = bindings.DefaultSubjectPrefix
 	}
 	return &authz.Authorizer{Modes: modes, Clients: clients, Reviews: reviews, Shadow: authz.NewShadow(reviews), SubjectPrefix: prefix}, nil
+}
+
+// shadowRPCs returns the methods of the organization, project and secret
+// services, whose shadow counters start at zero (authz.InitShadowMetrics).
+func shadowRPCs() []string {
+	var rpcs []string
+	for _, file := range []protoreflect.FileDescriptor{
+		consolev1.File_holos_console_v1_organizations_proto,
+		consolev1.File_holos_console_v1_projects_proto,
+		consolev1.File_holos_console_v1_secrets_proto,
+	} {
+		services := file.Services()
+		for i := range services.Len() {
+			methods := services.Get(i).Methods()
+			for j := range methods.Len() {
+				rpcs = append(rpcs, string(methods.Get(j).Name()))
+			}
+		}
+	}
+	return rpcs
 }
 
 // requireVerifiedEmail returns when the auth interceptor refuses an ID token

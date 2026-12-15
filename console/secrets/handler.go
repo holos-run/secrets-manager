@@ -261,22 +261,30 @@ func (h *Handler) CreateSecret(
 	shareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	shareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
 
-	// Merge project-level default sharing grants (if the resolver supports it).
-	// Request-supplied grants override defaults for the same principal via DeduplicateGrants
-	// (highest role wins, so explicit grants at a higher role shadow lower defaults).
+	// Project-level default sharing grants (if the resolver supports it).
+	var defaultUsers, defaultRoles []AnnotationGrant
 	if ds, ok := h.projectResolver.(DefaultShareResolver); ok {
-		defaultUsers, defaultRoles, err := ds.GetDefaultGrants(ctx, project)
+		var err error
+		defaultUsers, defaultRoles, err = ds.GetDefaultGrants(ctx, project)
 		if err != nil {
 			slog.WarnContext(ctx, "failed to resolve default grants, proceeding without them",
 				slog.String("project", project),
 				slog.Any("error", err),
 			)
-		} else {
-			// Concatenate: request grants first so they win over defaults for the same principal.
-			shareUsers = DeduplicateGrants(append(shareUsers, defaultUsers...))
-			shareRoles = DeduplicateGrants(append(shareRoles, defaultRoles...))
 		}
 	}
+
+	// In the flip window the share annotations no longer become
+	// RoleBindings: a create with a grant only they would carry is refused,
+	// below, once the caller may create the Secret.
+	carries := grantsOnlyAnnotationsCarry(claims.Email, shareUsers, shareRoles, defaultUsers, defaultRoles, time.Now())
+
+	// Merge the default grants. Request-supplied grants override defaults
+	// for the same principal via DeduplicateGrants (highest role wins, so
+	// explicit grants at a higher role shadow lower defaults). Concatenate:
+	// request grants first so they win over defaults for the same principal.
+	shareUsers = DeduplicateGrants(append(shareUsers, defaultUsers...))
+	shareRoles = DeduplicateGrants(append(shareRoles, defaultRoles...))
 
 	// Only the caller's project role authorizes creating a Secret. The
 	// grants the request names, and the project's default grants, are the
@@ -299,6 +307,21 @@ func (h *Handler) CreateSecret(
 
 	// Ensure creator is always an owner after access check passes.
 	shareUsers = ensureCreatorOwner(shareUsers, claims.Email)
+
+	if carries {
+		if err := h.authz.GrantWrites(ctx, mode); err != nil {
+			slog.WarnContext(ctx, "secret create refused while the authorization mode changes",
+				slog.String("action", "secret_create_refused"),
+				slog.String("resource_type", auditResourceType),
+				slog.String("secret", req.Msg.Name),
+				slog.String("project", project),
+				slog.String("sub", claims.Sub),
+				slog.String("email", claims.Email),
+				slog.String("code", connect.CodeOf(err).String()),
+			)
+			return nil, err
+		}
+	}
 
 	// Merge string_data into data (string_data takes precedence)
 	data := mergeStringData(req.Msg.Data, req.Msg.StringData)
@@ -467,6 +490,19 @@ func (h *Handler) UpdateSharing(
 	// Convert proto ShareGrant slices to annotation grants
 	newShareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	newShareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
+
+	if err := h.authz.GrantWrites(ctx, mode); err != nil {
+		slog.WarnContext(ctx, "sharing update refused while the authorization mode changes",
+			slog.String("action", "sharing_update_refused"),
+			slog.String("resource_type", auditResourceType),
+			slog.String("secret", req.Msg.Name),
+			slog.String("project", project),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+			slog.String("code", connect.CodeOf(err).String()),
+		)
+		return nil, err
+	}
 
 	// Persist the sharing annotations
 	updated, err := h.k8s.UpdateSharing(ctx, project, req.Msg.Name, newShareUsers, newShareRoles)

@@ -126,11 +126,11 @@ func TestScheduledGrant(t *testing.T) {
 			}},
 		}
 		requireAllowed(t, admin.Create(ctx, scheduler))
-		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
+		grant(t, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "scheduler"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "scheduler"},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: dave}},
-		}))
+		})
 		bind(t, f.projectNamespace, dave, "holos-project-viewer")
 
 		requireAllowed(t, as(t, dave).Create(ctx, newScheduledGrant(t, f.projectNamespace, dave, "ClusterRole", "holos-project-viewer")))
@@ -151,11 +151,11 @@ func TestScheduledGrant(t *testing.T) {
 				Verbs:     []string{"create"},
 			}},
 		}))
-		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
+		grant(t, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
-		}))
+		})
 	}
 
 	t.Run("project editor cannot schedule project owner", func(t *testing.T) {

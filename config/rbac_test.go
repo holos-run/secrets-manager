@@ -232,11 +232,11 @@ func TestRoleBindingUpdate(t *testing.T) {
 				Verbs:     []string{"get", "patch"},
 			}},
 		}))
-		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
+		grant(t, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "binding-patcher"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "binding-patcher"},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol}},
-		}))
+		})
 		owner := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-owner", bob)
 		requireAllowed(t, as(t, alice).Create(ctx, owner))
 		viewer := shared(t, f.projectNamespace, "holos-project-viewer")
@@ -311,11 +311,11 @@ func TestRoleBindingSubjects(t *testing.T) {
 				Verbs:     []string{"update"},
 			}},
 		}))
-		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
+		grant(t, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "binding-updater"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "binding-updater"},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: henry}},
-		}))
+		})
 		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
 		requireAllowed(t, as(t, alice).Create(ctx, rb))
 		rb.Annotations = map[string]string{domain + "/expires": "2099-01-01T00:00:00Z"}

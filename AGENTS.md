@@ -172,6 +172,15 @@ stays off the site. Keep contributor material, such as code paths and dev
 server steps, out of `docs/user/`. CI runs `go tool docsite check docs/user`,
 which exits 1 on a page the site would refuse.
 
+Release notes live in `docs/user/releases/`, one page per tag, `v0.22.0.md`
+the first; each page's `weight` is 1000 minus ten times the minor version,
+minus the patch version, so the newest sorts first (it holds for major 0
+and patch versions below 10). Add the next release's
+page as its changes merge. The operator's side of the authorization modes is
+`docs/user/authorization-modes.md`, with the table of every flag and param,
+and `docs/user/moving-to-kubernetes-rbac.md`, the checklist; keep them in
+step with the flags, the param and `config/` when those change.
+
 ### UI Architecture
 
 React 19 + TypeScript + Vite 8 app in the `frontend/` directory.
@@ -210,7 +219,7 @@ those paths remain blocking. See ADR-008 for the accepted-risk boundary.
 
 ### RBAC
 
-The console authorizes in one of three modes (`console/authz`, `docs/authorization-modes.md`). It runs in the lesser of `--authorization-mode` (default `annotations`) and the mode marker, the `holos.run/authorization-mode` annotation of the policy param (`--policy-namespace`/`--policy-param`), in the order annotations < shadow < kubernetes. The flag is a ceiling: a marker that goes down takes effect within 10 seconds; it never takes the console above the flag, and the console refuses to start in `kubernetes` unless the marker says `kubernetes`. `secrets_manager_authorization_mode{mode}` and `secrets_manager_authorization_mode_last_read_timestamp_seconds` show the mode and the last marker read. Each mode needs its console overlay, `config/deploy/console/<mode>`: roll back by changing the overlay and the marker together, or the annotations handlers run without the ServiceAccount's rights.
+The console authorizes in one of three modes (`console/authz`, `docs/authorization-modes.md`). It runs in the lesser of `--authorization-mode` (default `annotations`) and the mode marker, the `holos.run/authorization-mode` annotation of the policy param (`--policy-namespace`/`--policy-param`), in the order annotations < shadow < kubernetes. The flag is a ceiling: a marker that goes down takes effect within 10 seconds; it never takes the console above the flag, and the console refuses to start in `kubernetes` unless the marker says `kubernetes`. `secrets_manager_authorization_mode{mode}` and `secrets_manager_authorization_mode_last_read_timestamp_seconds` show the mode and the last marker read. While the marker says `kubernetes` and the console runs below it (the flip window, `authz.GrantsLost`), the annotations it would write are no longer converted, so `Authorizer.GrantWrites` reads the marker live and refuses the requests that change grants with `FailedPrecondition` (`Unavailable` if it cannot read it), logging a `*_refused` audit action, (`Update*Sharing`, `CreateOrganization`, `CreateProject`, and a `CreateSecret` with grants beyond the creator's own and the project's defaults) and `secrets_manager_authorization_mode_changing` is 1. Each mode needs its console overlay, `config/deploy/console/<mode>`: roll back by changing the overlay and the marker together, or the annotations handlers run without the ServiceAccount's rights.
 
 - `annotations` (default): the share annotations below decide, and the console acts as its own ServiceAccount. Existing installs keep this behaviour, except that `CreateSecret` is allowed by the caller's project role alone (editor or owner): the grants a request names become the new Secret's share annotations and never authorize the create.
 - `shadow`: the share annotations decide; beside each decision the console asks RBAC with a SelfSubjectAccessReview as the person and counts `secrets_manager_authz_disagreements_total{rpc,direction,expected}` and `secrets_manager_authz_shadow_errors_total{rpc}`. A shadow failure never changes a decision.

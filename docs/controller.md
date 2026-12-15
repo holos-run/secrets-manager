@@ -133,6 +133,11 @@ starts or takes the lease, and again at controller-runtime's sync period.
 
 ## Running and testing
 
+`./cmd` embeds the built web UI, `console/dist`, which git does not hold:
+run `make generate` once in a checkout first. For the same reason `go run`
+of the module at a version does not build; operators use the binary of the
+release image.
+
 ```bash
 go run ./cmd controller --help
 KUBECONFIG=~/.kube/config go run ./cmd controller --leader-elect=false

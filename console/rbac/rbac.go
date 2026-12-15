@@ -226,7 +226,10 @@ type CascadeTable map[Role]map[Permission]bool
 
 // ProjectCascadeSecretPerms defines what secret permissions each project role
 // grants via cascade. Reading secret data (SecretsRead) is never cascaded —
-// it always requires a direct per-secret grant.
+// it always requires a direct per-secret grant. The table decides only in
+// the annotations and shadow authorization modes: in the kubernetes mode
+// project roles read every Secret of the project, as Kubernetes gives no
+// write without read (docs/adrs/014-match-kubernetes-rbac.md).
 var ProjectCascadeSecretPerms = CascadeTable{
 	RoleViewer: {
 		PermissionSecretsList: true,

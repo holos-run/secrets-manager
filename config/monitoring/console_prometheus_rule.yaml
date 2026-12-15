@@ -1,0 +1,76 @@
+# Alerts on the console's shadow comparison and on the move to the
+# kubernetes mode. The checklist's criterion to leave the shadow mode is no
+# unexpected disagreement and no shadow error over the days a change board
+# agreed: each alert fires on the first of either, and stays an hour.
+#
+# The console has no Service or ServiceMonitor here: it runs as each install
+# deploys it. Scrape its /metrics, on its own port, with whatever scrapes it
+# today. The alerts select no job, so they hold whatever its job is named.
+# They are warnings: the share annotations decide in the shadow mode, so a
+# disagreement or an error changes no one's access, but each stops the move.
+#
+# The console exports every series of the shadow counters at zero when it
+# starts at the shadow or kubernetes ceiling, so increase() sees the first
+# disagreement or error of an RPC.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: secrets-manager-console
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: console
+spec:
+  groups:
+    - name: secrets-manager-console
+      rules:
+        - alert: SecretsManagerUnexpectedAuthzDisagreements
+          expr: sum by (rpc, direction) (increase(secrets_manager_authz_disagreements_total{expected="false"}[1h])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Kubernetes RBAC would have decided a console request otherwise.
+            description: >-
+              In the last hour the shadow mode counted {{ printf "%.0f" $value }}
+              {{ $labels.rpc }} decisions that Kubernetes RBAC would have made
+              otherwise ({{ $labels.direction }}), and that the move to RBAC
+              does not explain. Run a console replica with --log-level=debug
+              and find its "authorization disagreement" line, which names the
+              person, the Namespace and the object, then fix the grant or the
+              binding, or accept it on the record. Do not move to the
+              kubernetes mode until the shadow mode has run the agreed days
+              without one: see Moving to Kubernetes RBAC, step 6, Watch the
+              shadow mode.
+        - alert: SecretsManagerAuthzShadowErrors
+          expr: sum by (rpc) (increase(secrets_manager_authz_shadow_errors_total[1h])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: The console could not ask Kubernetes RBAC about its decisions.
+            description: >-
+              In the last hour {{ printf "%.0f" $value }} {{ $labels.rpc }} decisions of the
+              shadow mode could not be compared with RBAC: the
+              holos-authenticator Backend refused a person's ID token, such as
+              one whose email is not verified, or could not be reached, or too
+              many reviews were in flight. Run a console replica with
+              --log-level=debug for the "shadow authorization review failed"
+              lines. Do not move to the kubernetes mode until the shadow mode
+              has run the agreed days without one: see Moving to Kubernetes
+              RBAC, step 6, Watch the shadow mode.
+        - alert: SecretsManagerAuthorizationModeChanging
+          expr: secrets_manager_authorization_mode_changing > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: A console has refused sharing for 30 minutes while the mode changes.
+            description: >-
+              The authorization mode marker says kubernetes and the console
+              replica {{ $labels.instance }}{{ with $labels.pod }} (pod {{ . }}){{ end }}
+              still runs below it, at the shadow ceiling. It refuses sharing
+              and creating organizations and projects until it is replaced by
+              one at the kubernetes ceiling. Finish the rollout of
+              Moving to Kubernetes RBAC, step 8, or roll back as that page
+              says.

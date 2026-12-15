@@ -24,6 +24,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -167,7 +168,7 @@ func install(ctx context.Context) error {
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: b.role},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: b.user}},
 		}
-		if err := admin.Create(ctx, crb); err != nil {
+		if err := grantErr(ctx, crb); err != nil {
 			return err
 		}
 	}
@@ -398,17 +399,139 @@ func projectNamespace(project, org, creator string) *corev1.Namespace {
 }
 
 // bind binds a ClusterRole to a user in a namespace as the cluster admin, as
-// the controller does for the creator of an organization or project.
+// the controller does for the creator of an organization or project, and
+// returns once the binding is in force.
 func bind(t *testing.T, namespace, user, clusterRole string) {
 	t.Helper()
-	rb := &rbacv1.RoleBinding{
+	grant(t, &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: clusterRole + "-" + strings.TrimPrefix(user, "oidc:")},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole},
 		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+	})
+}
+
+// grant creates a RoleBinding or ClusterRoleBinding of one user as the
+// cluster admin, and returns once the API server's authorizer applies it.
+func grant(t *testing.T, binding client.Object) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := grantErr(ctx, binding); err != nil {
+		t.Fatal(err)
 	}
-	if err := admin.Create(context.Background(), rb); err != nil {
-		t.Fatalf("binding %s to %s in %s: %v", clusterRole, user, namespace, err)
+}
+
+// grantErr creates a RoleBinding or ClusterRoleBinding of one user as the
+// cluster admin, and returns once the API server's authorizer applies it.
+//
+// The RBAC authorizer, which also answers the authorizer checks of the
+// admission policies and the escalation check of a RoleBinding, reads
+// bindings and roles from informers. A binding is in force a moment after
+// its create returns, and under load a request sent right after it is
+// refused. So grantErr asks, by SubjectAccessReview, the first verb and
+// resource of each rule of the bound role that the user was refused before
+// the create, and polls until the authorizer allows every one. A rule the
+// user held already needs no wait.
+func grantErr(ctx context.Context, binding client.Object) error {
+	var (
+		namespace string
+		ref       rbacv1.RoleRef
+		subjects  []rbacv1.Subject
+	)
+	switch b := binding.(type) {
+	case *rbacv1.RoleBinding:
+		namespace, ref, subjects = b.Namespace, b.RoleRef, b.Subjects
+	case *rbacv1.ClusterRoleBinding:
+		ref, subjects = b.RoleRef, b.Subjects
+	default:
+		return fmt.Errorf("grant: want a RoleBinding or ClusterRoleBinding, got %T", binding)
 	}
+	if len(subjects) != 1 || subjects[0].Kind != rbacv1.UserKind {
+		return fmt.Errorf("grant: want one User subject, got %+v", subjects)
+	}
+	user := subjects[0].Name
+
+	var rules []rbacv1.PolicyRule
+	switch ref.Kind {
+	case "Role":
+		role := &rbacv1.Role{}
+		if err := admin.Get(ctx, objectKey(namespace, ref.Name), role); err != nil {
+			return fmt.Errorf("grant: reading Role %s/%s: %w", namespace, ref.Name, err)
+		}
+		rules = role.Rules
+	case "ClusterRole":
+		role := &rbacv1.ClusterRole{}
+		if err := admin.Get(ctx, objectKey("", ref.Name), role); err != nil {
+			return fmt.Errorf("grant: reading ClusterRole %s: %w", ref.Name, err)
+		}
+		rules = role.Rules
+	default:
+		return fmt.Errorf("grant: unknown role kind %q", ref.Kind)
+	}
+
+	var refused []authorizationv1.SubjectAccessReviewSpec
+	for _, rule := range rules {
+		spec := ruleReview(namespace, user, rule)
+		allowed, err := reviewAllowed(ctx, spec)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			refused = append(refused, spec)
+		}
+	}
+
+	if err := admin.Create(ctx, binding); err != nil {
+		return fmt.Errorf("grant: binding %s %s to %s in %q: %w", ref.Kind, ref.Name, user, namespace, err)
+	}
+
+	err := wait.PollUntilContextCancel(ctx, 50*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		for len(refused) > 0 {
+			allowed, err := reviewAllowed(ctx, refused[0])
+			if err != nil || !allowed {
+				return false, err
+			}
+			refused = refused[1:]
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("grant: waiting for %s %s of %s in %q to be in force: %w", ref.Kind, ref.Name, user, namespace, err)
+	}
+	return nil
+}
+
+// ruleReview returns the review that asks whether user may make the first
+// request rule allows, in namespace, or cluster wide for "".
+func ruleReview(namespace, user string, rule rbacv1.PolicyRule) authorizationv1.SubjectAccessReviewSpec {
+	spec := authorizationv1.SubjectAccessReviewSpec{User: user, Groups: userGroups(user)}
+	verb := rule.Verbs[0]
+	if len(rule.NonResourceURLs) > 0 {
+		spec.NonResourceAttributes = &authorizationv1.NonResourceAttributes{Path: rule.NonResourceURLs[0], Verb: verb}
+		return spec
+	}
+	resource, subresource, _ := strings.Cut(rule.Resources[0], "/")
+	attrs := &authorizationv1.ResourceAttributes{
+		Namespace:   namespace,
+		Verb:        verb,
+		Group:       rule.APIGroups[0],
+		Resource:    resource,
+		Subresource: subresource,
+	}
+	if len(rule.ResourceNames) > 0 {
+		attrs.Name = rule.ResourceNames[0]
+	}
+	spec.ResourceAttributes = attrs
+	return spec
+}
+
+// reviewAllowed asks the API server's authorizer spec.
+func reviewAllowed(ctx context.Context, spec authorizationv1.SubjectAccessReviewSpec) (bool, error) {
+	review := &authorizationv1.SubjectAccessReview{Spec: spec}
+	if err := admin.Create(ctx, review); err != nil {
+		return false, fmt.Errorf("grant: asking a SubjectAccessReview: %w", err)
+	}
+	return review.Status.Allowed, nil
 }
 
 // fixture is an organization and a project in it, both created by alice, who

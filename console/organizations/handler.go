@@ -195,7 +195,6 @@ func (h *Handler) CreateOrganization(
 	if mode == authz.ModeKubernetes {
 		return h.createOrganizationAsPerson(ctx, claims, req.Msg)
 	}
-
 	// Implicit grant: all authenticated principals can create orgs unless disabled.
 	// Explicit grants via --org-creator-users/--org-creator-roles always apply.
 	creator := h.isOrgCreator(claims.Email, claims.Roles)
@@ -227,6 +226,20 @@ func (h *Handler) CreateOrganization(
 
 	// Ensure creator is included as owner
 	shareUsers = ensureCreatorOwner(shareUsers, claims.Email)
+
+	// The creator owns a new organization by its share annotations, which the
+	// controller no longer converts in the flip window: refuse the create.
+	if err := h.authz.GrantWrites(ctx, mode); err != nil {
+		slog.WarnContext(ctx, "organization create refused while the authorization mode changes",
+			slog.String("action", "organization_create_refused"),
+			slog.String("resource_type", auditResourceType),
+			slog.String("organization", req.Msg.Name),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+			slog.String("code", connect.CodeOf(err).String()),
+		)
+		return nil, err
+	}
 
 	created, err := h.k8s.CreateOrganization(ctx, req.Msg.Name, req.Msg.DisplayName, req.Msg.Description, shareUsers, shareRoles)
 	if err != nil {
@@ -409,6 +422,18 @@ func (h *Handler) UpdateOrganizationSharing(
 
 	newShareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	newShareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
+
+	if err := h.authz.GrantWrites(ctx, mode); err != nil {
+		slog.WarnContext(ctx, "organization sharing update refused while the authorization mode changes",
+			slog.String("action", "organization_sharing_refused"),
+			slog.String("resource_type", auditResourceType),
+			slog.String("organization", req.Msg.Name),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+			slog.String("code", connect.CodeOf(err).String()),
+		)
+		return nil, err
+	}
 
 	updated, err := h.k8s.UpdateOrganizationSharing(ctx, req.Msg.Name, newShareUsers, newShareRoles)
 	if err != nil {

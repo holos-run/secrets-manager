@@ -2,7 +2,7 @@
 docsite: true
 title: Holos Secrets Manager
 linkTitle: Secrets manager
-description: A web console and API for Kubernetes Secrets, with OIDC sign-in and access grants by organization, project and secret.
+description: A web console and API for Kubernetes Secrets, with OIDC sign-in and access by organization, project and secret, decided by the console or by Kubernetes RBAC.
 ---
 
 Holos Secrets Manager is a web console and a ConnectRPC API for Kubernetes
@@ -10,9 +10,15 @@ Secrets. People sign in with OIDC. They create organizations and projects,
 store secrets in them, and share each secret with users and roles.
 
 The secrets manager keeps no database. An organization or a project is a
-Kubernetes Namespace, and a secret is a standard `Opaque` Secret. Grants live
-in annotations on those objects. Pods consume the secrets with the usual
-volume mounts and environment variables.
+Kubernetes Namespace, and a secret is a standard `Opaque` Secret. Pods
+consume the secrets with the usual volume mounts and environment variables.
+
+Access is decided in one of three authorization modes. In the default,
+`annotations`, the console decides from grants it keeps in annotations on
+those objects. In `kubernetes`, it calls the Kubernetes API as the signed-in
+person, and Kubernetes RBAC decides, so every read and write is in the
+Kubernetes audit log under the person's name. `shadow` is the step between.
+See [Authorization modes](authorization-modes.md).
 
 This guide is for the platform engineer who deploys and runs the secrets
 manager.
@@ -40,10 +46,13 @@ It writes JSON logs to standard error. `--log-level` sets the level, and
 ## Deploy it
 
 1. **Give it access to the cluster.** The server uses its in-cluster service
-   account, or `KUBECONFIG` when it runs outside a cluster. It needs `get`,
-   `list`, `create`, `update` and `delete` on `namespaces` and on `secrets`
-   in all namespaces, since each organization and project is a namespace.
-   Bind a ClusterRole with those verbs to its service account.
+   account, or `KUBECONFIG` when it runs outside a cluster. In the
+   `annotations` and `shadow` modes it needs `get`, `list`, `create`,
+   `update`, `patch` and `delete` on `namespaces` and on `secrets` in all
+   namespaces, since each organization and project is a namespace. The
+   release's kustomize base `config/deploy/console/annotations` binds those
+   to the `secrets-manager-console` ServiceAccount. Other modes need other
+   rights: see [Authorization modes](authorization-modes.md#what-to-install).
 2. **Register an OIDC client.** Register a public client that supports PKCE
    with S256 at your identity provider. Allow the redirect URI
    `<origin>/pkce/verify`, where `<origin>` is the public URL of the console.
@@ -70,10 +79,12 @@ local development and a quick trial.
 
 ## Choose who can do what
 
-By default every signed-in user can create an organization. To limit that,
-set `--disable-org-creation`, and name the creators with
-`--org-creator-users` and `--org-creator-roles`. `--roles-claim` names the ID
-token claim that holds a user's roles, `groups` by default.
+In the `annotations` and `shadow` modes every signed-in user can create an
+organization by default. To limit that, set `--disable-org-creation`, and
+name the creators with `--org-creator-users` and `--org-creator-roles`. In
+the `kubernetes` mode the ClusterRoleBindings of `holos-org-creator` decide
+instead. `--roles-claim` names the ID token claim that holds a user's roles,
+`groups` by default.
 
 `--namespace-prefix`, `--organization-prefix` and `--project-prefix` set the
 names of the namespaces. Give each instance its own `--namespace-prefix` to
@@ -88,8 +99,14 @@ Run `secrets-manager --help` for every flag.
   use an external provider.
 - [Hostname configuration](hostname-configuration.md): the public URL, the
   issuer, and running behind a reverse proxy.
-- [Access control](rbac.md): organization, project and secret grants, and the
-  permissions of each role.
+- [Access control](rbac.md): the roles of organizations, projects and
+  secrets in each authorization mode, sharing, and the audit log.
+- [Authorization modes](authorization-modes.md): the three modes, what each
+  needs installed, the controller, its metrics and alerts, and every flag
+  and setting.
+- [Moving to Kubernetes RBAC](moving-to-kubernetes-rbac.md): the checklist
+  to move an install to the kubernetes mode, and to roll it back.
 - [Secrets](secrets.md): the data model, the console workflows, how pods
   consume secrets, and the API.
 - [Observability](observability.md): the audit log and how to query it.
+- [Releases](releases/_index.md): the notes of each release.

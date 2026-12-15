@@ -29,6 +29,13 @@ const (
 	RBACAllowsLess = "rbac_allows_less"
 )
 
+// The names of the shadow mode's counters the alerts of config/monitoring
+// select.
+const (
+	DisagreementsMetric = "secrets_manager_authz_disagreements_total"
+	ShadowErrorsMetric  = "secrets_manager_authz_shadow_errors_total"
+)
+
 var (
 	shadowChecks = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "secrets_manager_authz_shadow_checks_total",
@@ -36,16 +43,33 @@ var (
 	}, []string{"rpc"})
 
 	disagreements = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "secrets_manager_authz_disagreements_total",
+		Name: DisagreementsMetric,
 		Help: "Decisions of the share annotations Kubernetes RBAC would have made otherwise, in the shadow authorization mode, by RPC, direction " +
 			"(rbac_allows_more or rbac_allows_less) and whether the move to RBAC is expected to cause it.",
 	}, []string{"rpc", "direction", "expected"})
 
 	shadowErrors = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "secrets_manager_authz_shadow_errors_total",
+		Name: ShadowErrorsMetric,
 		Help: "Decisions of the share annotations the console could not ask Kubernetes RBAC about in the shadow authorization mode, by RPC.",
 	}, []string{"rpc"})
 )
+
+// InitShadowMetrics exports every series of the shadow counters of each RPC
+// at zero: its checks and errors, and its disagreements in each direction,
+// expected or not. Prometheus' increase() cannot see the first sample of a
+// series, so a series that first appeared at one would hide the first
+// disagreement or error of an RPC from the alerts.
+func InitShadowMetrics(rpcs ...string) {
+	for _, rpc := range rpcs {
+		shadowChecks.WithLabelValues(rpc)
+		shadowErrors.WithLabelValues(rpc)
+		for _, direction := range []string{RBACAllowsMore, RBACAllowsLess} {
+			for _, expected := range []bool{false, true} {
+				disagreements.WithLabelValues(rpc, direction, strconv.FormatBool(expected))
+			}
+		}
+	}
+}
 
 // Check is one decision of the share annotations and the same question for
 // Kubernetes RBAC.

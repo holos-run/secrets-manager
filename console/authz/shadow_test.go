@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/dynamic"
@@ -205,5 +206,41 @@ func TestShadowCompareConcurrent(t *testing.T) {
 	}
 	if got := most.Load(); got < 2 || got > reviewConcurrency {
 		t.Errorf("at most %d reviews at once, want between 2 and %d", got, reviewConcurrency)
+	}
+}
+
+// TestInitShadowMetrics asserts that every shadow series of an RPC is
+// exported at zero before its first check, so the first disagreement or
+// error is an increase Prometheus sees: increase() cannot see the first
+// sample of a series that starts at one.
+func TestInitShadowMetrics(t *testing.T) {
+	const rpc = "InitShadowMetricsTest"
+	InitShadowMetrics(rpc)
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "rpc" && l.GetValue() == rpc {
+					if v := m.GetCounter().GetValue(); v != 0 {
+						t.Errorf("%s %v = %v, want 0", f.GetName(), m.GetLabel(), v)
+					}
+					got[f.GetName()]++
+				}
+			}
+		}
+	}
+	want := map[string]int{
+		"secrets_manager_authz_shadow_checks_total": 1,
+		ShadowErrorsMetric:                          1,
+		DisagreementsMetric:                         4,
+	}
+	for name, n := range want {
+		if got[name] != n {
+			t.Errorf("%s: %d series of %s, want %d", name, got[name], rpc, n)
+		}
 	}
 }

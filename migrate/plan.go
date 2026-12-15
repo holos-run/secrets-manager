@@ -263,7 +263,8 @@ func sameBinding(a, b *rbacv1.RoleBinding) bool {
 
 // updateMeta returns the metadata of live with the labels, the provenance and
 // expires annotations and the ownerReferences of want, or nil if live has
-// them already.
+// them already. A granted-by annotation live has is kept: it names who asked
+// for the grant, and adopting a binding does not change who that was.
 func (c *Converter) updateMeta(live, want *metav1.ObjectMeta) *metav1.ObjectMeta {
 	updated := live.DeepCopy()
 	if updated.Labels == nil {
@@ -274,6 +275,9 @@ func (c *Converter) updateMeta(live, want *metav1.ObjectMeta) *metav1.ObjectMeta
 		updated.Annotations = map[string]string{}
 	}
 	for _, k := range []string{c.GrantedByAnnotation(), c.SourceAnnotation(), c.ExpiresAnnotation(), c.CreatorAnnotation()} {
+		if k == c.GrantedByAnnotation() && live.Annotations[k] != "" {
+			continue
+		}
 		if v, ok := want.Annotations[k]; ok {
 			updated.Annotations[k] = v
 		} else {

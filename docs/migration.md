@@ -106,7 +106,11 @@ adopts the person's binding: one with the managed-by label and no source
 annotation that binds the role of the grant to its subject alone, under the
 name conversion writes or, for a Secret's grant, the name of the per-secret
 RoleBinding. It writes the migration source on it, with the provenance,
-expiry and owners of the grant, and writes no second binding beside it. From
+expiry and owners of the grant, and writes no second binding beside it. It
+keeps a `holos.run/granted-by` the binding has (`updateMeta`); the console's
+bindings have none, as the provenance policy lets only the controller write
+it, so an adopted binding names the controller, and the person who asked is
+in the Kubernetes audit log's `create` of that RoleBinding's name. From
 then on the binding is of the migration source, and goes when the
 annotations no longer ask for the grant. The controller's own bindings, of
 the creator and of default sharing, carry a source and are never adopted.
@@ -217,6 +221,12 @@ annotations, or moves the owner of a binding of the same name to the new
 Secret.
 
 ## migrate --dry-run
+
+The command is the `secrets-manager` binary of the release image,
+`/bin/secrets-manager`. `go run` or `go install` of
+`github.com/holos-run/secrets-manager/cmd@<version>` does not build: the
+binary embeds `console/dist`, the built web UI, which is not in the module.
+In a checkout, run `make generate` before `go run ./cmd migrate`.
 
 ```bash
 secrets-manager migrate --dry-run [--kubeconfig PATH] [--context NAME]
