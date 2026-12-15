@@ -117,7 +117,7 @@ func Subject(prefix, kind, principal string) (rbacv1.Subject, error) {
 	}
 	name := prefix + strings.ToLower(principal)
 	if !IsPerson(prefix, name) {
-		return rbacv1.Subject{}, fmt.Errorf("%s is not a person's name, which starts with %q and not with system:", name, prefix)
+		return rbacv1.Subject{}, fmt.Errorf("%s is not a person's name, which starts with %q and not with system", name, prefix)
 	}
 	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: kind, Name: name}, nil
 }

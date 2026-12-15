@@ -76,8 +76,8 @@ func TestSecretsAsPerson(t *testing.T) {
 
 	t.Run("create", func(t *testing.T) {
 		// The dialog names the creator owner, which a project editor is
-		// already more than in RBAC.
-		_, err := c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
+		// already more than in RBAC: nothing is written for it.
+		resp, err := c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
 			Project:     f.project,
 			Name:        "new",
 			StringData:  map[string]string{"token": "example-new"},
@@ -85,6 +85,10 @@ func TestSecretsAsPerson(t *testing.T) {
 			UserGrants:  []*consolev1.ShareGrant{{Principal: bob, Role: consolev1.Role_ROLE_OWNER}},
 		}))
 		must(t, err)
+		if resp.Msg.Pending || len(resp.Msg.UserGrantResults) != 1 ||
+			resp.Msg.UserGrantResults[0].State != consolev1.GrantState_GRANT_STATE_SKIPPED {
+			t.Errorf("response = %v, want the creator's grant skipped", resp.Msg)
+		}
 		s, err := admin.CoreV1().Secrets(f.projectNS).Get(ctx, "new", metav1.GetOptions{})
 		must(t, err)
 		if string(s.Data["token"]) != "example-new" {
@@ -93,7 +97,7 @@ func TestSecretsAsPerson(t *testing.T) {
 		if s.Labels["app.kubernetes.io/managed-by"] != domain {
 			t.Errorf("labels = %v", s.Labels)
 		}
-		if s.Annotations[domain+"/description"] != "made by bob" {
+		if s.Annotations[domain+"/description"] != "made by bob" || s.Annotations[domain+"/creator"] != "oidc:"+bob {
 			t.Errorf("annotations = %v", s.Annotations)
 		}
 		for _, key := range []string{domain + "/share-users", domain + "/share-roles"} {
@@ -107,14 +111,30 @@ func TestSecretsAsPerson(t *testing.T) {
 		}))
 		wantCode(t, carol, err, connect.CodePermissionDenied, "requires project editor")
 
-		_, err = c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
+		// A project editor may not write RoleBindings: the grant fails, the
+		// Secret is created.
+		resp, err = c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
 			Project: f.project, Name: "shared", StringData: map[string]string{"k": "v"},
 			UserGrants: []*consolev1.ShareGrant{{Principal: gina, Role: consolev1.Role_ROLE_VIEWER}},
 		}))
-		wantCode(t, bob, err, connect.CodeFailedPrecondition, "sharing")
-		if _, err := admin.CoreV1().Secrets(f.projectNS).Get(ctx, "shared", metav1.GetOptions{}); err == nil {
-			t.Error("the Secret was created with a grant the mode cannot honour")
+		must(t, err)
+		if got := resp.Msg.UserGrantResults; resp.Msg.Pending || len(got) != 1 ||
+			got[0].State != consolev1.GrantState_GRANT_STATE_FAILED || got[0].Message != "permission denied: requires project owner" {
+			t.Errorf("response = %v, want gina's grant failed, needing a project owner", resp.Msg)
 		}
+		if _, err := admin.CoreV1().Secrets(f.projectNS).Get(ctx, "shared", metav1.GetOptions{}); err != nil {
+			t.Errorf("the Secret of a failed grant: %v", err)
+		}
+
+		// Another editor, or other data, under the name is not a retry.
+		_, err = c.secrets.CreateSecret(as(erin), connect.NewRequest(&consolev1.CreateSecretRequest{
+			Project: f.project, Name: "shared", StringData: map[string]string{"k": "v"},
+		}))
+		wantCode(t, erin, err, connect.CodeAlreadyExists, `secret "shared" already exists`)
+		_, err = c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
+			Project: f.project, Name: "shared", StringData: map[string]string{"k": "other"},
+		}))
+		wantCode(t, bob, err, connect.CodeAlreadyExists, `secret "shared" already exists`)
 	})
 
 	t.Run("create with default sharing", func(t *testing.T) {
@@ -123,11 +143,14 @@ func TestSecretsAsPerson(t *testing.T) {
 		ns.Annotations[domain+"/default-share-roles"] = grants(t, grantOf(platform, "viewer"))
 		_, err = consoleClient().CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
 		must(t, err)
-		_, err = c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
+		resp, err := c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
 			Project: f.project, Name: "defaulted", StringData: map[string]string{"k": "v"},
 			RoleGrants: []*consolev1.ShareGrant{{Principal: platform, Role: consolev1.Role_ROLE_VIEWER}},
 		}))
 		must(t, err)
+		if got := resp.Msg.RoleGrantResults; len(got) != 1 || got[0].State != consolev1.GrantState_GRANT_STATE_SKIPPED {
+			t.Errorf("response = %v, want the default grant skipped, as the controller writes it", resp.Msg)
+		}
 	})
 
 	t.Run("update", func(t *testing.T) {
@@ -270,11 +293,6 @@ func TestProjectsAsPerson(t *testing.T) {
 			t.Error("the project Namespace is not being deleted")
 		}
 	})
-
-	t.Run("create", func(t *testing.T) {
-		_, err := c.projects.CreateProject(as(alice), connect.NewRequest(&consolev1.CreateProjectRequest{Name: uniqueName("p"), Organization: f.org}))
-		wantCode(t, alice, err, connect.CodeUnimplemented, "kubernetes")
-	})
 }
 
 func TestOrganizationsAsPerson(t *testing.T) {
@@ -328,10 +346,5 @@ func TestOrganizationsAsPerson(t *testing.T) {
 	t.Run("sharing", func(t *testing.T) {
 		_, err := c.organizations.UpdateOrganizationSharing(as(alice), connect.NewRequest(&consolev1.UpdateOrganizationSharingRequest{Name: f.org}))
 		wantCode(t, alice, err, connect.CodeFailedPrecondition, "RoleBinding")
-	})
-
-	t.Run("create", func(t *testing.T) {
-		_, err := c.organizations.CreateOrganization(as(alice), connect.NewRequest(&consolev1.CreateOrganizationRequest{Name: uniqueName("o")}))
-		wantCode(t, alice, err, connect.CodeUnimplemented, "kubernetes")
 	})
 }

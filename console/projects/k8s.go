@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/holos-run/secrets-manager/console/resolver"
-	"github.com/holos-run/secrets-manager/console/secrets"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/holos-run/secrets-manager/console/resolver"
+	"github.com/holos-run/secrets-manager/console/secrets"
 )
 
 // K8sClient wraps Kubernetes client operations for projects (namespaces).
@@ -82,12 +83,11 @@ func (c *K8sClient) GetProject(ctx context.Context, name string) (*corev1.Namesp
 	return ns, nil
 }
 
-// CreateProject creates a new namespace with managed-by and resource-type labels.
+// CreateProject creates a new namespace with project labels and annotations.
 func (c *K8sClient) CreateProject(ctx context.Context, name, displayName, description, org string, shareUsers, shareRoles []secrets.AnnotationGrant) (*corev1.Namespace, error) {
-	nsName := c.Resolver.ProjectNamespace(name)
 	slog.DebugContext(ctx, "creating project in kubernetes",
 		slog.String("name", name),
-		slog.String("namespace", nsName),
+		slog.String("namespace", c.Resolver.ProjectNamespace(name)),
 	)
 	usersJSON, err := json.Marshal(shareUsers)
 	if err != nil {
@@ -97,10 +97,16 @@ func (c *K8sClient) CreateProject(ctx context.Context, name, displayName, descri
 	if err != nil {
 		return nil, fmt.Errorf("marshaling share-roles: %w", err)
 	}
-	annotations := map[string]string{
-		c.Resolver.ShareUsersAnnotation(): string(usersJSON),
-		c.Resolver.ShareRolesAnnotation(): string(rolesJSON),
-	}
+	ns := c.projectNamespace(name, displayName, description, org)
+	ns.Annotations[c.Resolver.ShareUsersAnnotation()] = string(usersJSON)
+	ns.Annotations[c.Resolver.ShareRolesAnnotation()] = string(rolesJSON)
+	return c.client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+}
+
+// projectNamespace returns the Namespace of a new project: its labels, with
+// the organization's if any, and its display name and description, if any.
+func (c *K8sClient) projectNamespace(name, displayName, description, org string) *corev1.Namespace {
+	annotations := map[string]string{}
 	if displayName != "" {
 		annotations[c.Resolver.DisplayNameAnnotation()] = displayName
 	}
@@ -115,14 +121,27 @@ func (c *K8sClient) CreateProject(ctx context.Context, name, displayName, descri
 	if org != "" {
 		labels[c.Resolver.OrganizationLabel()] = org
 	}
-	ns := &corev1.Namespace{
+	return &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        nsName,
+			Name:        c.Resolver.ProjectNamespace(name),
 			Labels:      labels,
 			Annotations: annotations,
 		},
 	}
-	return c.client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+}
+
+// findProject returns the project Namespace of a name by listing it, as the
+// console's ServiceAccount may in every mode, or nil if there is none.
+func (c *K8sClient) findProject(ctx context.Context, name string) (*corev1.Namespace, error) {
+	list, err := c.client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{
+		LabelSelector: c.Resolver.ManagedByLabel() + "=" + c.Resolver.ManagedByValue() + "," +
+			c.Resolver.ResourceTypeLabel() + "=" + resolver.ResourceTypeProject,
+		FieldSelector: "metadata.name=" + c.Resolver.ProjectNamespace(name),
+	})
+	if err != nil || len(list.Items) == 0 {
+		return nil, err
+	}
+	return &list.Items[0], nil
 }
 
 // UpdateProject updates the description and display name annotations on a managed namespace.

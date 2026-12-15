@@ -67,7 +67,7 @@ func (c *Config) key(name string) string {
 
 // CreatorAnnotation names the user who created a Namespace, a Secret or a
 // ScheduledGrant. The admission policies check it equals the request's user.
-func (c *Config) CreatorAnnotation() string { return c.key("creator") }
+func (c *Config) CreatorAnnotation() string { return c.Resolver.CreatorAnnotation() }
 
 // CreatorGroupsAnnotation holds the groups of the creator of a Namespace or
 // ScheduledGrant, as a compact JSON list.
@@ -83,7 +83,7 @@ func (c *Config) SourceAnnotation() string { return c.key("source") }
 
 // ExpiresAnnotation holds, on a RoleBinding, the RFC 3339 time the
 // controller deletes it at.
-func (c *Config) ExpiresAnnotation() string { return c.key("expires") }
+func (c *Config) ExpiresAnnotation() string { return c.Resolver.ExpiresAnnotation() }
 
 // SecretAnnotation names, on a per-secret Role, the Secret the Role grants
 // access to. A label value holds only 63 characters, a Secret name 253.

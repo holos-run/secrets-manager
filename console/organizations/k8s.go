@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/holos-run/secrets-manager/console/resolver"
-	"github.com/holos-run/secrets-manager/console/secrets"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/holos-run/secrets-manager/console/resolver"
+	"github.com/holos-run/secrets-manager/console/secrets"
 )
 
 // K8sClient wraps Kubernetes client operations for organizations (namespaces).
@@ -81,10 +82,9 @@ func (c *K8sClient) GetOrganization(ctx context.Context, name string) (*corev1.N
 
 // CreateOrganization creates a new namespace with organization labels and annotations.
 func (c *K8sClient) CreateOrganization(ctx context.Context, name, displayName, description string, shareUsers, shareRoles []secrets.AnnotationGrant) (*corev1.Namespace, error) {
-	nsName := c.resolver.OrgNamespace(name)
 	slog.DebugContext(ctx, "creating organization in kubernetes",
 		slog.String("name", name),
-		slog.String("namespace", nsName),
+		slog.String("namespace", c.resolver.OrgNamespace(name)),
 	)
 	usersJSON, err := json.Marshal(shareUsers)
 	if err != nil {
@@ -94,19 +94,25 @@ func (c *K8sClient) CreateOrganization(ctx context.Context, name, displayName, d
 	if err != nil {
 		return nil, fmt.Errorf("marshaling share-roles: %w", err)
 	}
-	annotations := map[string]string{
-		c.resolver.ShareUsersAnnotation(): string(usersJSON),
-		c.resolver.ShareRolesAnnotation(): string(rolesJSON),
-	}
+	ns := c.organizationNamespace(name, displayName, description)
+	ns.Annotations[c.resolver.ShareUsersAnnotation()] = string(usersJSON)
+	ns.Annotations[c.resolver.ShareRolesAnnotation()] = string(rolesJSON)
+	return c.client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+}
+
+// organizationNamespace returns the Namespace of a new organization: its
+// labels, and its display name and description, if any.
+func (c *K8sClient) organizationNamespace(name, displayName, description string) *corev1.Namespace {
+	annotations := map[string]string{}
 	if displayName != "" {
 		annotations[c.resolver.DisplayNameAnnotation()] = displayName
 	}
 	if description != "" {
 		annotations[c.resolver.DescriptionAnnotation()] = description
 	}
-	ns := &corev1.Namespace{
+	return &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: nsName,
+			Name: c.resolver.OrgNamespace(name),
 			Labels: map[string]string{
 				c.resolver.ManagedByLabel():    c.resolver.ManagedByValue(),
 				c.resolver.ResourceTypeLabel(): resolver.ResourceTypeOrganization,
@@ -115,7 +121,21 @@ func (c *K8sClient) CreateOrganization(ctx context.Context, name, displayName, d
 			Annotations: annotations,
 		},
 	}
-	return c.client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+}
+
+// findOrganization returns the organization Namespace of a name by listing
+// it, as the console's ServiceAccount may in every mode, or nil if there is
+// none.
+func (c *K8sClient) findOrganization(ctx context.Context, name string) (*corev1.Namespace, error) {
+	list, err := c.client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{
+		LabelSelector: c.resolver.ManagedByLabel() + "=" + c.resolver.ManagedByValue() + "," +
+			c.resolver.ResourceTypeLabel() + "=" + resolver.ResourceTypeOrganization,
+		FieldSelector: "metadata.name=" + c.resolver.OrgNamespace(name),
+	})
+	if err != nil || len(list.Items) == 0 {
+		return nil, err
+	}
+	return &list.Items[0], nil
 }
 
 // UpdateOrganization updates the description and display name annotations on an organization namespace.

@@ -185,7 +185,7 @@ func (h *Handler) CreateOrganization(
 	}
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
-		return nil, errCreateUnavailable
+		return h.createOrganizationAsPerson(ctx, claims, req.Msg)
 	}
 
 	// Implicit grant: all authenticated principals can create orgs unless disabled.
@@ -220,7 +220,8 @@ func (h *Handler) CreateOrganization(
 	// Ensure creator is included as owner
 	shareUsers = ensureCreatorOwner(shareUsers, claims.Email)
 
-	if _, err := h.k8s.CreateOrganization(ctx, req.Msg.Name, req.Msg.DisplayName, req.Msg.Description, shareUsers, shareRoles); err != nil {
+	created, err := h.k8s.CreateOrganization(ctx, req.Msg.Name, req.Msg.DisplayName, req.Msg.Description, shareUsers, shareRoles)
+	if err != nil {
 		return nil, mapK8sError(err)
 	}
 
@@ -233,7 +234,8 @@ func (h *Handler) CreateOrganization(
 	)
 
 	return connect.NewResponse(&consolev1.CreateOrganizationResponse{
-		Name: req.Msg.Name,
+		Name:         req.Msg.Name,
+		Organization: buildOrganization(h.k8s, created, shareUsers, shareRoles, rbac.RoleOwner),
 	}), nil
 }
 

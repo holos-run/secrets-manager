@@ -1,0 +1,111 @@
+package secrets
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
+
+	"github.com/holos-run/secrets-manager/console/resolver"
+	"github.com/holos-run/secrets-manager/console/rpc"
+	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
+)
+
+// TestGrantWriter checks what becomes of each grant of a new Secret in the
+// kubernetes mode, with the API server's answers to the RoleBinding writes
+// faked: a missing Role leaves a grant pending, a refusal fails it alone.
+func TestGrantWriter(t *testing.T) {
+	r := &resolver.Resolver{NamespacePrefix: "holos-", ProjectPrefix: "prj-", MetadataDomain: "holos.run"}
+	ns := r.ProjectNamespace("api")
+	now := time.Unix(1_800_000_000, 0)
+	cs := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:        ns,
+		Annotations: map[string]string{r.DefaultShareRolesAnnotation(): `[{"principal":"Platform","role":"viewer"}]`},
+	}})
+	// The Role of carol's grant is never made; erin may not be bound.
+	cs.PrependReactor("create", "rolebindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		rb := action.(k8stesting.CreateAction).GetObject()
+		switch {
+		case hasSubject(rb, "oidc:carol@example.com"):
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "roles"}, "holos-secret-x-viewer")
+		case hasSubject(rb, "oidc:erin@example.com"):
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "rolebindings"}, "x", errors.New("cannot create rolebindings"))
+		}
+		return false, nil, nil
+	})
+
+	h := NewProjectScopedHandler(NewK8sClient(cs, r), nil)
+	g := &grantWriter{
+		h: h, cs: cs, claims: &rpc.Claims{Email: "alice@example.com"},
+		secret:  &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "db", UID: "uid-db"}},
+		project: "api", prefix: "oidc:", now: now,
+	}
+	users, roles := g.plan(context.Background(), []*consolev1.ShareGrant{
+		{Principal: "Alice@example.com", Role: consolev1.Role_ROLE_OWNER},
+		{Principal: "bob@example.com", Role: consolev1.Role_ROLE_OWNER},
+		{Principal: "carol@example.com", Role: consolev1.Role_ROLE_VIEWER},
+		{Principal: "dave@example.com", Role: consolev1.Role_ROLE_VIEWER, Exp: ptr.To(now.Unix() - 1)},
+		{Principal: "erin@example.com", Role: consolev1.Role_ROLE_EDITOR},
+		{Principal: "frank@example.com", Role: consolev1.Role_ROLE_VIEWER, Nbf: ptr.To(now.Unix() + 60)},
+		{Principal: "gina example.com", Role: consolev1.Role_ROLE_VIEWER},
+	}, []*consolev1.ShareGrant{
+		{Principal: "Platform", Role: consolev1.Role_ROLE_VIEWER},
+		{Principal: "Ops", Role: consolev1.Role_ROLE_EDITOR, Exp: ptr.To(now.Unix() + 3600)},
+	})
+	pending := g.write(context.Background(), 200*time.Millisecond)
+	if !pending {
+		t.Error("pending = false, want carol's grant pending")
+	}
+
+	want := []struct {
+		state consolev1.GrantState
+		msg   string
+	}{
+		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgCreator},
+		{consolev1.GrantState_GRANT_STATE_WRITTEN, msgAsEditor},
+		{consolev1.GrantState_GRANT_STATE_PENDING, msgPending},
+		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgExpired},
+		{consolev1.GrantState_GRANT_STATE_FAILED, "permission denied: requires project owner"},
+		{consolev1.GrantState_GRANT_STATE_FAILED, msgLater},
+		{consolev1.GrantState_GRANT_STATE_FAILED, "white space or a control character in the principal, which no person's name has"},
+		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgDefault},
+		{consolev1.GrantState_GRANT_STATE_WRITTEN, ""},
+	}
+	got := append(users, roles...)
+	for i, w := range want {
+		if got[i].State != w.state || got[i].Message != w.msg {
+			t.Errorf("%s: %s %q, want %s %q", got[i].Grant.Principal, got[i].State, got[i].Message, w.state, w.msg)
+		}
+	}
+
+	list, err := cs.RbacV1().RoleBindings(ns).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 2 {
+		t.Fatalf("wrote %d RoleBindings, want bob's and Ops's", len(list.Items))
+	}
+	for _, rb := range list.Items {
+		if len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != "uid-db" {
+			t.Errorf("%s: owners %v, want the Secret", rb.Name, rb.OwnerReferences)
+		}
+		if rb.Subjects[0].Name == "oidc:ops" && rb.Annotations["holos.run/expires"] != time.Unix(now.Unix()+3600, 0).UTC().Format(time.RFC3339) {
+			t.Errorf("Ops's binding annotations = %v, want its expiry", rb.Annotations)
+		}
+	}
+}
+
+func hasSubject(obj runtime.Object, name string) bool {
+	rb, ok := obj.(*rbacv1.RoleBinding)
+	return ok && len(rb.Subjects) == 1 && rb.Subjects[0].Name == name
+}
