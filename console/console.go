@@ -152,6 +152,13 @@ type Config struct {
 	// PolicyParam is the policy param ConfigMap, whose authorization-mode
 	// annotation is the install's mode marker.
 	PolicyParam types.NamespacedName
+
+	// RequireEmailVerified refuses, in the kubernetes authorization mode, an
+	// ID token whose email_verified claim is not the JSON boolean true, as
+	// Unauthenticated. It mirrors the holos-authenticator Backend's
+	// spec.oidc.requireEmailVerified, which refuses such a token on every
+	// call made with it. It has no effect in the other modes.
+	RequireEmailVerified bool
 }
 
 // DefaultPolicyParam is the policy param ConfigMap of config/policy, as the
@@ -201,6 +208,21 @@ func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*auth
 		slog.String("backend", s.cfg.KubernetesBackendURL),
 	)
 	return &authz.Authorizer{Modes: modes, Clients: clients, Shadow: authz.NewShadow()}, nil
+}
+
+// requireVerifiedEmail returns when the auth interceptor refuses an ID token
+// whose email is not verified, or nil if it never does. A Backend with
+// spec.oidc.requireEmailVerified refuses such a token on every call, so in the
+// kubernetes mode, where every call goes through it, the console refuses the
+// token first, with one Unauthenticated rather than an error from each call.
+// In the shadow mode the share annotations decide and the Backend is asked
+// only beside them: the token is accepted, and the reviews the Backend
+// refuses are counted as shadow errors.
+func (s *Server) requireVerifiedEmail(authorizer *authz.Authorizer) func() bool {
+	if authorizer == nil || !s.cfg.RequireEmailVerified {
+		return nil
+	}
+	return func() bool { return authorizer.Mode() == authz.ModeKubernetes }
 }
 
 // OIDCConfig is the OIDC configuration injected into the frontend.
@@ -313,13 +335,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.cfg.Issuer != "" && s.cfg.ClientID != "" {
 		slog.Info("auth configured", "issuer", s.cfg.Issuer, "clientID", s.cfg.ClientID)
 		var authOptions []rpc.AuthOption
-		if authorizer != nil {
-			// The holos-authenticator Backend refuses an ID token whose
-			// email is not verified; refuse it first, as Unauthenticated,
-			// so the person signs in again rather than fail every call.
-			authOptions = append(authOptions, rpc.RequireVerifiedEmail(func() bool {
-				return authorizer.Mode() != authz.ModeAnnotations
-			}))
+		if required := s.requireVerifiedEmail(authorizer); required != nil {
+			authOptions = append(authOptions, rpc.RequireVerifiedEmail(required))
 		}
 		protectedInterceptors = connect.WithInterceptors(
 			rpc.MetricsInterceptor(),

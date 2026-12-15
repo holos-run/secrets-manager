@@ -8,8 +8,10 @@ import (
 	"connectrpc.com/connect"
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
@@ -106,6 +108,53 @@ func TestShadowErrors(t *testing.T) {
 		t.Errorf("GetSecret = %q, want example-db", got)
 	}
 	_, err = c.secrets.GetSecret(as(carol), connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: "db"}))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Errorf("GetSecret as a project viewer: err = %v, want PermissionDenied", err)
+	}
+
+	c.shadow.Wait()
+	got := readMetrics(t).since(before)
+	if got.errors != 2 {
+		t.Errorf("shadow errors = %v, want 2", got.errors)
+	}
+	if len(got.disagreements) != 0 {
+		t.Errorf("disagreements = %v, want none", got.disagreements)
+	}
+}
+
+// refused is the person's client of an ID token the holos-authenticator
+// Backend does not accept, such as one whose email is not verified: every
+// call is Unauthorized.
+type refused struct{}
+
+func (refused) Clientset(context.Context) (kubernetes.Interface, error) {
+	cfg := rest.AnonymousClientConfig(adminConfig)
+	cfg.BearerToken = "example-unverified-id-token"
+	return kubernetes.NewForConfig(cfg)
+}
+
+// TestShadowUnverifiedEmail checks that in the shadow mode a token the
+// Backend refuses, such as one whose email is not verified, leaves the share
+// annotations' decisions as they are, and that each review it refuses is
+// counted as a shadow error.
+func TestShadowUnverifiedEmail(t *testing.T) {
+	requireEnv(t)
+	f := newFixture(t)
+	c := newConsoleWith(t, authz.ModeShadow, refused{})
+	before := readMetrics(t)
+
+	ctx := as(dave)
+	rpc.ClaimsFromContext(ctx).EmailVerified = false
+	resp, err := c.secrets.GetSecret(ctx, connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: "db"}))
+	if err != nil {
+		t.Fatalf("GetSecret: %v", err)
+	}
+	if got := string(resp.Msg.Data["password"]); got != "example-db" {
+		t.Errorf("GetSecret = %q, want example-db", got)
+	}
+	ctx = as(carol)
+	rpc.ClaimsFromContext(ctx).EmailVerified = false
+	_, err = c.secrets.GetSecret(ctx, connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: "db"}))
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Errorf("GetSecret as a project viewer: err = %v, want PermissionDenied", err)
 	}

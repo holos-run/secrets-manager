@@ -78,10 +78,11 @@ type authOptions struct {
 
 // RequireVerifiedEmail makes LazyAuthInterceptor refuse, as Unauthenticated,
 // an ID token whose email_verified claim is not the JSON boolean true, while
-// required returns true. The holos-authenticator Backend refuses such a token
-// too, so the console asks the person to sign in again rather than fail every
-// call made with it. required is called on every request, so it can follow
-// the authorization mode as it changes.
+// required returns true. A holos-authenticator Backend that requires a
+// verified email refuses such a token on every call made with it, so the
+// console refuses the request once, up front, rather than fail each call.
+// required is called on every request, so it can follow the authorization
+// mode as it changes.
 func RequireVerifiedEmail(required func() bool) AuthOption {
 	return func(o *authOptions) { o.requireVerifiedEmail = required }
 }

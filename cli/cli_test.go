@@ -273,6 +273,7 @@ func TestAuthorizationFlags(t *testing.T) {
 		"kubernetes-backend-ca-file": "",
 		"policy-namespace":           "secrets-manager",
 		"policy-param":               "secrets-manager-policy",
+		"require-email-verified":     "true",
 	} {
 		f := cmd.Flags().Lookup(flag)
 		if f == nil {

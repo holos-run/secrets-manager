@@ -46,6 +46,7 @@ var (
 	kubernetesBackendCAFile string
 	policyNamespace         string
 	policyParam             string
+	requireEmailVerified    bool
 )
 
 // Command returns the root cobra command for the CLI.
@@ -119,6 +120,7 @@ func Command() *cobra.Command {
 	cmd.Flags().StringVar(&kubernetesBackendCAFile, "kubernetes-backend-ca-file", "", "PEM-encoded CA bundle to verify the Backend's certificate with (system roots if empty)")
 	cmd.Flags().StringVar(&policyNamespace, "policy-namespace", controller.DefaultParam.Namespace, "Namespace of the policy param ConfigMap")
 	cmd.Flags().StringVar(&policyParam, "policy-param", controller.DefaultParam.Name, "Name of the policy param ConfigMap, which carries the authorization mode marker")
+	cmd.Flags().BoolVar(&requireEmailVerified, "require-email-verified", true, "In the kubernetes authorization mode, refuse an ID token whose email_verified claim is not true as Unauthenticated; set it as the holos-authenticator Backend's spec.oidc.requireEmailVerified is set")
 
 	// Logging flags
 	cmd.Flags().BoolVar(&logHealthChecks, "log-health-checks", false, "Log /healthz and /readyz requests (suppressed by default)")
@@ -280,6 +282,7 @@ func Run(cmd *cobra.Command, args []string) error {
 		KubernetesBackendURL:    kubernetesBackendURL,
 		KubernetesBackendCAFile: kubernetesBackendCAFile,
 		PolicyParam:             types.NamespacedName{Namespace: policyNamespace, Name: policyParam},
+		RequireEmailVerified:    requireEmailVerified,
 	}
 
 	server := console.New(cfg)

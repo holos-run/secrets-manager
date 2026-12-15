@@ -91,3 +91,37 @@ func TestServerAuthorizer(t *testing.T) {
 		})
 	}
 }
+
+// TestRequireVerifiedEmail asserts that the auth interceptor refuses an
+// unverified email only in the kubernetes mode, and only with
+// --require-email-verified: in the shadow mode the share annotations decide,
+// so a token the Backend would refuse leaves their decisions as they are.
+func TestRequireVerifiedEmail(t *testing.T) {
+	tests := []struct {
+		name     string
+		mode     authz.Mode
+		required bool
+		want     bool
+	}{
+		{name: "kubernetes", mode: authz.ModeKubernetes, required: true, want: true},
+		{name: "kubernetes, not required", mode: authz.ModeKubernetes},
+		{name: "shadow", mode: authz.ModeShadow, required: true},
+		{name: "annotations", mode: authz.ModeAnnotations, required: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := New(Config{RequireEmailVerified: tt.required})
+			a := &authz.Authorizer{Modes: authz.StaticModes(tt.mode)}
+			got := false
+			if required := s.requireVerifiedEmail(a); required != nil {
+				got = required()
+			}
+			if got != tt.want {
+				t.Errorf("verified email required = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if New(Config{RequireEmailVerified: true}).requireVerifiedEmail(nil) != nil {
+		t.Error("the annotations mode, with no Authorizer, requires a verified email")
+	}
+}

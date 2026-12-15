@@ -49,11 +49,22 @@ The shadow and kubernetes modes also need:
   certificate (otherwise the system roots);
 - an OIDC issuer and client ID.
 
-In these modes the auth interceptor also requires the ID token's
-`email_verified` claim to be the JSON boolean `true` (a string `"true"` is
-refused) and returns `Unauthenticated` otherwise
-(`rpc.RequireVerifiedEmail`). It keeps the raw token and its expiry in the
-context (`rpc.IDTokenFromContext`) for the person's client.
+In these modes the auth interceptor keeps the raw token and its expiry in
+the context (`rpc.IDTokenFromContext`) for the person's client.
+
+In the kubernetes mode, with `--require-email-verified` (default `true`), the
+auth interceptor also requires the ID token's `email_verified` claim to be
+the JSON boolean `true` (a string `"true"` is refused) and returns
+`Unauthenticated` otherwise (`rpc.RequireVerifiedEmail`). The flag mirrors
+the Backend's `spec.oidc.requireEmailVerified`: set them alike. A Backend
+that requires a verified email refuses such a token on every call, so the
+console refuses the request once, up front. In the shadow mode the claim is
+not checked: the share annotations decide as before, and the reviews the
+Backend refuses are counted in `secrets_manager_authz_shadow_errors_total`.
+
+The SPA does not yet sign the person in again on `Unauthenticated`: it shows
+the error, and the person signs out and in. Handling it in the SPA is a later
+UI item.
 
 ## The person's client
 
