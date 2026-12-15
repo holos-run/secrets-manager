@@ -440,6 +440,24 @@ export declare type SecretMetadata = Message<"holos.console.v1.SecretMetadata"> 
    * @generated from field: optional string url = 8;
    */
   url?: string | undefined;
+
+  /**
+   * user_role is the caller's role on the secret: the higher of their
+   * grants on it and their project role. Only an owner may share it.
+   *
+   * @generated from field: holos.console.v1.Role user_role = 9;
+   */
+  userRole: Role;
+
+  /**
+   * grants_hidden is true when user_grants and role_grants are not shown to
+   * the caller. In the kubernetes authorization mode only those who may
+   * read the project's RoleBindings, its owners, see who else has access;
+   * others see their own role, user_role, alone.
+   *
+   * @generated from field: bool grants_hidden = 10;
+   */
+  grantsHidden: boolean;
 };
 
 /**
@@ -483,6 +501,16 @@ export declare type ShareGrant = Message<"holos.console.v1.ShareGrant"> & {
    * @generated from field: optional int64 exp = 4;
    */
   exp?: bigint | undefined;
+
+  /**
+   * read_only is true for a grant the console shows but never changes: in
+   * the kubernetes authorization mode, one held by a RoleBinding or
+   * ScheduledGrant the secrets manager did not write, such as one made with
+   * kubectl. A save of sharing keeps it whether the request names it or not.
+   *
+   * @generated from field: bool read_only = 5;
+   */
+  readOnly: boolean;
 };
 
 /**
@@ -544,6 +572,23 @@ export declare type UpdateSharingResponse = Message<"holos.console.v1.UpdateShar
    * @generated from field: holos.console.v1.SecretMetadata metadata = 1;
    */
   metadata?: SecretMetadata | undefined;
+
+  /**
+   * user_grant_results and role_grant_results are, in the kubernetes
+   * authorization mode, what became of each grant of the request's
+   * user_grants and role_grants, in their order, followed by one result for
+   * each grant the save removed. A grant that fails does not fail the
+   * request. They are empty in the other modes, which write the grants as
+   * share annotations, all or none.
+   *
+   * @generated from field: repeated holos.console.v1.GrantResult user_grant_results = 2;
+   */
+  userGrantResults: GrantResult[];
+
+  /**
+   * @generated from field: repeated holos.console.v1.GrantResult role_grant_results = 3;
+   */
+  roleGrantResults: GrantResult[];
 };
 
 /**
@@ -643,6 +688,15 @@ export enum GrantState {
    * @generated from enum value: GRANT_STATE_SKIPPED = 4;
    */
   SKIPPED = 4,
+
+  /**
+   * GRANT_STATE_REMOVED: a save of sharing removed the grant, a grant the
+   * console wrote that the request no longer names: its RoleBinding or
+   * ScheduledGrant was deleted.
+   *
+   * @generated from enum value: GRANT_STATE_REMOVED = 5;
+   */
+  REMOVED = 5,
 }
 
 /**

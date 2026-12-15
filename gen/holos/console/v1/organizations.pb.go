@@ -35,7 +35,13 @@ type Organization struct {
 	// role_grants are the per-role sharing grants on this organization.
 	RoleGrants []*ShareGrant `protobuf:"bytes,5,rep,name=role_grants,json=roleGrants,proto3" json:"role_grants,omitempty"`
 	// user_role is the calling user's effective role on this organization.
-	UserRole      Role `protobuf:"varint,6,opt,name=user_role,json=userRole,proto3,enum=holos.console.v1.Role" json:"user_role,omitempty"`
+	UserRole Role `protobuf:"varint,6,opt,name=user_role,json=userRole,proto3,enum=holos.console.v1.Role" json:"user_role,omitempty"`
+	// grants_hidden is true when user_grants and role_grants are not shown to
+	// the caller. In the kubernetes authorization mode only those who may
+	// read the organization's RoleBindings, its owners, see who else has access,
+	// and only when they read the organization itself, not in a list; others see
+	// their own role, user_role, alone.
+	GrantsHidden  bool `protobuf:"varint,7,opt,name=grants_hidden,json=grantsHidden,proto3" json:"grants_hidden,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -110,6 +116,13 @@ func (x *Organization) GetUserRole() Role {
 		return x.UserRole
 	}
 	return Role_ROLE_UNSPECIFIED
+}
+
+func (x *Organization) GetGrantsHidden() bool {
+	if x != nil {
+		return x.GrantsHidden
+	}
+	return false
 }
 
 // ListOrganizationsRequest contains optional filters for listing organizations.
@@ -382,9 +395,18 @@ type CreateOrganizationResponse struct {
 	// controller binds the creator owner, and the console waits a few seconds
 	// for it. Sending the same request again as its creator returns the
 	// organization again, not AlreadyExists, pending or not.
-	Pending       bool `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Pending bool `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
+	// user_grant_results and role_grant_results are, in the kubernetes
+	// authorization mode, what became of each grant of the request's
+	// user_grants and role_grants, in their order: the creator's own grant is
+	// skipped, as the controller binds them owner, and the others are written
+	// as RoleBindings once it has. While pending they are pending too: share
+	// the organization again once it is set up. They are empty in the other modes,
+	// which write every grant with the organization.
+	UserGrantResults []*GrantResult `protobuf:"bytes,4,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
+	RoleGrantResults []*GrantResult `protobuf:"bytes,5,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CreateOrganizationResponse) Reset() {
@@ -436,6 +458,20 @@ func (x *CreateOrganizationResponse) GetPending() bool {
 		return x.Pending
 	}
 	return false
+}
+
+func (x *CreateOrganizationResponse) GetUserGrantResults() []*GrantResult {
+	if x != nil {
+		return x.UserGrantResults
+	}
+	return nil
+}
+
+func (x *CreateOrganizationResponse) GetRoleGrantResults() []*GrantResult {
+	if x != nil {
+		return x.RoleGrantResults
+	}
+	return nil
 }
 
 // UpdateOrganizationRequest contains the fields to update on an organization.
@@ -690,9 +726,17 @@ func (x *UpdateOrganizationSharingRequest) GetRoleGrants() []*ShareGrant {
 type UpdateOrganizationSharingResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// organization is the updated organization with new sharing grants.
-	Organization  *Organization `protobuf:"bytes,1,opt,name=organization,proto3" json:"organization,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Organization *Organization `protobuf:"bytes,1,opt,name=organization,proto3" json:"organization,omitempty"`
+	// user_grant_results and role_grant_results are, in the kubernetes
+	// authorization mode, what became of each grant of the request's
+	// user_grants and role_grants, in their order, followed by one result for
+	// each grant the save removed. A grant that fails does not fail the
+	// request. They are empty in the other modes, which write the grants as
+	// share annotations, all or none.
+	UserGrantResults []*GrantResult `protobuf:"bytes,2,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
+	RoleGrantResults []*GrantResult `protobuf:"bytes,3,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *UpdateOrganizationSharingResponse) Reset() {
@@ -728,6 +772,20 @@ func (*UpdateOrganizationSharingResponse) Descriptor() ([]byte, []int) {
 func (x *UpdateOrganizationSharingResponse) GetOrganization() *Organization {
 	if x != nil {
 		return x.Organization
+	}
+	return nil
+}
+
+func (x *UpdateOrganizationSharingResponse) GetUserGrantResults() []*GrantResult {
+	if x != nil {
+		return x.UserGrantResults
+	}
+	return nil
+}
+
+func (x *UpdateOrganizationSharingResponse) GetRoleGrantResults() []*GrantResult {
+	if x != nil {
+		return x.RoleGrantResults
 	}
 	return nil
 }
@@ -828,7 +886,7 @@ var File_holos_console_v1_organizations_proto protoreflect.FileDescriptor
 
 const file_holos_console_v1_organizations_proto_rawDesc = "" +
 	"\n" +
-	"$holos/console/v1/organizations.proto\x12\x10holos.console.v1\x1a\x1bholos/console/v1/rbac.proto\x1a\x1eholos/console/v1/secrets.proto\"\x9a\x02\n" +
+	"$holos/console/v1/organizations.proto\x12\x10holos.console.v1\x1a\x1bholos/console/v1/rbac.proto\x1a\x1eholos/console/v1/secrets.proto\"\xbf\x02\n" +
 	"\fOrganization\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12 \n" +
@@ -837,7 +895,8 @@ const file_holos_console_v1_organizations_proto_rawDesc = "" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x05 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"roleGrants\x123\n" +
-	"\tuser_role\x18\x06 \x01(\x0e2\x16.holos.console.v1.RoleR\buserRole\"\x1a\n" +
+	"\tuser_role\x18\x06 \x01(\x0e2\x16.holos.console.v1.RoleR\buserRole\x12#\n" +
+	"\rgrants_hidden\x18\a \x01(\bR\fgrantsHidden\"\x1a\n" +
 	"\x18ListOrganizationsRequest\"a\n" +
 	"\x19ListOrganizationsResponse\x12D\n" +
 	"\rorganizations\x18\x01 \x03(\v2\x1e.holos.console.v1.OrganizationR\rorganizations\",\n" +
@@ -852,11 +911,13 @@ const file_holos_console_v1_organizations_proto_rawDesc = "" +
 	"\vuser_grants\x18\x04 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x05 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
-	"roleGrants\"\x8e\x01\n" +
+	"roleGrants\"\xa8\x02\n" +
 	"\x1aCreateOrganizationResponse\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12B\n" +
 	"\forganization\x18\x02 \x01(\v2\x1e.holos.console.v1.OrganizationR\forganization\x12\x18\n" +
-	"\apending\x18\x03 \x01(\bR\apending\"\x9f\x01\n" +
+	"\apending\x18\x03 \x01(\bR\apending\x12K\n" +
+	"\x12user_grant_results\x18\x04 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
+	"\x12role_grant_results\x18\x05 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"\x9f\x01\n" +
 	"\x19UpdateOrganizationRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
 	"\fdisplay_name\x18\x02 \x01(\tH\x00R\vdisplayName\x88\x01\x01\x12%\n" +
@@ -872,9 +933,11 @@ const file_holos_console_v1_organizations_proto_rawDesc = "" +
 	"\vuser_grants\x18\x02 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x03 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
-	"roleGrants\"g\n" +
+	"roleGrants\"\x81\x02\n" +
 	"!UpdateOrganizationSharingResponse\x12B\n" +
-	"\forganization\x18\x01 \x01(\v2\x1e.holos.console.v1.OrganizationR\forganization\"/\n" +
+	"\forganization\x18\x01 \x01(\v2\x1e.holos.console.v1.OrganizationR\forganization\x12K\n" +
+	"\x12user_grant_results\x18\x02 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
+	"\x12role_grant_results\x18\x03 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"/\n" +
 	"\x19GetOrganizationRawRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\".\n" +
 	"\x1aGetOrganizationRawResponse\x12\x10\n" +
@@ -919,6 +982,7 @@ var file_holos_console_v1_organizations_proto_goTypes = []any{
 	(*GetOrganizationRawResponse)(nil),        // 14: holos.console.v1.GetOrganizationRawResponse
 	(*ShareGrant)(nil),                        // 15: holos.console.v1.ShareGrant
 	(Role)(0),                                 // 16: holos.console.v1.Role
+	(*GrantResult)(nil),                       // 17: holos.console.v1.GrantResult
 }
 var file_holos_console_v1_organizations_proto_depIdxs = []int32{
 	15, // 0: holos.console.v1.Organization.user_grants:type_name -> holos.console.v1.ShareGrant
@@ -929,28 +993,32 @@ var file_holos_console_v1_organizations_proto_depIdxs = []int32{
 	15, // 5: holos.console.v1.CreateOrganizationRequest.user_grants:type_name -> holos.console.v1.ShareGrant
 	15, // 6: holos.console.v1.CreateOrganizationRequest.role_grants:type_name -> holos.console.v1.ShareGrant
 	0,  // 7: holos.console.v1.CreateOrganizationResponse.organization:type_name -> holos.console.v1.Organization
-	15, // 8: holos.console.v1.UpdateOrganizationSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
-	15, // 9: holos.console.v1.UpdateOrganizationSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	0,  // 10: holos.console.v1.UpdateOrganizationSharingResponse.organization:type_name -> holos.console.v1.Organization
-	1,  // 11: holos.console.v1.OrganizationService.ListOrganizations:input_type -> holos.console.v1.ListOrganizationsRequest
-	3,  // 12: holos.console.v1.OrganizationService.GetOrganization:input_type -> holos.console.v1.GetOrganizationRequest
-	5,  // 13: holos.console.v1.OrganizationService.CreateOrganization:input_type -> holos.console.v1.CreateOrganizationRequest
-	7,  // 14: holos.console.v1.OrganizationService.UpdateOrganization:input_type -> holos.console.v1.UpdateOrganizationRequest
-	9,  // 15: holos.console.v1.OrganizationService.DeleteOrganization:input_type -> holos.console.v1.DeleteOrganizationRequest
-	11, // 16: holos.console.v1.OrganizationService.UpdateOrganizationSharing:input_type -> holos.console.v1.UpdateOrganizationSharingRequest
-	13, // 17: holos.console.v1.OrganizationService.GetOrganizationRaw:input_type -> holos.console.v1.GetOrganizationRawRequest
-	2,  // 18: holos.console.v1.OrganizationService.ListOrganizations:output_type -> holos.console.v1.ListOrganizationsResponse
-	4,  // 19: holos.console.v1.OrganizationService.GetOrganization:output_type -> holos.console.v1.GetOrganizationResponse
-	6,  // 20: holos.console.v1.OrganizationService.CreateOrganization:output_type -> holos.console.v1.CreateOrganizationResponse
-	8,  // 21: holos.console.v1.OrganizationService.UpdateOrganization:output_type -> holos.console.v1.UpdateOrganizationResponse
-	10, // 22: holos.console.v1.OrganizationService.DeleteOrganization:output_type -> holos.console.v1.DeleteOrganizationResponse
-	12, // 23: holos.console.v1.OrganizationService.UpdateOrganizationSharing:output_type -> holos.console.v1.UpdateOrganizationSharingResponse
-	14, // 24: holos.console.v1.OrganizationService.GetOrganizationRaw:output_type -> holos.console.v1.GetOrganizationRawResponse
-	18, // [18:25] is the sub-list for method output_type
-	11, // [11:18] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	17, // 8: holos.console.v1.CreateOrganizationResponse.user_grant_results:type_name -> holos.console.v1.GrantResult
+	17, // 9: holos.console.v1.CreateOrganizationResponse.role_grant_results:type_name -> holos.console.v1.GrantResult
+	15, // 10: holos.console.v1.UpdateOrganizationSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
+	15, // 11: holos.console.v1.UpdateOrganizationSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
+	0,  // 12: holos.console.v1.UpdateOrganizationSharingResponse.organization:type_name -> holos.console.v1.Organization
+	17, // 13: holos.console.v1.UpdateOrganizationSharingResponse.user_grant_results:type_name -> holos.console.v1.GrantResult
+	17, // 14: holos.console.v1.UpdateOrganizationSharingResponse.role_grant_results:type_name -> holos.console.v1.GrantResult
+	1,  // 15: holos.console.v1.OrganizationService.ListOrganizations:input_type -> holos.console.v1.ListOrganizationsRequest
+	3,  // 16: holos.console.v1.OrganizationService.GetOrganization:input_type -> holos.console.v1.GetOrganizationRequest
+	5,  // 17: holos.console.v1.OrganizationService.CreateOrganization:input_type -> holos.console.v1.CreateOrganizationRequest
+	7,  // 18: holos.console.v1.OrganizationService.UpdateOrganization:input_type -> holos.console.v1.UpdateOrganizationRequest
+	9,  // 19: holos.console.v1.OrganizationService.DeleteOrganization:input_type -> holos.console.v1.DeleteOrganizationRequest
+	11, // 20: holos.console.v1.OrganizationService.UpdateOrganizationSharing:input_type -> holos.console.v1.UpdateOrganizationSharingRequest
+	13, // 21: holos.console.v1.OrganizationService.GetOrganizationRaw:input_type -> holos.console.v1.GetOrganizationRawRequest
+	2,  // 22: holos.console.v1.OrganizationService.ListOrganizations:output_type -> holos.console.v1.ListOrganizationsResponse
+	4,  // 23: holos.console.v1.OrganizationService.GetOrganization:output_type -> holos.console.v1.GetOrganizationResponse
+	6,  // 24: holos.console.v1.OrganizationService.CreateOrganization:output_type -> holos.console.v1.CreateOrganizationResponse
+	8,  // 25: holos.console.v1.OrganizationService.UpdateOrganization:output_type -> holos.console.v1.UpdateOrganizationResponse
+	10, // 26: holos.console.v1.OrganizationService.DeleteOrganization:output_type -> holos.console.v1.DeleteOrganizationResponse
+	12, // 27: holos.console.v1.OrganizationService.UpdateOrganizationSharing:output_type -> holos.console.v1.UpdateOrganizationSharingResponse
+	14, // 28: holos.console.v1.OrganizationService.GetOrganizationRaw:output_type -> holos.console.v1.GetOrganizationRawResponse
+	22, // [22:29] is the sub-list for method output_type
+	15, // [15:22] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_holos_console_v1_organizations_proto_init() }

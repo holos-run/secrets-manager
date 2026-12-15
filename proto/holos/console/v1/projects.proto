@@ -64,6 +64,12 @@ message Project {
   repeated ShareGrant default_user_grants = 8;
   // default_role_grants are the per-role sharing grants applied by default to new secrets in this project.
   repeated ShareGrant default_role_grants = 9;
+  // grants_hidden is true when user_grants and role_grants are not shown to
+  // the caller. In the kubernetes authorization mode only those who may
+  // read the project's RoleBindings, its owners, see who else has access,
+  // and only when they read the project itself, not in a list; others see
+  // their own role, user_role, alone.
+  bool grants_hidden = 10;
 }
 
 // ListProjectsRequest contains optional filters for listing projects.
@@ -119,6 +125,15 @@ message CreateProjectResponse {
   // for it. Sending the same request again as its creator returns the
   // project again, not AlreadyExists, pending or not.
   bool pending = 3;
+  // user_grant_results and role_grant_results are, in the kubernetes
+  // authorization mode, what became of each grant of the request's
+  // user_grants and role_grants, in their order: the creator's own grant is
+  // skipped, as the controller binds them owner, and the others are written
+  // as RoleBindings once it has. While pending they are pending too: share
+  // the project again once it is set up. They are empty in the other modes,
+  // which write every grant with the project.
+  repeated GrantResult user_grant_results = 4;
+  repeated GrantResult role_grant_results = 5;
 }
 
 // UpdateProjectRequest contains the fields to update on a project.
@@ -157,6 +172,14 @@ message UpdateProjectSharingRequest {
 message UpdateProjectSharingResponse {
   // project is the updated project with new sharing grants.
   Project project = 1;
+  // user_grant_results and role_grant_results are, in the kubernetes
+  // authorization mode, what became of each grant of the request's
+  // user_grants and role_grants, in their order, followed by one result for
+  // each grant the save removed. A grant that fails does not fail the
+  // request. They are empty in the other modes, which write the grants as
+  // share annotations, all or none.
+  repeated GrantResult user_grant_results = 2;
+  repeated GrantResult role_grant_results = 3;
 }
 
 // GetProjectRawRequest contains the name of the project to retrieve as raw JSON.

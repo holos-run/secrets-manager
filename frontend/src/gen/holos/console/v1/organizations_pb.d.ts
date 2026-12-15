@@ -4,7 +4,7 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { ShareGrant } from "./secrets_pb";
+import type { GrantResult, ShareGrant } from "./secrets_pb";
 import type { Role } from "./rbac_pb";
 
 /**
@@ -59,6 +59,17 @@ export declare type Organization = Message<"holos.console.v1.Organization"> & {
    * @generated from field: holos.console.v1.Role user_role = 6;
    */
   userRole: Role;
+
+  /**
+   * grants_hidden is true when user_grants and role_grants are not shown to
+   * the caller. In the kubernetes authorization mode only those who may
+   * read the organization's RoleBindings, its owners, see who else has access,
+   * and only when they read the organization itself, not in a list; others see
+   * their own role, user_role, alone.
+   *
+   * @generated from field: bool grants_hidden = 7;
+   */
+  grantsHidden: boolean;
 };
 
 /**
@@ -220,6 +231,24 @@ export declare type CreateOrganizationResponse = Message<"holos.console.v1.Creat
    * @generated from field: bool pending = 3;
    */
   pending: boolean;
+
+  /**
+   * user_grant_results and role_grant_results are, in the kubernetes
+   * authorization mode, what became of each grant of the request's
+   * user_grants and role_grants, in their order: the creator's own grant is
+   * skipped, as the controller binds them owner, and the others are written
+   * as RoleBindings once it has. While pending they are pending too: share
+   * the organization again once it is set up. They are empty in the other modes,
+   * which write every grant with the organization.
+   *
+   * @generated from field: repeated holos.console.v1.GrantResult user_grant_results = 4;
+   */
+  userGrantResults: GrantResult[];
+
+  /**
+   * @generated from field: repeated holos.console.v1.GrantResult role_grant_results = 5;
+   */
+  roleGrantResults: GrantResult[];
 };
 
 /**
@@ -356,6 +385,23 @@ export declare type UpdateOrganizationSharingResponse = Message<"holos.console.v
    * @generated from field: holos.console.v1.Organization organization = 1;
    */
   organization?: Organization | undefined;
+
+  /**
+   * user_grant_results and role_grant_results are, in the kubernetes
+   * authorization mode, what became of each grant of the request's
+   * user_grants and role_grants, in their order, followed by one result for
+   * each grant the save removed. A grant that fails does not fail the
+   * request. They are empty in the other modes, which write the grants as
+   * share annotations, all or none.
+   *
+   * @generated from field: repeated holos.console.v1.GrantResult user_grant_results = 2;
+   */
+  userGrantResults: GrantResult[];
+
+  /**
+   * @generated from field: repeated holos.console.v1.GrantResult role_grant_results = 3;
+   */
+  roleGrantResults: GrantResult[];
 };
 
 /**

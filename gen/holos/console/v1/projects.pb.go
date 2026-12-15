@@ -42,8 +42,14 @@ type Project struct {
 	DefaultUserGrants []*ShareGrant `protobuf:"bytes,8,rep,name=default_user_grants,json=defaultUserGrants,proto3" json:"default_user_grants,omitempty"`
 	// default_role_grants are the per-role sharing grants applied by default to new secrets in this project.
 	DefaultRoleGrants []*ShareGrant `protobuf:"bytes,9,rep,name=default_role_grants,json=defaultRoleGrants,proto3" json:"default_role_grants,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// grants_hidden is true when user_grants and role_grants are not shown to
+	// the caller. In the kubernetes authorization mode only those who may
+	// read the project's RoleBindings, its owners, see who else has access,
+	// and only when they read the project itself, not in a list; others see
+	// their own role, user_role, alone.
+	GrantsHidden  bool `protobuf:"varint,10,opt,name=grants_hidden,json=grantsHidden,proto3" json:"grants_hidden,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Project) Reset() {
@@ -137,6 +143,13 @@ func (x *Project) GetDefaultRoleGrants() []*ShareGrant {
 		return x.DefaultRoleGrants
 	}
 	return nil
+}
+
+func (x *Project) GetGrantsHidden() bool {
+	if x != nil {
+		return x.GrantsHidden
+	}
+	return false
 }
 
 // ListProjectsRequest contains optional filters for listing projects.
@@ -427,9 +440,18 @@ type CreateProjectResponse struct {
 	// controller binds the creator owner, and the console waits a few seconds
 	// for it. Sending the same request again as its creator returns the
 	// project again, not AlreadyExists, pending or not.
-	Pending       bool `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Pending bool `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
+	// user_grant_results and role_grant_results are, in the kubernetes
+	// authorization mode, what became of each grant of the request's
+	// user_grants and role_grants, in their order: the creator's own grant is
+	// skipped, as the controller binds them owner, and the others are written
+	// as RoleBindings once it has. While pending they are pending too: share
+	// the project again once it is set up. They are empty in the other modes,
+	// which write every grant with the project.
+	UserGrantResults []*GrantResult `protobuf:"bytes,4,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
+	RoleGrantResults []*GrantResult `protobuf:"bytes,5,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CreateProjectResponse) Reset() {
@@ -481,6 +503,20 @@ func (x *CreateProjectResponse) GetPending() bool {
 		return x.Pending
 	}
 	return false
+}
+
+func (x *CreateProjectResponse) GetUserGrantResults() []*GrantResult {
+	if x != nil {
+		return x.UserGrantResults
+	}
+	return nil
+}
+
+func (x *CreateProjectResponse) GetRoleGrantResults() []*GrantResult {
+	if x != nil {
+		return x.RoleGrantResults
+	}
+	return nil
 }
 
 // UpdateProjectRequest contains the fields to update on a project.
@@ -735,9 +771,17 @@ func (x *UpdateProjectSharingRequest) GetRoleGrants() []*ShareGrant {
 type UpdateProjectSharingResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// project is the updated project with new sharing grants.
-	Project       *Project `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Project *Project `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	// user_grant_results and role_grant_results are, in the kubernetes
+	// authorization mode, what became of each grant of the request's
+	// user_grants and role_grants, in their order, followed by one result for
+	// each grant the save removed. A grant that fails does not fail the
+	// request. They are empty in the other modes, which write the grants as
+	// share annotations, all or none.
+	UserGrantResults []*GrantResult `protobuf:"bytes,2,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
+	RoleGrantResults []*GrantResult `protobuf:"bytes,3,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *UpdateProjectSharingResponse) Reset() {
@@ -773,6 +817,20 @@ func (*UpdateProjectSharingResponse) Descriptor() ([]byte, []int) {
 func (x *UpdateProjectSharingResponse) GetProject() *Project {
 	if x != nil {
 		return x.Project
+	}
+	return nil
+}
+
+func (x *UpdateProjectSharingResponse) GetUserGrantResults() []*GrantResult {
+	if x != nil {
+		return x.UserGrantResults
+	}
+	return nil
+}
+
+func (x *UpdateProjectSharingResponse) GetRoleGrantResults() []*GrantResult {
+	if x != nil {
+		return x.RoleGrantResults
 	}
 	return nil
 }
@@ -983,7 +1041,7 @@ var File_holos_console_v1_projects_proto protoreflect.FileDescriptor
 
 const file_holos_console_v1_projects_proto_rawDesc = "" +
 	"\n" +
-	"\x1fholos/console/v1/projects.proto\x12\x10holos.console.v1\x1a\x1bholos/console/v1/rbac.proto\x1a\x1eholos/console/v1/secrets.proto\"\xd5\x03\n" +
+	"\x1fholos/console/v1/projects.proto\x12\x10holos.console.v1\x1a\x1bholos/console/v1/rbac.proto\x1a\x1eholos/console/v1/secrets.proto\"\xfa\x03\n" +
 	"\aProject\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12 \n" +
@@ -995,7 +1053,9 @@ const file_holos_console_v1_projects_proto_rawDesc = "" +
 	"\tuser_role\x18\x06 \x01(\x0e2\x16.holos.console.v1.RoleR\buserRole\x12\"\n" +
 	"\forganization\x18\a \x01(\tR\forganization\x12L\n" +
 	"\x13default_user_grants\x18\b \x03(\v2\x1c.holos.console.v1.ShareGrantR\x11defaultUserGrants\x12L\n" +
-	"\x13default_role_grants\x18\t \x03(\v2\x1c.holos.console.v1.ShareGrantR\x11defaultRoleGrants\"9\n" +
+	"\x13default_role_grants\x18\t \x03(\v2\x1c.holos.console.v1.ShareGrantR\x11defaultRoleGrants\x12#\n" +
+	"\rgrants_hidden\x18\n" +
+	" \x01(\bR\fgrantsHidden\"9\n" +
 	"\x13ListProjectsRequest\x12\"\n" +
 	"\forganization\x18\x01 \x01(\tR\forganization\"M\n" +
 	"\x14ListProjectsResponse\x125\n" +
@@ -1012,11 +1072,13 @@ const file_holos_console_v1_projects_proto_rawDesc = "" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x05 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"roleGrants\x12\"\n" +
-	"\forganization\x18\x06 \x01(\tR\forganization\"z\n" +
+	"\forganization\x18\x06 \x01(\tR\forganization\"\x94\x02\n" +
 	"\x15CreateProjectResponse\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x123\n" +
 	"\aproject\x18\x02 \x01(\v2\x19.holos.console.v1.ProjectR\aproject\x12\x18\n" +
-	"\apending\x18\x03 \x01(\bR\apending\"\x9a\x01\n" +
+	"\apending\x18\x03 \x01(\bR\apending\x12K\n" +
+	"\x12user_grant_results\x18\x04 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
+	"\x12role_grant_results\x18\x05 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"\x9a\x01\n" +
 	"\x14UpdateProjectRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
 	"\fdisplay_name\x18\x02 \x01(\tH\x00R\vdisplayName\x88\x01\x01\x12%\n" +
@@ -1032,9 +1094,11 @@ const file_holos_console_v1_projects_proto_rawDesc = "" +
 	"\vuser_grants\x18\x02 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x03 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
-	"roleGrants\"S\n" +
+	"roleGrants\"\xed\x01\n" +
 	"\x1cUpdateProjectSharingResponse\x123\n" +
-	"\aproject\x18\x01 \x01(\v2\x19.holos.console.v1.ProjectR\aproject\"*\n" +
+	"\aproject\x18\x01 \x01(\v2\x19.holos.console.v1.ProjectR\aproject\x12K\n" +
+	"\x12user_grant_results\x18\x02 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
+	"\x12role_grant_results\x18\x03 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"*\n" +
 	"\x14GetProjectRawRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\")\n" +
 	"\x15GetProjectRawResponse\x12\x10\n" +
@@ -1089,6 +1153,7 @@ var file_holos_console_v1_projects_proto_goTypes = []any{
 	(*UpdateProjectDefaultSharingResponse)(nil), // 16: holos.console.v1.UpdateProjectDefaultSharingResponse
 	(*ShareGrant)(nil),                          // 17: holos.console.v1.ShareGrant
 	(Role)(0),                                   // 18: holos.console.v1.Role
+	(*GrantResult)(nil),                         // 19: holos.console.v1.GrantResult
 }
 var file_holos_console_v1_projects_proto_depIdxs = []int32{
 	17, // 0: holos.console.v1.Project.user_grants:type_name -> holos.console.v1.ShareGrant
@@ -1101,33 +1166,37 @@ var file_holos_console_v1_projects_proto_depIdxs = []int32{
 	17, // 7: holos.console.v1.CreateProjectRequest.user_grants:type_name -> holos.console.v1.ShareGrant
 	17, // 8: holos.console.v1.CreateProjectRequest.role_grants:type_name -> holos.console.v1.ShareGrant
 	0,  // 9: holos.console.v1.CreateProjectResponse.project:type_name -> holos.console.v1.Project
-	17, // 10: holos.console.v1.UpdateProjectSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
-	17, // 11: holos.console.v1.UpdateProjectSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	0,  // 12: holos.console.v1.UpdateProjectSharingResponse.project:type_name -> holos.console.v1.Project
-	17, // 13: holos.console.v1.UpdateProjectDefaultSharingRequest.default_user_grants:type_name -> holos.console.v1.ShareGrant
-	17, // 14: holos.console.v1.UpdateProjectDefaultSharingRequest.default_role_grants:type_name -> holos.console.v1.ShareGrant
-	0,  // 15: holos.console.v1.UpdateProjectDefaultSharingResponse.project:type_name -> holos.console.v1.Project
-	1,  // 16: holos.console.v1.ProjectService.ListProjects:input_type -> holos.console.v1.ListProjectsRequest
-	3,  // 17: holos.console.v1.ProjectService.GetProject:input_type -> holos.console.v1.GetProjectRequest
-	5,  // 18: holos.console.v1.ProjectService.CreateProject:input_type -> holos.console.v1.CreateProjectRequest
-	7,  // 19: holos.console.v1.ProjectService.UpdateProject:input_type -> holos.console.v1.UpdateProjectRequest
-	9,  // 20: holos.console.v1.ProjectService.DeleteProject:input_type -> holos.console.v1.DeleteProjectRequest
-	11, // 21: holos.console.v1.ProjectService.UpdateProjectSharing:input_type -> holos.console.v1.UpdateProjectSharingRequest
-	13, // 22: holos.console.v1.ProjectService.GetProjectRaw:input_type -> holos.console.v1.GetProjectRawRequest
-	15, // 23: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:input_type -> holos.console.v1.UpdateProjectDefaultSharingRequest
-	2,  // 24: holos.console.v1.ProjectService.ListProjects:output_type -> holos.console.v1.ListProjectsResponse
-	4,  // 25: holos.console.v1.ProjectService.GetProject:output_type -> holos.console.v1.GetProjectResponse
-	6,  // 26: holos.console.v1.ProjectService.CreateProject:output_type -> holos.console.v1.CreateProjectResponse
-	8,  // 27: holos.console.v1.ProjectService.UpdateProject:output_type -> holos.console.v1.UpdateProjectResponse
-	10, // 28: holos.console.v1.ProjectService.DeleteProject:output_type -> holos.console.v1.DeleteProjectResponse
-	12, // 29: holos.console.v1.ProjectService.UpdateProjectSharing:output_type -> holos.console.v1.UpdateProjectSharingResponse
-	14, // 30: holos.console.v1.ProjectService.GetProjectRaw:output_type -> holos.console.v1.GetProjectRawResponse
-	16, // 31: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:output_type -> holos.console.v1.UpdateProjectDefaultSharingResponse
-	24, // [24:32] is the sub-list for method output_type
-	16, // [16:24] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	19, // 10: holos.console.v1.CreateProjectResponse.user_grant_results:type_name -> holos.console.v1.GrantResult
+	19, // 11: holos.console.v1.CreateProjectResponse.role_grant_results:type_name -> holos.console.v1.GrantResult
+	17, // 12: holos.console.v1.UpdateProjectSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
+	17, // 13: holos.console.v1.UpdateProjectSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
+	0,  // 14: holos.console.v1.UpdateProjectSharingResponse.project:type_name -> holos.console.v1.Project
+	19, // 15: holos.console.v1.UpdateProjectSharingResponse.user_grant_results:type_name -> holos.console.v1.GrantResult
+	19, // 16: holos.console.v1.UpdateProjectSharingResponse.role_grant_results:type_name -> holos.console.v1.GrantResult
+	17, // 17: holos.console.v1.UpdateProjectDefaultSharingRequest.default_user_grants:type_name -> holos.console.v1.ShareGrant
+	17, // 18: holos.console.v1.UpdateProjectDefaultSharingRequest.default_role_grants:type_name -> holos.console.v1.ShareGrant
+	0,  // 19: holos.console.v1.UpdateProjectDefaultSharingResponse.project:type_name -> holos.console.v1.Project
+	1,  // 20: holos.console.v1.ProjectService.ListProjects:input_type -> holos.console.v1.ListProjectsRequest
+	3,  // 21: holos.console.v1.ProjectService.GetProject:input_type -> holos.console.v1.GetProjectRequest
+	5,  // 22: holos.console.v1.ProjectService.CreateProject:input_type -> holos.console.v1.CreateProjectRequest
+	7,  // 23: holos.console.v1.ProjectService.UpdateProject:input_type -> holos.console.v1.UpdateProjectRequest
+	9,  // 24: holos.console.v1.ProjectService.DeleteProject:input_type -> holos.console.v1.DeleteProjectRequest
+	11, // 25: holos.console.v1.ProjectService.UpdateProjectSharing:input_type -> holos.console.v1.UpdateProjectSharingRequest
+	13, // 26: holos.console.v1.ProjectService.GetProjectRaw:input_type -> holos.console.v1.GetProjectRawRequest
+	15, // 27: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:input_type -> holos.console.v1.UpdateProjectDefaultSharingRequest
+	2,  // 28: holos.console.v1.ProjectService.ListProjects:output_type -> holos.console.v1.ListProjectsResponse
+	4,  // 29: holos.console.v1.ProjectService.GetProject:output_type -> holos.console.v1.GetProjectResponse
+	6,  // 30: holos.console.v1.ProjectService.CreateProject:output_type -> holos.console.v1.CreateProjectResponse
+	8,  // 31: holos.console.v1.ProjectService.UpdateProject:output_type -> holos.console.v1.UpdateProjectResponse
+	10, // 32: holos.console.v1.ProjectService.DeleteProject:output_type -> holos.console.v1.DeleteProjectResponse
+	12, // 33: holos.console.v1.ProjectService.UpdateProjectSharing:output_type -> holos.console.v1.UpdateProjectSharingResponse
+	14, // 34: holos.console.v1.ProjectService.GetProjectRaw:output_type -> holos.console.v1.GetProjectRawResponse
+	16, // 35: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:output_type -> holos.console.v1.UpdateProjectDefaultSharingResponse
+	28, // [28:36] is the sub-list for method output_type
+	20, // [20:28] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_holos_console_v1_projects_proto_init() }

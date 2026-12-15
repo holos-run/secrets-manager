@@ -40,6 +40,10 @@ const (
 	// project's default grants, which the controller applies. message says
 	// why.
 	GrantState_GRANT_STATE_SKIPPED GrantState = 4
+	// GRANT_STATE_REMOVED: a save of sharing removed the grant, a grant the
+	// console wrote that the request no longer names: its RoleBinding or
+	// ScheduledGrant was deleted.
+	GrantState_GRANT_STATE_REMOVED GrantState = 5
 )
 
 // Enum value maps for GrantState.
@@ -50,6 +54,7 @@ var (
 		2: "GRANT_STATE_PENDING",
 		3: "GRANT_STATE_FAILED",
 		4: "GRANT_STATE_SKIPPED",
+		5: "GRANT_STATE_REMOVED",
 	}
 	GrantState_value = map[string]int32{
 		"GRANT_STATE_UNSPECIFIED": 0,
@@ -57,6 +62,7 @@ var (
 		"GRANT_STATE_PENDING":     2,
 		"GRANT_STATE_FAILED":      3,
 		"GRANT_STATE_SKIPPED":     4,
+		"GRANT_STATE_REMOVED":     5,
 	}
 )
 
@@ -806,7 +812,15 @@ type SecretMetadata struct {
 	// description is a human-readable description of the secret's purpose.
 	Description *string `protobuf:"bytes,7,opt,name=description,proto3,oneof" json:"description,omitempty"`
 	// url is a URL associated with the secret (e.g. link to the service that uses it).
-	Url           *string `protobuf:"bytes,8,opt,name=url,proto3,oneof" json:"url,omitempty"`
+	Url *string `protobuf:"bytes,8,opt,name=url,proto3,oneof" json:"url,omitempty"`
+	// user_role is the caller's role on the secret: the higher of their
+	// grants on it and their project role. Only an owner may share it.
+	UserRole Role `protobuf:"varint,9,opt,name=user_role,json=userRole,proto3,enum=holos.console.v1.Role" json:"user_role,omitempty"`
+	// grants_hidden is true when user_grants and role_grants are not shown to
+	// the caller. In the kubernetes authorization mode only those who may
+	// read the project's RoleBindings, its owners, see who else has access;
+	// others see their own role, user_role, alone.
+	GrantsHidden  bool `protobuf:"varint,10,opt,name=grants_hidden,json=grantsHidden,proto3" json:"grants_hidden,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -883,6 +897,20 @@ func (x *SecretMetadata) GetUrl() string {
 	return ""
 }
 
+func (x *SecretMetadata) GetUserRole() Role {
+	if x != nil {
+		return x.UserRole
+	}
+	return Role_ROLE_UNSPECIFIED
+}
+
+func (x *SecretMetadata) GetGrantsHidden() bool {
+	if x != nil {
+		return x.GrantsHidden
+	}
+	return false
+}
+
 // ShareGrant represents a sharing grant for a principal (user email or role name).
 type ShareGrant struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -895,7 +923,12 @@ type ShareGrant struct {
 	Nbf *int64 `protobuf:"varint,3,opt,name=nbf,proto3,oneof" json:"nbf,omitempty"`
 	// exp (expiration) is the unix timestamp at or after which the grant is inactive.
 	// When unset, the grant has no expiration.
-	Exp           *int64 `protobuf:"varint,4,opt,name=exp,proto3,oneof" json:"exp,omitempty"`
+	Exp *int64 `protobuf:"varint,4,opt,name=exp,proto3,oneof" json:"exp,omitempty"`
+	// read_only is true for a grant the console shows but never changes: in
+	// the kubernetes authorization mode, one held by a RoleBinding or
+	// ScheduledGrant the secrets manager did not write, such as one made with
+	// kubectl. A save of sharing keeps it whether the request names it or not.
+	ReadOnly      bool `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -956,6 +989,13 @@ func (x *ShareGrant) GetExp() int64 {
 		return *x.Exp
 	}
 	return 0
+}
+
+func (x *ShareGrant) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
 }
 
 // UpdateSharingRequest contains the sharing grants to set on a secret.
@@ -1035,9 +1075,17 @@ func (x *UpdateSharingRequest) GetProject() string {
 type UpdateSharingResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// metadata contains the updated secret metadata including new sharing grants.
-	Metadata      *SecretMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Metadata *SecretMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	// user_grant_results and role_grant_results are, in the kubernetes
+	// authorization mode, what became of each grant of the request's
+	// user_grants and role_grants, in their order, followed by one result for
+	// each grant the save removed. A grant that fails does not fail the
+	// request. They are empty in the other modes, which write the grants as
+	// share annotations, all or none.
+	UserGrantResults []*GrantResult `protobuf:"bytes,2,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
+	RoleGrantResults []*GrantResult `protobuf:"bytes,3,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *UpdateSharingResponse) Reset() {
@@ -1073,6 +1121,20 @@ func (*UpdateSharingResponse) Descriptor() ([]byte, []int) {
 func (x *UpdateSharingResponse) GetMetadata() *SecretMetadata {
 	if x != nil {
 		return x.Metadata
+	}
+	return nil
+}
+
+func (x *UpdateSharingResponse) GetUserGrantResults() []*GrantResult {
+	if x != nil {
+		return x.UserGrantResults
+	}
+	return nil
+}
+
+func (x *UpdateSharingResponse) GetRoleGrantResults() []*GrantResult {
+	if x != nil {
+		return x.RoleGrantResults
 	}
 	return nil
 }
@@ -1246,7 +1308,7 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\x13DeleteSecretRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aproject\x18\x02 \x01(\tR\aproject\"\x16\n" +
-	"\x14DeleteSecretResponse\"\x98\x02\n" +
+	"\x14DeleteSecretResponse\"\xf2\x02\n" +
 	"\x0eSecretMetadata\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
 	"\n" +
@@ -1257,15 +1319,19 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\vrole_grants\x18\x06 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"roleGrants\x12%\n" +
 	"\vdescription\x18\a \x01(\tH\x00R\vdescription\x88\x01\x01\x12\x15\n" +
-	"\x03url\x18\b \x01(\tH\x01R\x03url\x88\x01\x01B\x0e\n" +
+	"\x03url\x18\b \x01(\tH\x01R\x03url\x88\x01\x01\x123\n" +
+	"\tuser_role\x18\t \x01(\x0e2\x16.holos.console.v1.RoleR\buserRole\x12#\n" +
+	"\rgrants_hidden\x18\n" +
+	" \x01(\bR\fgrantsHiddenB\x0e\n" +
 	"\f_descriptionB\x06\n" +
-	"\x04_url\"\x94\x01\n" +
+	"\x04_url\"\xb1\x01\n" +
 	"\n" +
 	"ShareGrant\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12*\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x16.holos.console.v1.RoleR\x04role\x12\x15\n" +
 	"\x03nbf\x18\x03 \x01(\x03H\x00R\x03nbf\x88\x01\x01\x12\x15\n" +
-	"\x03exp\x18\x04 \x01(\x03H\x01R\x03exp\x88\x01\x01B\x06\n" +
+	"\x03exp\x18\x04 \x01(\x03H\x01R\x03exp\x88\x01\x01\x12\x1b\n" +
+	"\tread_only\x18\x05 \x01(\bR\breadOnlyB\x06\n" +
 	"\x04_nbfB\x06\n" +
 	"\x04_exp\"\xc2\x01\n" +
 	"\x14UpdateSharingRequest\x12\x12\n" +
@@ -1274,21 +1340,24 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x03 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"roleGrants\x12\x18\n" +
-	"\aproject\x18\x04 \x01(\tR\aproject\"U\n" +
+	"\aproject\x18\x04 \x01(\tR\aproject\"\xef\x01\n" +
 	"\x15UpdateSharingResponse\x12<\n" +
-	"\bmetadata\x18\x01 \x01(\v2 .holos.console.v1.SecretMetadataR\bmetadata\"C\n" +
+	"\bmetadata\x18\x01 \x01(\v2 .holos.console.v1.SecretMetadataR\bmetadata\x12K\n" +
+	"\x12user_grant_results\x18\x02 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
+	"\x12role_grant_results\x18\x03 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"C\n" +
 	"\x13GetSecretRawRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aproject\x18\x02 \x01(\tR\aproject\"(\n" +
 	"\x14GetSecretRawResponse\x12\x10\n" +
-	"\x03raw\x18\x01 \x01(\tR\x03raw*\x8c\x01\n" +
+	"\x03raw\x18\x01 \x01(\tR\x03raw*\xa5\x01\n" +
 	"\n" +
 	"GrantState\x12\x1b\n" +
 	"\x17GRANT_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13GRANT_STATE_WRITTEN\x10\x01\x12\x17\n" +
 	"\x13GRANT_STATE_PENDING\x10\x02\x12\x16\n" +
 	"\x12GRANT_STATE_FAILED\x10\x03\x12\x17\n" +
-	"\x13GRANT_STATE_SKIPPED\x10\x042\xa0\x05\n" +
+	"\x13GRANT_STATE_SKIPPED\x10\x04\x12\x17\n" +
+	"\x13GRANT_STATE_REMOVED\x10\x052\xa0\x05\n" +
 	"\x0eSecretsService\x12Z\n" +
 	"\vListSecrets\x12$.holos.console.v1.ListSecretsRequest\x1a%.holos.console.v1.ListSecretsResponse\x12T\n" +
 	"\tGetSecret\x12\".holos.console.v1.GetSecretRequest\x1a#.holos.console.v1.GetSecretResponse\x12]\n" +
@@ -1353,29 +1422,32 @@ var file_holos_console_v1_secrets_proto_depIdxs = []int32{
 	0,  // 11: holos.console.v1.GrantResult.state:type_name -> holos.console.v1.GrantState
 	13, // 12: holos.console.v1.SecretMetadata.user_grants:type_name -> holos.console.v1.ShareGrant
 	13, // 13: holos.console.v1.SecretMetadata.role_grants:type_name -> holos.console.v1.ShareGrant
-	23, // 14: holos.console.v1.ShareGrant.role:type_name -> holos.console.v1.Role
-	13, // 15: holos.console.v1.UpdateSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
-	13, // 16: holos.console.v1.UpdateSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	12, // 17: holos.console.v1.UpdateSharingResponse.metadata:type_name -> holos.console.v1.SecretMetadata
-	3,  // 18: holos.console.v1.SecretsService.ListSecrets:input_type -> holos.console.v1.ListSecretsRequest
-	1,  // 19: holos.console.v1.SecretsService.GetSecret:input_type -> holos.console.v1.GetSecretRequest
-	5,  // 20: holos.console.v1.SecretsService.UpdateSecret:input_type -> holos.console.v1.UpdateSecretRequest
-	7,  // 21: holos.console.v1.SecretsService.CreateSecret:input_type -> holos.console.v1.CreateSecretRequest
-	10, // 22: holos.console.v1.SecretsService.DeleteSecret:input_type -> holos.console.v1.DeleteSecretRequest
-	14, // 23: holos.console.v1.SecretsService.UpdateSharing:input_type -> holos.console.v1.UpdateSharingRequest
-	16, // 24: holos.console.v1.SecretsService.GetSecretRaw:input_type -> holos.console.v1.GetSecretRawRequest
-	4,  // 25: holos.console.v1.SecretsService.ListSecrets:output_type -> holos.console.v1.ListSecretsResponse
-	2,  // 26: holos.console.v1.SecretsService.GetSecret:output_type -> holos.console.v1.GetSecretResponse
-	6,  // 27: holos.console.v1.SecretsService.UpdateSecret:output_type -> holos.console.v1.UpdateSecretResponse
-	8,  // 28: holos.console.v1.SecretsService.CreateSecret:output_type -> holos.console.v1.CreateSecretResponse
-	11, // 29: holos.console.v1.SecretsService.DeleteSecret:output_type -> holos.console.v1.DeleteSecretResponse
-	15, // 30: holos.console.v1.SecretsService.UpdateSharing:output_type -> holos.console.v1.UpdateSharingResponse
-	17, // 31: holos.console.v1.SecretsService.GetSecretRaw:output_type -> holos.console.v1.GetSecretRawResponse
-	25, // [25:32] is the sub-list for method output_type
-	18, // [18:25] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	23, // 14: holos.console.v1.SecretMetadata.user_role:type_name -> holos.console.v1.Role
+	23, // 15: holos.console.v1.ShareGrant.role:type_name -> holos.console.v1.Role
+	13, // 16: holos.console.v1.UpdateSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
+	13, // 17: holos.console.v1.UpdateSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
+	12, // 18: holos.console.v1.UpdateSharingResponse.metadata:type_name -> holos.console.v1.SecretMetadata
+	9,  // 19: holos.console.v1.UpdateSharingResponse.user_grant_results:type_name -> holos.console.v1.GrantResult
+	9,  // 20: holos.console.v1.UpdateSharingResponse.role_grant_results:type_name -> holos.console.v1.GrantResult
+	3,  // 21: holos.console.v1.SecretsService.ListSecrets:input_type -> holos.console.v1.ListSecretsRequest
+	1,  // 22: holos.console.v1.SecretsService.GetSecret:input_type -> holos.console.v1.GetSecretRequest
+	5,  // 23: holos.console.v1.SecretsService.UpdateSecret:input_type -> holos.console.v1.UpdateSecretRequest
+	7,  // 24: holos.console.v1.SecretsService.CreateSecret:input_type -> holos.console.v1.CreateSecretRequest
+	10, // 25: holos.console.v1.SecretsService.DeleteSecret:input_type -> holos.console.v1.DeleteSecretRequest
+	14, // 26: holos.console.v1.SecretsService.UpdateSharing:input_type -> holos.console.v1.UpdateSharingRequest
+	16, // 27: holos.console.v1.SecretsService.GetSecretRaw:input_type -> holos.console.v1.GetSecretRawRequest
+	4,  // 28: holos.console.v1.SecretsService.ListSecrets:output_type -> holos.console.v1.ListSecretsResponse
+	2,  // 29: holos.console.v1.SecretsService.GetSecret:output_type -> holos.console.v1.GetSecretResponse
+	6,  // 30: holos.console.v1.SecretsService.UpdateSecret:output_type -> holos.console.v1.UpdateSecretResponse
+	8,  // 31: holos.console.v1.SecretsService.CreateSecret:output_type -> holos.console.v1.CreateSecretResponse
+	11, // 32: holos.console.v1.SecretsService.DeleteSecret:output_type -> holos.console.v1.DeleteSecretResponse
+	15, // 33: holos.console.v1.SecretsService.UpdateSharing:output_type -> holos.console.v1.UpdateSharingResponse
+	17, // 34: holos.console.v1.SecretsService.GetSecretRaw:output_type -> holos.console.v1.GetSecretRawResponse
+	28, // [28:35] is the sub-list for method output_type
+	21, // [21:28] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_holos_console_v1_secrets_proto_init() }
