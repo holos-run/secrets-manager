@@ -10,11 +10,15 @@ the criterion to meet before the next one. Read
 
 Installs of the [Holos distro](https://github.com/holos-run/distro) move
 their mode with its pins instead of by hand: follow its `holos/README.md`,
-Secrets Manager RBAC, Moving the mode. The criteria below still apply.
+Secrets Manager RBAC, Moving the mode, and meet the criteria below as
+[On the Holos distro](#on-the-holos-distro) says.
 
 The examples use the default names: the param `secrets-manager-policy` in
-the `secrets-manager` Namespace, the `holos.run` metadata domain, the `oidc:`
-subject prefix and the `holos-` Namespace prefix.
+the `secrets-manager` Namespace, the console's ServiceAccount
+`secrets-manager-console`, the `holos.run` metadata domain, the `oidc:`
+subject prefix and the `holos-` Namespace prefix. On the distro the
+console's ServiceAccount is `secrets-manager`, and the Namespace prefix is
+the brand's, such as `seabank-`.
 
 ## Run the migrate command
 
@@ -148,9 +152,23 @@ apply. ClusterRoleBindings decide instead:
 - `holos-namespace-creator` also to the organization owners who create
   projects. A project needs owner of its organization as well.
 
-Criterion: as a cluster administrator,
-`kubectl auth can-i create organizations.secrets.holos.run --as=oidc:<creator email>`
-answers `yes` for a creator, and `no` for someone else.
+Criterion: as a cluster administrator, ask for a creator and for someone
+else, as the Backend names them: the user, an `--as-group` for each of
+their roles, and `system:authenticated`. `--as` alone sends no groups, so a
+creator bound by a group would answer `no`.
+
+```bash
+for resource in organizations.secrets.holos.run namespaces; do
+  kubectl auth can-i create "$resource" --as=oidc:<email> \
+    --as-group=oidc:<role> --as-group=system:authenticated
+done
+```
+
+Both answer `yes` for a creator. For someone else
+`organizations.secrets.holos.run` answers `no`. For an organization owner
+who creates projects, `namespaces` answers `yes`. kubectl warns that the
+server has no resource type `organizations` in group `secrets.holos.run`:
+it is a permission only RBAC and the policies know, and the answer stands.
 
 ## 4. Review the conversion
 
@@ -189,8 +207,10 @@ unexplained.
 2. Run the console with `--authorization-mode=shadow`,
    `--kubernetes-backend-url`, and `--kubernetes-backend-ca-file` if you need
    it. It stays in the annotations mode while the marker says so.
-3. Set the marker, as a cluster administrator or a holder of
-   `holos-policy-param-writer`:
+3. Set the marker, as a cluster administrator, or as someone who holds
+   both `holos-policy-param-writer`, bound in the `secrets-manager`
+   Namespace, which the admission policy checks, and RBAC `get` and `patch`
+   on the ConfigMap, which `kubectl annotate` needs:
 
    ```bash
    kubectl annotate configmap -n secrets-manager secrets-manager-policy \
@@ -243,6 +263,11 @@ Criteria, over the whole period:
   grow, and `SecretsManagerUnexpectedAuthzDisagreements` never fired.
 - `secrets_manager_authz_shadow_errors_total` did not grow, and
   `SecretsManagerAuthzShadowErrors` never fired.
+- Read both counters on every replica at the end too, not only the alerts:
+  a replica that started during the period shows 0, and one that ran
+  through it the value it had at the start. `increase()` cannot see a
+  disagreement or error a new pod counted before Prometheus first scraped
+  it, but its value shows it.
 - `secrets_manager_authz_shadow_checks_total` grew: the comparison ran.
 - `time() - secrets_manager_authorization_mode_last_read_timestamp_seconds`
   stayed under a minute on every replica.
@@ -258,8 +283,8 @@ Criteria:
 - After the rollback the marker says `shadow`, and the console runs in it.
 - The grant made in the kubernetes mode is in force, and in the console.
 - The grant revoked in the kubernetes mode is not back.
-- `./secrets-manager migrate --dry-run` deletes nothing that should stay,
-  and creates nothing that was revoked.
+- `./secrets-manager migrate --dry-run` lists what the
+  [Roll back](#roll-back) criteria allow, and nothing else.
 
 ## 8. Move to the kubernetes mode
 
@@ -269,16 +294,29 @@ controller no longer converts. So it refuses the requests that change
 grants until it is replaced: sharing, creating an organization or a
 project, and creating a secret shared beyond its creator and the project's
 defaults ([Authorization modes](authorization-modes.md#while-the-marker-is-above-the-console)).
-People see "the authorization mode is changing" and try again once the
-rollout is done. Every other request goes on.
+It reads the marker before each of them, so it refuses from the marker's
+move on. People see "the authorization mode is changing" and try again
+once the rollout is done. Every other request goes on.
 
-A replica starts refusing at its next read of the marker, within 10
-seconds, and a save in those seconds can still be lost: make the move at a
-quiet time, and keep the rollout short. Check first that every replica
-runs at the `shadow` ceiling: one at the `annotations` ceiling reads no
-marker and refuses nothing.
+A save made just before the move, which the controller had not yet
+converted, can still be lost, and so can the default sharing of a secret
+created just before it. Step 8.3 finds them. Make the move at a quiet time,
+and keep the rollout short.
 
-1. Set the marker:
+1. Check that every console replica runs at the `shadow` ceiling: one at
+   the `annotations` ceiling reads no marker and refuses nothing. On each
+   replica `secrets_manager_authorization_mode{mode="shadow"}` is 1 and
+   `secrets_manager_authorization_mode_last_read_timestamp_seconds` is above
+   0, so this counts the console Deployment's replicas:
+
+   ```promql
+   count(
+     secrets_manager_authorization_mode{mode="shadow"} == 1
+     and on (instance) secrets_manager_authorization_mode_last_read_timestamp_seconds > 0
+   )
+   ```
+
+2. Set the marker:
 
    ```bash
    kubectl annotate configmap -n secrets-manager secrets-manager-policy \
@@ -289,16 +327,41 @@ marker and refuses nothing.
    `secrets_manager_authorization_mode_changing` is 1 on every replica, and
    `SecretsManagerAuthorizationModeChanging` fires if one stays so for 30
    minutes.
-2. Run the console with `--authorization-mode=kubernetes`, and
+3. Find the saves that were lost. Once every replica shows
+   `secrets_manager_authorization_mode_changing` 1, and before any replica
+   runs with `--authorization-mode=kubernetes`:
+
+   ```bash
+   ./secrets-manager migrate --dry-run > flip.yaml
+   grep -E '^# (create|delete) ' flip.yaml
+   ```
+
+   Each object should be `unchanged`, but for the secrets created after
+   the marker moved:
+
+   - A `delete` is a revoke that was lost: its RoleBinding or ScheduledGrant
+     is still in force.
+   - A `create` of a grant of a secret created after the marker moved, as
+     its owner reference and the secret's `creationTimestamp` show, is not
+     lost: the creator reads it by their project role, and the controller
+     applies the project's default sharing to it.
+   - Any other `create` is a grant that was lost. A secret created just
+     before the move shows its default sharing here: the controller left it
+     to the conversion in the shadow mode, and does not apply it later.
+
+   Write each lost save down, and make it again once the rollout is done:
+   an owner revokes the grant, or shares it again, in the console.
+4. Run the console with `--authorization-mode=kubernetes`, and
    `--require-email-verified=true`, the default, as the Backend. Keep the
    `shadow` overlay until every replica is replaced: the old replicas still
    call the API as the ServiceAccount.
-3. Apply the `kubernetes` overlay, and delete the `annotations` overlay's
+5. Apply the `kubernetes` overlay, and delete the `annotations` overlay's
    ClusterRole and ClusterRoleBinding, `secrets-manager-console-annotations`,
    if your tool does not prune them.
 
 Criteria:
 
+- The dry run of step 3 listed no lost save, or each one is made again.
 - `secrets_manager_authorization_mode{mode="kubernetes"}` is 1, and
   `secrets_manager_authorization_mode_changing` is 0, on every replica.
 - `kubectl auth can-i get secrets -A --as=system:serviceaccount:secrets-manager:secrets-manager-console`
@@ -339,22 +402,35 @@ gone.
    RoleBindings or ScheduledGrants in organization and project Namespaces.
    If a GitOps tool writes the share annotations of a Namespace, put the
    grants made there in the kubernetes mode in git first, and pause its sync.
-3. As a cluster administrator, read the dry run, then roll back:
+3. As a cluster administrator, read the dry run, roll back, and at once
+   read what the conversion will write:
 
    ```bash
    ./secrets-manager migrate --reverse --dry-run
    ./secrets-manager migrate --reverse
+   ./secrets-manager migrate --dry-run > after-reverse.yaml
    ```
 
-   If a concurrent change fails it, run it again.
+   If a concurrent change fails `--reverse`, run it again.
 4. Run the console with `--authorization-mode=shadow`, and scale it back up.
-5. Run `./secrets-manager migrate --dry-run`.
+5. Run `./secrets-manager migrate --dry-run` again.
 
-Criteria: the marker says `shadow`, every console replica reports
-`mode="shadow"`, and the dry run deletes nothing that should stay and
-creates nothing that was revoked. The rollback reports the RoleBindings it
-could not put in the annotations, such as ones to ServiceAccounts or of
-other roles. They stay in force, and the console does not show them.
+Criteria:
+
+- The marker says `shadow`, and every console replica reports
+  `mode="shadow"`.
+- `after-reverse.yaml` lists no `delete`. Each `create` is a `migration-`
+  RoleBinding beside a RoleBinding of another source that binds the same
+  role to the same subject, such as the creator's owner binding, one of
+  default sharing or one git renders. Each `update` adopts a RoleBinding the
+  console wrote in the kubernetes mode. Every other object is `unchanged`.
+  A `delete`, or any other `create`, would give back a revoked grant or
+  take away a kept one: stop and find out why.
+- The dry run of step 5, once the controller has converted, lists every
+  object `unchanged`.
+- The rollback reports the RoleBindings it could not put in the
+  annotations, such as ones to ServiceAccounts or of other roles. They stay
+  in force, and the console does not show them.
 
 ### Back to the annotations mode
 
@@ -377,3 +453,50 @@ done
 
 Only the controller writes the `migration` source, so this deletes nothing a
 person wrote.
+
+## On the Holos distro
+
+The distro moves the mode with its pins, as its `holos/README.md`, Secrets
+Manager RBAC, Moving the mode, says. It has no Prometheus, does not vendor
+`config/monitoring`, and runs one console replica. The steps above change
+so:
+
+- **Step 2.** The README's check of the controller and the policies takes
+  the place of the criteria on Prometheus and the alerts.
+- **The console's metrics.** Read them from each console pod yourself. The
+  console serves `/metrics` in plain HTTP on its port, 8080, which the
+  gateway's route leaves out:
+
+  ```bash
+  kubectl -n secrets-manager get pods -l app.kubernetes.io/name=secrets-manager
+  kubectl -n secrets-manager port-forward pod/<pod> 8080:8080 &
+  curl -s http://localhost:8080/metrics | grep -E '^secrets_manager_(authz|authorization_mode)'
+  kill %1
+  ```
+
+  Where a step above names a metric's value on every replica, read it so.
+  A query or an alert has no counterpart: read the values instead.
+- **Step 6.** A counter starts at 0 with its pod, and a rollout or a
+  restart replaces it. Read the counters at the start of the period, at its
+  end, and before each rollout or restart in between (`kubectl get pods`
+  shows the restarts and the pod's age), and add up each pod's growth. The
+  criteria then read: `secrets_manager_authz_disagreements_total` with
+  `expected="false"` and `secrets_manager_authz_shadow_errors_total` grew
+  by 0, `secrets_manager_authz_shadow_checks_total` grew, and at each read
+  `secrets_manager_authorization_mode_last_read_timestamp_seconds` is within
+  a minute of `date +%s`.
+- **Step 8 is one change.** The pin `authorizationMode: "kubernetes"`, with
+  `consoleRights: "shadow"`, moves the marker and the console's flag in one
+  sync, and Argo CD applies the marker first. From the marker's move the
+  old pod refuses the requests that change grants, until the new pod
+  replaces it, which leaves no time for step 8.3 between the two. Run its
+  dry run as soon as
+  `kubectl -n secrets-manager rollout status deploy/secrets-manager`
+  returns, at the quiet time of the move, and before the README's cleanup
+  deletes the `migration-` bindings of git's grants. Read it so: a `delete`
+  is always a revoke that was lost, as the kubernetes mode makes none. A
+  `create` is a grant that was lost, a grant of a secret created after the
+  marker moved, as step 8.3 says, or one an owner revoked in the kubernetes
+  mode since the rollout: ask the owner which.
+- **Roll back** with the README's way down. Its `migrate --reverse` is
+  step 3 of [Roll back](#roll-back), and the same criteria apply.

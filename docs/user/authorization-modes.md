@@ -66,10 +66,22 @@ kubernetes". It refuses:
 
 Everything else goes on: reading, changing a secret's data, deleting,
 changing a display name or description, and changing a project's default
-sharing, which the controller applies in the `kubernetes` mode too. The
-metric `secrets_manager_authorization_mode_changing` is 1 on such a console,
-and it logs a warning when it starts refusing. It starts within 10 seconds
-of the marker's move, at its next read of the marker.
+sharing, which the controller applies in the `kubernetes` mode too.
+
+Before each request that changes grants the console reads the marker, so
+it refuses from the marker's move on. If it cannot read the marker it
+refuses the request with `Unavailable`. The metric
+`secrets_manager_authorization_mode_changing` is 1 on such a console, it
+logs a warning when it starts refusing, and each refusal is an audit line
+([Observability](observability.md)).
+
+A save can still be lost in two short windows: one made just before the
+marker's move that the controller had not yet converted, and one made
+between the console's read of the marker and its write. A secret created
+just before the move can lose its default sharing the same way: in the
+`shadow` mode the controller leaves the default sharing to the conversion,
+and does not apply it to that secret later. The checklist's step 8 finds
+what was lost with `migrate --dry-run`.
 
 A console at the `annotations` ceiling reads no marker, so it cannot tell:
 never set the marker to `kubernetes` while a console runs at the
@@ -113,7 +125,7 @@ in every mode once installed.
 
 | Policy | What it holds |
 |---|---|
-| `holos-secrets-manager-param` | Only cluster administrators, and holders of `holos-policy-param-writer`, write the param. Whoever writes it can turn the policies off. |
+| `holos-secrets-manager-param` | Only cluster administrators, and holders of `holos-policy-param-writer` bound in the `secrets-manager` Namespace, write the param. The holders also need RBAC to write the ConfigMap, such as `get` and `patch` for `kubectl annotate`. Whoever writes it can turn the policies off. |
 | `holos-secrets-manager-namespace-create` | A person creates an organization only with `holos-org-creator`, and a project only as owner of its organization. The creator annotation names the person creating it. |
 | `holos-secrets-manager-namespace-unmanaged` | Any user but ServiceAccounts and the control plane needs `holos-unmanaged-namespace-creator`, or cluster administrator, to create a Namespace that is not an organization or project. |
 | `holos-secrets-manager-namespace-update` | The holos labels and the creator never change. A person changes only the display name and the description, and a project owner the default sharing. Only the console's ServiceAccount writes the share annotations. |
@@ -164,8 +176,9 @@ Deployment of two replicas that elect a leader. Run it with the same
 - In the shadow mode it converts the share annotations into RoleBindings and
   ScheduledGrants, and deletes those whose grant is gone.
 
-In the `annotations` mode it writes nothing, and still deletes expired
-RoleBindings. Every RoleBinding it writes carries `holos.run/granted-by` and
+In the `annotations` mode it writes nothing. It still deletes expired
+RoleBindings, and the RoleBindings and ScheduledGrants the shadow mode
+converted whose grant has since been revoked in the console. Every RoleBinding it writes carries `holos.run/granted-by` and
 `holos.run/source` ([Access control](rbac.md#following-a-grant-back-to-a-person)).
 
 Each replica serves metrics on port 8443 over HTTPS, to a client whose token
@@ -178,7 +191,7 @@ Prometheus that scrapes it.
 | Metric | Served by | What it says |
 |---|---|---|
 | `secrets_manager_authorization_mode{mode}` | console | 1 for the mode the console runs in, 0 for the others |
-| `secrets_manager_authorization_mode_last_read_timestamp_seconds` | console | The Unix time of the last successful read of the marker. Unset in the `annotations` mode. |
+| `secrets_manager_authorization_mode_last_read_timestamp_seconds` | console | The Unix time of the last successful read of the marker. 0 in the `annotations` mode, which reads none. |
 | `secrets_manager_authorization_mode_changing` | console | 1 while the marker says `kubernetes` and the console runs below it, refusing the requests that change grants |
 | `secrets_manager_authz_shadow_checks_total{rpc}` | console | Decisions the shadow mode asked RBAC about |
 | `secrets_manager_authz_disagreements_total{rpc,direction,expected}` | console | Decisions RBAC would have made otherwise. `direction` is `rbac_allows_more` or `rbac_allows_less`. `expected` is `true` when the move to RBAC itself causes it. |
@@ -208,7 +221,10 @@ annotations still decide and no one's access changes:
 Either of the first two firing during the shadow mode restarts the days the
 checklist counts. A console at the `shadow` or `kubernetes` ceiling exports
 each shadow series at zero when it starts, so the first disagreement or
-error of an RPC is an increase Prometheus sees.
+error of an RPC is an increase Prometheus sees. A disagreement or error
+before Prometheus first scrapes a new pod is in that first sample, which
+`increase()` cannot see: compare the counters' values too, as the
+checklist does.
 
 The console serves its metrics on `/metrics` of its own port.
 `config/monitoring` has no ServiceMonitor for it, as the release does not
