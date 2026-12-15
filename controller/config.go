@@ -21,7 +21,7 @@ const (
 
 	// DefaultSubjectPrefix starts the name of every person the authenticator
 	// maps, as the subjectPrefix of the policy param does.
-	DefaultSubjectPrefix = "oidc:"
+	DefaultSubjectPrefix = bindings.DefaultSubjectPrefix
 
 	// Name is the name the controller writes Events and holds its Lease as.
 	Name = "secrets-manager-controller"

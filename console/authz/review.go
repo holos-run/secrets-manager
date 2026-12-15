@@ -127,6 +127,20 @@ type reviewKey struct {
 	name        string
 }
 
+// key returns the key of a question of the person whose ID token hash is.
+func key(hash [sha256.Size]byte, a authorizationv1.ResourceAttributes) reviewKey {
+	return reviewKey{
+		token:       hash,
+		namespace:   a.Namespace,
+		verb:        a.Verb,
+		group:       a.Group,
+		version:     a.Version,
+		resource:    a.Resource,
+		subresource: a.Subresource,
+		name:        a.Name,
+	}
+}
+
 // Allowed is the package's Allowed, with the answers kept for ReviewTTL.
 // Errors are not kept.
 func (r *Reviewer) Allowed(ctx context.Context, cs kubernetes.Interface, attrs ...authorizationv1.ResourceAttributes) (bool, error) {
@@ -136,17 +150,8 @@ func (r *Reviewer) Allowed(ctx context.Context, cs kubernetes.Interface, attrs .
 	}
 	hash := sha256.Sum256([]byte(token.Raw))
 	for _, a := range attrs {
-		key := reviewKey{
-			token:       hash,
-			namespace:   a.Namespace,
-			verb:        a.Verb,
-			group:       a.Group,
-			version:     a.Version,
-			resource:    a.Resource,
-			subresource: a.Subresource,
-			name:        a.Name,
-		}
-		if v, ok := r.answers.Get(key); ok {
+		k := key(hash, a)
+		if v, ok := r.answers.Get(k); ok {
 			if !v.(bool) {
 				return false, nil
 			}
@@ -156,10 +161,30 @@ func (r *Reviewer) Allowed(ctx context.Context, cs kubernetes.Interface, attrs .
 		if err != nil {
 			return false, err
 		}
-		r.answers.Add(key, allowed, r.ttl)
+		r.answers.Add(k, allowed, r.ttl)
 		if !allowed {
 			return false, nil
 		}
+	}
+	return true, nil
+}
+
+// fresh is the package's Allowed, asked of the API server whatever answers
+// are kept. It keeps the answers that allow, in place of a denial kept from
+// before, and never keeps a denial: a person waiting for the controller to
+// grant them a role must not be refused it for ReviewTTL once it has.
+func (r *Reviewer) fresh(ctx context.Context, cs kubernetes.Interface, attrs ...authorizationv1.ResourceAttributes) (bool, error) {
+	token, ok := rpc.IDTokenFromContext(ctx)
+	if r == nil || !ok {
+		return Allowed(ctx, cs, attrs...)
+	}
+	hash := sha256.Sum256([]byte(token.Raw))
+	for _, a := range attrs {
+		allowed, err := Allowed(ctx, cs, a)
+		if err != nil || !allowed {
+			return false, err
+		}
+		r.answers.Add(key(hash, a), true, r.ttl)
 	}
 	return true, nil
 }
@@ -253,6 +278,26 @@ func (r *Reviewer) OrganizationRole(ctx context.Context, cs kubernetes.Interface
 // ProjectRole does.
 func (r *Reviewer) ProjectRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
 	return r.roles(ctx, cs, projectTiers, namespaces)
+}
+
+// AwaitProjectOwner waits up to timeout, as Await does, for the person to
+// hold the owner tier of a project Namespace, such as once the controller
+// has bound its creator owner. It asks the reviews of the tier without the
+// kept answers, and keeps those that allow. It reports false, and no error,
+// if the person does not hold it when timeout passes.
+func (r *Reviewer) AwaitProjectOwner(ctx context.Context, cs kubernetes.Interface, namespace string, timeout time.Duration) (bool, error) {
+	return r.awaitOwner(ctx, cs, projectTiers, namespace, timeout)
+}
+
+// AwaitOrganizationOwner is AwaitProjectOwner of an organization Namespace.
+func (r *Reviewer) AwaitOrganizationOwner(ctx context.Context, cs kubernetes.Interface, namespace string, timeout time.Duration) (bool, error) {
+	return r.awaitOwner(ctx, cs, organizationTiers, namespace, timeout)
+}
+
+func (r *Reviewer) awaitOwner(ctx context.Context, cs kubernetes.Interface, t tiers, ns string, timeout time.Duration) (bool, error) {
+	return Await(ctx, timeout, func(ctx context.Context) (bool, error) {
+		return r.fresh(ctx, cs, t.member(ns), t.owner(ns))
+	})
 }
 
 // OrganizationRoles returns the person's role in each organization

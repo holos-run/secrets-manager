@@ -274,6 +274,7 @@ func TestAuthorizationFlags(t *testing.T) {
 		"policy-namespace":           "secrets-manager",
 		"policy-param":               "secrets-manager-policy",
 		"require-email-verified":     "true",
+		"subject-prefix":             "oidc:",
 	} {
 		f := cmd.Flags().Lookup(flag)
 		if f == nil {

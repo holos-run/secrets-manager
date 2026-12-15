@@ -47,6 +47,7 @@ var (
 	policyNamespace         string
 	policyParam             string
 	requireEmailVerified    bool
+	subjectPrefix           string
 )
 
 // Command returns the root cobra command for the CLI.
@@ -109,9 +110,12 @@ func Command() *cobra.Command {
 	cmd.Flags().StringVar(&metadataDomain, "metadata-domain", "holos.run", "Domain part of all managed Kubernetes label and annotation keys")
 
 	// Organization creation permission flags
-	cmd.Flags().BoolVar(&disableOrgCreation, "disable-org-creation", false, "Disable the implicit organization creation grant to all authenticated principals")
-	cmd.Flags().StringVar(&orgCreatorUsers, "org-creator-users", "", "Comma-separated email addresses allowed to create organizations")
-	cmd.Flags().StringVar(&orgCreatorRoles, "org-creator-roles", "owner", "Comma-separated OIDC role names allowed to create organizations")
+	// In the kubernetes authorization mode RBAC decides who creates
+	// organizations: whoever holos-org-creator and holos-namespace-creator
+	// are bound to. These flags apply in the annotations and shadow modes.
+	cmd.Flags().BoolVar(&disableOrgCreation, "disable-org-creation", false, "Disable the implicit organization creation grant to all authenticated principals (annotations and shadow modes; in the kubernetes mode the bindings of holos-org-creator decide)")
+	cmd.Flags().StringVar(&orgCreatorUsers, "org-creator-users", "", "Comma-separated email addresses allowed to create organizations (annotations and shadow modes; in the kubernetes mode the bindings of holos-org-creator decide)")
+	cmd.Flags().StringVar(&orgCreatorRoles, "org-creator-roles", "owner", "Comma-separated OIDC role names allowed to create organizations (annotations and shadow modes; in the kubernetes mode the bindings of holos-org-creator decide)")
 	cmd.Flags().StringVar(&rolesClaim, "roles-claim", "groups", "OIDC ID token claim name for role memberships")
 
 	// Authorization flags
@@ -120,6 +124,7 @@ func Command() *cobra.Command {
 	cmd.Flags().StringVar(&kubernetesBackendCAFile, "kubernetes-backend-ca-file", "", "PEM-encoded CA bundle to verify the Backend's certificate with (system roots if empty)")
 	cmd.Flags().StringVar(&policyNamespace, "policy-namespace", controller.DefaultParam.Namespace, "Namespace of the policy param ConfigMap")
 	cmd.Flags().StringVar(&policyParam, "policy-param", controller.DefaultParam.Name, "Name of the policy param ConfigMap, which carries the authorization mode marker")
+	cmd.Flags().StringVar(&subjectPrefix, "subject-prefix", controller.DefaultSubjectPrefix, "Prefix of the Kubernetes user and group names of people, the subjectPrefix of the policy param: in the kubernetes mode a grant of a new Secret binds the User or Group of the prefix and the lowercased email or role")
 	cmd.Flags().BoolVar(&requireEmailVerified, "require-email-verified", true, "In the kubernetes authorization mode, refuse an ID token whose email_verified claim is not true as Unauthenticated; set it as the holos-authenticator Backend's spec.oidc.requireEmailVerified is set")
 
 	// Logging flags
@@ -283,6 +288,7 @@ func Run(cmd *cobra.Command, args []string) error {
 		KubernetesBackendCAFile: kubernetesBackendCAFile,
 		PolicyParam:             types.NamespacedName{Namespace: policyNamespace, Name: policyParam},
 		RequireEmailVerified:    requireEmailVerified,
+		SubjectPrefix:           subjectPrefix,
 	}
 
 	server := console.New(cfg)

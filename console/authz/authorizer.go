@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 
@@ -21,6 +22,13 @@ type Authorizer struct {
 	Reviews *Reviewer
 	// Shadow asks RBAC beside each decision in the shadow mode.
 	Shadow *Shadow
+	// SubjectPrefix starts the Kubernetes user and group names of people, as
+	// the authenticator names them: a grant to a person's email or role binds
+	// the User or Group of the prefix and the lowercased principal.
+	SubjectPrefix string
+	// CreateWait bounds how long a create waits for the controller in the
+	// kubernetes mode; zero is CreateWait.
+	CreateWait time.Duration
 }
 
 // Mode returns the current authorization mode. A request reads it once, so

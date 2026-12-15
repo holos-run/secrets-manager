@@ -24,6 +24,10 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+// DefaultSubjectPrefix starts the name of every person the authenticator
+// maps, as the subjectPrefix of the policy param does by default.
+const DefaultSubjectPrefix = "oidc:"
+
 // The two tiers of a per-secret Role.
 const (
 	SecretViewer = "viewer"
