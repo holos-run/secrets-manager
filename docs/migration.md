@@ -77,7 +77,7 @@ Conversion reports each grant it could not carry over as it was:
 
 The conversion reads the share annotations whoever wrote them: the
 console's ServiceAccount, or a platform ServiceAccount of the policy param
-syncing them from git ([authorization-modes.md](authorization-modes.md#platform-serviceaccounts)).
+syncing them from git in a Namespace the param names ([authorization-modes.md](authorization-modes.md#platform-serviceaccounts)).
 
 The project's `default-share-users` and `default-share-roles` are not
 converted: they are templates, not grants. In the shadow mode the console
