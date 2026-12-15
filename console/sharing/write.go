@@ -354,8 +354,8 @@ func compactJSON(v any) (string, error) {
 
 // settle sets the result of a change from the error of writing it. A
 // missing per-secret Role, a binding of an earlier Secret of the name, which
-// the garbage collector deletes, and a busy or unreachable API leave it
-// pending. A refusal, such as a person who may not write RoleBindings or
+// the garbage collector deletes, a grant changed since it was read, and a
+// busy or unreachable API leave it pending. A refusal, such as a person who may not write RoleBindings or
 // bind the role, or an admission policy, whose message it keeps, fails it,
 // and so does an object of the name that is not the grant's.
 func (w *Writer) settle(ctx context.Context, c *Change, err error) {
@@ -399,6 +399,14 @@ func (w *Writer) settle(ctx context.Context, c *Change, err error) {
 	case connect.CodePermissionDenied, connect.CodeInvalidArgument, connect.CodeInternal, connect.CodeUnauthenticated:
 		fail(cerr.Message())
 	case connect.CodeNotFound:
+		// The per-secret Role a Secret's grant binds is made by the
+		// controller a moment after the Secret; the roles of an
+		// organization or project are installed, and its Namespace is
+		// there, or the grant cannot be written.
+		if w.Target.Secret == nil {
+			fail(cerr.Message())
+			return
+		}
 		c.Result.Message = MsgRoleWait
 	default:
 		c.Result.Message = cerr.Message() + "; send the request again to write it"

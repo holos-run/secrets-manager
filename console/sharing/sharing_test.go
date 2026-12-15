@@ -579,6 +579,37 @@ func TestSaveScheduledEnded(t *testing.T) {
 	}
 }
 
+// TestWriteNotFound checks what a grant becomes when the API server answers
+// NotFound: of a Secret, its per-secret Role is not made yet; of an
+// organization or project, the role or the Namespace is missing.
+func TestWriteNotFound(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name   string
+		target Target
+		state  consolev1.GrantState
+		msg    string
+	}{
+		{"Secret", Target{Namespace: ns, Secret: db}, consolev1.GrantState_GRANT_STATE_PENDING, MsgRoleWait},
+		{"project", project, consolev1.GrantState_GRANT_STATE_FAILED, "not found"},
+		{"organization", Target{Namespace: "holos-org-acme", Organization: true}, consolev1.GrantState_GRANT_STATE_FAILED, "not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, cs, _ := writer(t, tt.target)
+			cs.PrependReactor("create", "rolebindings", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: rbacv1.GroupName, Resource: "clusterroles"}, "x")
+			})
+			users, _ := w.Save(ctx, []*consolev1.ShareGrant{grantOf("dave@example.com", consolev1.Role_ROLE_VIEWER)}, nil, nil)
+			if len(users) != 1 || users[0].State != tt.state || !strings.Contains(users[0].Message, tt.msg) {
+				t.Errorf("results = %v, want %v with %q", users, tt.state, tt.msg)
+			}
+			if tt.state == consolev1.GrantState_GRANT_STATE_FAILED && users[0].Message == MsgRoleWait {
+				t.Errorf("message = %q, of a per-secret Role", users[0].Message)
+			}
+		})
+	}
+}
+
 // TestOwnLast checks that a save removes the person's own grants last.
 func TestOwnLast(t *testing.T) {
 	w, _, _ := writer(t, project)
