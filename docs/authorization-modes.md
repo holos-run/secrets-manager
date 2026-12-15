@@ -121,11 +121,12 @@ organizations and projects, and reads the policy param.
 | `UpdateOrganization`, `UpdateProject` | update the Namespace | `holos-org-editor` may update an organization; only `holos-project-owner` updates a project Namespace |
 | `UpdateProjectDefaultSharing` | update the Namespace | the admission policy lets only holders of `update projects.secrets.holos.run`, project owners, change it |
 | `DeleteOrganization`, `DeleteProject` | delete the Namespace | an owner: `holos-org-owner` and `holos-project-owner` delete the Namespace they are bound in, and no other. `DeleteOrganization` first asks a review of `delete namespaces/<ns>` as the person, and only if it is allowed has the ServiceAccount count the organization's projects: an organization with projects is still refused, by the console (below), and only those who may delete it learn whether it has any. |
-| `CreateOrganization`, `CreateProject` | — | `Unimplemented`: creating as the person is a later item |
+| `CreateOrganization` | create the Namespace | the bindings of `holos-org-creator` and `holos-namespace-creator`; `--disable-org-creation` and `--org-creator-*` do not apply. See [Creating as the person](#creating-as-the-person) |
+| `CreateProject` | create the Namespace | an organization owner bound `holos-namespace-creator`. See [Creating as the person](#creating-as-the-person) |
 | `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
 | `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
 | `GetSecret`, `GetSecretRaw` | get the Secret | a project viewer, or a viewer of the Secret through its per-secret Role. A Secret without the console's managed-by label is `NotFound`, as `ListSecrets` does not list it, even where RBAC lets the person read it |
-| `CreateSecret` | create the Secret | a project editor. The request may name only the creator's own grant and grants identical to the project's default sharing (which the controller applies), and the console reads the default sharing as the person only for grants other than the creator's own; anything else is `FailedPrecondition`. No share annotations are written. |
+| `CreateSecret` | create the Secret, then a RoleBinding per grant | a project editor. Each grant of the request is a per-secret RoleBinding the person writes; a grant they may not give fails alone, not the create. No share annotations are written. See [Creating as the person](#creating-as-the-person) |
 | `UpdateSecret` | update the Secret | a project editor, or an editor of the Secret |
 | `DeleteSecret` | delete the Secret | a project owner |
 
@@ -137,6 +138,61 @@ roles never reach them in this mode (ADR 007); in the annotations and shadow
 modes, though, an organization's grants cascade to its projects, so whoever
 creates an organization of the same name later gains them. Delete the
 projects first.
+
+### Creating as the person
+
+A person creates an organization, project or Secret with their own client,
+and the controller finishes it a moment later (`docs/controller.md`): it
+binds the creator of a Namespace `holos-org-owner` or `holos-project-owner`,
+and makes a new Secret's per-secret viewer and editor Roles. Until then the
+creator cannot read what they made. The console's own creator-becomes-owner
+rule does not apply in this mode.
+
+- **Organizations and projects.** The console asks the person's user name
+  with a SelfSubjectReview and creates the Namespace with its labels, display
+  name, description and the `holos.run/creator` annotation, which the
+  admission policy requires to be the requester (`config/policy`). Grants in
+  the request other than the creator's own are `FailedPrecondition`, as
+  sharing an organization or project is still to come. A project needs its
+  organization.
+- **Secrets.** The console creates the Secret with the creator annotation,
+  then writes each grant of the request as a RoleBinding of the Secret's
+  per-secret Role, as the person (`console/bindings`): the name
+  `holos-secret-<hash>-<tier>-<hash of the subject>`, the subject
+  `--subject-prefix` (default `oidc:`; set it as the controller's flag and
+  the policy param's `subjectPrefix`) and the lowercased email or role, and
+  an owner reference to the Secret, so the controller keeps it. Owner maps to
+  the editor Role, the highest per-secret Role. The creator's own grant, a
+  grant the project's default sharing already gives (the controller writes
+  those), and an expired grant are skipped; a grant that starts later fails,
+  as scheduled grants are still to come.
+
+The create then waits up to 5 seconds (`authz.CreateWait`), retrying with a
+backoff from 100ms to 1s, for the controller: for a Namespace, until reviews
+as the person show the owner tier, asked past the 30-second answer cache (an
+allowed answer replaces a cached denial; a denial is never kept); for a
+Secret, until each grant's RoleBinding is written, since the API server
+refuses a RoleBinding of a Role that does not exist yet. If the wait runs
+out, the response is `pending: true`, with the organization or project
+itself, or for a Secret each grant's result: `WRITTEN`, `PENDING`, `FAILED`
+with its message, or `SKIPPED`. A grant the person may not give, such as a
+project editor who may not create RoleBindings, is `FAILED` with
+`permission denied: requires project owner`; the Secret is still created.
+
+Sending the same request again is safe. If the person's create answers
+`AlreadyExists`, the console checks whether the person made it: a Namespace
+by its creator annotation (the ServiceAccount lists it, as the person may not
+read it yet), and a Secret as the person by its creator, description, URL
+and data. If so it waits again and answers as before, writing the grants
+still pending; if not, the person gets `AlreadyExists`. Only those allowed to
+create learn that a name exists: the API server authorizes and admits a
+create before it looks for the object. The SPA's create dialogs send a
+pending create again once a second, up to 20 times, showing "Finishing
+setup", and list each grant not written.
+
+In the annotations and shadow modes the console creates as its
+ServiceAccount, as before, and answers with the creator as owner at once,
+never pending; the grant results are empty there.
 
 ### Membership and role badges
 
@@ -274,10 +330,16 @@ Backend is absent there: the person's client impersonates
 kubernetes mode a guard on the ServiceAccount's transport fails any request
 other than listing Namespaces, and a list that is neither the first call of
 a request, as in the list RPCs, nor after a review as the person allowed
-them to delete a Namespace, as in `DeleteOrganization`. `TestDecisions` lists the requests whose
-outcome changes between the modes, and in the shadow mode checks the
-disagreement each one counts.
+them to delete a Namespace, as in `DeleteOrganization`, nor after the
+person's create of a Namespace answered `AlreadyExists`. `TestDecisions` lists the requests whose
+outcome changes between the modes, organization and project creates among
+them, and in the shadow mode checks the disagreement each one counts.
+`TestCreateAsPerson` creates an organization, a project and a Secret with
+grants in the kubernetes mode, first with no controller (each answers
+pending, and again when sent again), then with the controller's owner and
+Secret Role reconcilers running as its ServiceAccount (each finishes within
+the wait); `TestCreateResponses` covers the annotations and shadow modes.
 
 ```bash
-KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow' ./console/modes
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow|TestCreate' ./console/modes
 ```
