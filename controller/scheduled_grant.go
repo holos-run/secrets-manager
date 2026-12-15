@@ -41,7 +41,7 @@ const (
 	// permission of the role. It is final; create another ScheduledGrant.
 	ReasonDenied = "Denied"
 	// ReasonInvalidRequester: the creator annotations do not name a
-	// requester. It is final.
+	// requester who is a person. It is final.
 	ReasonInvalidRequester = "InvalidRequester"
 	// ReasonRoleNotFound: the role does not exist. The controller tries
 	// again until expires.
@@ -227,11 +227,18 @@ func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1a
 	return ctrl.Result{}, nil
 }
 
-// requester returns the user and groups of the creator annotations.
+// requester returns the user and groups of the creator annotations. The
+// requester must be a person: a user whose name starts with the subject
+// prefix and not with system:. A grant only a person may ask for is one the
+// controller writes for no one else.
 func (r *ScheduledGrantReconciler) requester(sg *secretsv1alpha1.ScheduledGrant) (*authenticationv1.UserInfo, error) {
 	user := sg.Annotations[r.CreatorAnnotation()]
 	if user == "" {
 		return nil, fmt.Errorf("the %s annotation is missing", r.CreatorAnnotation())
+	}
+	if !r.isPerson(user) {
+		return nil, fmt.Errorf("the requester %s is not a person: the name does not start with %s, or starts with system:",
+			user, r.SubjectPrefix)
 	}
 	var groups []string
 	if err := json.Unmarshal([]byte(sg.Annotations[r.CreatorGroupsAnnotation()]), &groups); err != nil {

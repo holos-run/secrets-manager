@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,6 +203,69 @@ func TestScheduledGrant(t *testing.T) {
 		if !hasSubject(rb, rbacv1.UserKind, bob) {
 			t.Errorf("want the RoleBinding left as it was, got %+v", rb.Subjects)
 		}
+	})
+
+	// scheduleAs creates, as a client of user and groups, a ScheduledGrant of
+	// holos-project-viewer to carol that starts now.
+	scheduleAs := func(t *testing.T, c client.Client, namespace, user string, groups []string) *secretsv1alpha1.ScheduledGrant {
+		t.Helper()
+		b, err := json.Marshal(groups)
+		must(t, err)
+		sg := &secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      uniqueName("grant-"),
+				Annotations: map[string]string{
+					domain + "/creator":        user,
+					domain + "/creator-groups": string(b),
+				},
+			},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				NotBefore: metav1.NewTime(now),
+			},
+		}
+		must(t, c.Create(ctx, sg))
+		synced(t, sg)
+		return sg
+	}
+
+	t.Run("checks a role the requester holds through a group", func(t *testing.T) {
+		f := newFixture(t)
+		const dave, team = "oidc:dave@example.com", "oidc:dev-team"
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: uniqueName("team-")},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-owner"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: team}},
+		}
+		must(t, admin.Create(ctx, rb))
+		groups := append(userGroups(dave), team)
+		sg := scheduleAs(t, asMember(t, dave, team), f.projectNamespace, dave, groups)
+
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionTrue, ReasonGranted)
+		if _, err := binding(sg); err != nil {
+			t.Fatalf("want the RoleBinding written, got %v", err)
+		}
+		if sg.Status.Requester == nil || !slices.Equal(sg.Status.Requester.Groups, groups) {
+			t.Errorf("want the requester's groups %v recorded, got %+v", groups, sg.Status.Requester)
+		}
+	})
+
+	t.Run("refuses a requester who is not a person", func(t *testing.T) {
+		f := newFixture(t)
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: uniqueName("robot-")},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-owner"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: "default", Name: "robot"}},
+		}
+		must(t, admin.Create(ctx, rb))
+		sg := scheduleAs(t, as(t, robot), f.projectNamespace, robot, userGroups(robot))
+
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonInvalidRequester)
+		requireNoBinding(t, sg)
 	})
 
 	t.Run("reports a deleted RoleBinding revoked and does not write it again", func(t *testing.T) {

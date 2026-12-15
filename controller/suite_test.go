@@ -299,8 +299,23 @@ func as(t *testing.T, user string) client.Client {
 }
 
 func impersonate(user string) (client.Client, error) {
+	return impersonateGroups(user, userGroups(user))
+}
+
+// asMember returns a client that impersonates a user who is a member of
+// groups, besides system:authenticated.
+func asMember(t *testing.T, user string, groups ...string) client.Client {
+	t.Helper()
+	c, err := impersonateGroups(user, append(userGroups(user), groups...))
+	if err != nil {
+		t.Fatalf("building client for %s: %v", user, err)
+	}
+	return c
+}
+
+func impersonateGroups(user string, groups []string) (client.Client, error) {
 	cfg := rest.CopyConfig(adminConfig)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: userGroups(user)}
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: groups}
 	return client.New(cfg, client.Options{Scheme: NewScheme()})
 }
 
