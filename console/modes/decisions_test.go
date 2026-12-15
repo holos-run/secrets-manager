@@ -56,6 +56,20 @@ var decisions = []decision{
 		name: "secret owner reads another", person: dave, call: getSecret("api"),
 		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
 	},
+	{name: "project editor creates a Secret", person: bob, call: createSecret(bob)},
+	{
+		name: "stranger creates a Secret naming herself owner", person: gina, call: createSecret(gina),
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "project viewer creates a Secret naming herself owner", person: carol, call: createSecret(carol),
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
+	{
+		name: "edit role holder creates a Secret", person: erin, call: createSecret(erin),
+		annotations: connect.CodePermissionDenied, kubernetes: 0,
+		shadow: unexpectedMore,
+	},
 	{name: "project editor updates a Secret", person: bob, call: updateSecret("db")},
 	{name: "secret owner updates it", person: dave, call: updateSecret("db")},
 	{
@@ -157,6 +171,18 @@ var decisions = []decision{
 func getSecret(name string) func(context.Context, *console, *fixture) error {
 	return func(ctx context.Context, c *console, f *fixture) error {
 		_, err := c.secrets.GetSecret(ctx, connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: name}))
+		return err
+	}
+}
+
+// createSecret creates a Secret whose grants name the creator its owner, as
+// the console's dialog does.
+func createSecret(creator string) func(context.Context, *console, *fixture) error {
+	return func(ctx context.Context, c *console, f *fixture) error {
+		_, err := c.secrets.CreateSecret(ctx, connect.NewRequest(&consolev1.CreateSecretRequest{
+			Project: f.project, Name: "new", StringData: map[string]string{"k": "example"},
+			UserGrants: []*consolev1.ShareGrant{{Principal: creator, Role: consolev1.Role_ROLE_OWNER}},
+		}))
 		return err
 	}
 }

@@ -121,13 +121,14 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 		return nil, err
 	}
 	ns := h.k8s.Resolver.ProjectNamespace(msg.Project)
-	if len(msg.UserGrants)+len(msg.RoleGrants) > 0 {
+	users := shareGrantsToAnnotations(msg.UserGrants)
+	roles := shareGrantsToAnnotations(msg.RoleGrants)
+	// Read the default sharing only for grants other than the creator's own.
+	if len(extraGrants(claims.Email, users, roles, nil, nil)) > 0 {
 		defaultUsers, defaultRoles, err := h.defaultGrantsAsPerson(ctx, cs, ns)
 		if err != nil {
 			return nil, authz.KubeError(err, fmt.Sprintf("project %q", msg.Project), needEditor)
 		}
-		users := shareGrantsToAnnotations(msg.UserGrants)
-		roles := shareGrantsToAnnotations(msg.RoleGrants)
 		if extra := extraGrants(claims.Email, users, roles, defaultUsers, defaultRoles); len(extra) > 0 {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
 				"sharing a new Secret with %s is not available in the kubernetes authorization mode yet: create it without them, then have a project owner grant access with a RoleBinding",

@@ -274,15 +274,12 @@ func (h *Handler) CreateSecret(
 		}
 	}
 
-	// Check that the user has write permission based on the requested sharing grants
-	// and project grants. Access check happens before adding creator-as-owner so that
-	// viewers cannot bypass the check by being elevated via ensureCreatorOwner.
-	now := time.Now()
-	activeUsers := ActiveGrantsMap(shareUsers, now)
-	activeRoles := ActiveGrantsMap(shareRoles, now)
+	// Only the caller's project role authorizes creating a Secret. The
+	// grants the request names, and the project's default grants, are the
+	// new Secret's share annotations, never the caller's permission: anyone
+	// could name themselves its owner.
 	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
-
-	err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsWrite)
+	err := h.checkAccess(claims.Email, claims.Roles, nil, nil, projUsers, projRoles, rbac.PermissionSecretsWrite)
 	h.shadow(ctx, mode, "CreateSecret", req.Msg.Name, authz.Secret("create", h.k8s.Resolver.ProjectNamespace(project), ""), err == nil, claims, projUsers, projRoles)
 	if err != nil {
 		slog.WarnContext(ctx, "secret create denied",

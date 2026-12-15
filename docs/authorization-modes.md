@@ -16,7 +16,11 @@ mapping), `console/kubeclient` (the person's clients) and the
 
 The annotations mode is the console as it was before the modes: the handlers
 get a nil `*authz.Authorizer`, the console reads no marker, and nothing in
-this page applies to it.
+this page applies to it. One change applies to it too: `CreateSecret` is
+allowed by the caller's project role alone (a project editor or owner). The
+grants the request names, and the project's default sharing, become the new
+Secret's share annotations; they used to authorize the create as well, so
+anyone could create a Secret in any project by naming themselves its owner.
 
 ## The flag is a ceiling
 
@@ -95,7 +99,7 @@ organizations and projects, and reads the policy param.
 | `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
 | `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
 | `GetSecret`, `GetSecretRaw` | get the Secret | a project viewer, or a viewer of the Secret through its per-secret Role |
-| `CreateSecret` | create the Secret | a project editor. The request may name only the creator's own grant and grants identical to the project's default sharing (which the controller applies); anything else is `FailedPrecondition`. No share annotations are written. |
+| `CreateSecret` | create the Secret | a project editor. The request may name only the creator's own grant and grants identical to the project's default sharing (which the controller applies), and the console reads the default sharing as the person only for grants other than the creator's own; anything else is `FailedPrecondition`. No share annotations are written. |
 | `UpdateSecret` | update the Secret | a project editor, or an editor of the Secret |
 | `DeleteSecret` | delete the Secret | a project owner |
 
@@ -170,7 +174,7 @@ reviews of one request at once (a list sends one check per Namespace), and
 |-----|----------|
 | `ListSecrets` | `list secrets` in the project; the annotations allow it when the project's grants cascade list or one listed Secret is accessible |
 | `GetSecret`, `GetSecretRaw` | `get secrets/<name>` |
-| `CreateSecret` | `create secrets` |
+| `CreateSecret` | `create secrets`; the annotations allow it by the project role alone, never by the grants the request names |
 | `UpdateSecret` | `update secrets/<name>` |
 | `DeleteSecret` | `delete secrets/<name>` |
 | `UpdateSharing`, `Update*Sharing` | `create rolebindings` |
@@ -221,7 +225,10 @@ not to delete or share it. So RBAC allowing more is expected when the
 person's project role reaches the verb's tier (a project viewer reading a
 Secret), and allowing less when it does not and the per-secret Roles do not
 carry the verb (the owner of one Secret deleting it, sharing it or listing
-the project).
+the project). Creating a Secret is the exception: both models let a project
+editor create one, and nothing else, since no grant of a Secret that does
+not exist yet can allow it, so any disagreement about `CreateSecret` is
+`expected="false"`.
 
 Any other disagreement is `expected="false"` and worth a look before the
 install moves to the kubernetes mode: someone with the cluster's `edit` role

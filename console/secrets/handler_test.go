@@ -826,7 +826,7 @@ func TestHandler_CreateSecret(t *testing.T) {
 		// Given: No secrets exist, user is editor
 		fakeClient := fake.NewClientset(testProjectNS())
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("user@example.com"))
 
 		claims := &rpc.Claims{
 			Sub:   "user-123",
@@ -993,7 +993,7 @@ func TestHandler_CreateSecret(t *testing.T) {
 		// Given: User provides editor grants for the new secret
 		fakeClient := fake.NewClientset(testProjectNS())
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("platformeditor@example.com"))
 
 		claims := &rpc.Claims{
 			Sub:   "user-123",
@@ -1032,7 +1032,7 @@ func TestHandler_CreateSecret(t *testing.T) {
 		}
 		fakeClient := fake.NewClientset(testProjectNS(), existing)
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("user@example.com"))
 
 		claims := &rpc.Claims{
 			Sub:   "user-123",
@@ -1069,7 +1069,7 @@ func TestHandler_CreateSecret_AuditLogging(t *testing.T) {
 	t.Run("logs secret_create on success", func(t *testing.T) {
 		fakeClient := fake.NewClientset(testProjectNS())
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("user@example.com"))
 
 		logHandler := &testLogHandler{}
 		oldLogger := slog.Default()
@@ -2183,7 +2183,7 @@ func TestHandler_CreateSecret_StringData(t *testing.T) {
 	t.Run("string_data values are base64-encoded into data", func(t *testing.T) {
 		fakeClient := fake.NewClientset(testProjectNS())
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("user@example.com"))
 
 		claims := &rpc.Claims{
 			Sub:   "user-123",
@@ -2225,7 +2225,7 @@ func TestHandler_CreateSecret_StringData(t *testing.T) {
 	t.Run("string_data takes precedence over data for same key", func(t *testing.T) {
 		fakeClient := fake.NewClientset(testProjectNS())
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("user@example.com"))
 
 		claims := &rpc.Claims{
 			Sub:   "user-123",
@@ -2583,7 +2583,7 @@ func TestHandler_DescriptionAndURL(t *testing.T) {
 	t.Run("CreateSecret stores description and url", func(t *testing.T) {
 		fakeClient := fake.NewClientset(testProjectNS())
 		k8sClient := NewK8sClient(fakeClient, testResolver())
-		handler := NewProjectScopedHandler(k8sClient, nil)
+		handler := NewProjectScopedHandler(k8sClient, projectEditor("user@example.com"))
 
 		claims := &rpc.Claims{Sub: "u1", Email: "user@example.com", Roles: []string{}}
 		ctx := rpc.ContextWithClaims(context.Background(), claims)
@@ -2714,6 +2714,12 @@ func TestHandler_DescriptionAndURL(t *testing.T) {
 type mockProjectResolver struct {
 	users  map[string]string
 	groups map[string]string
+}
+
+// projectEditor returns a ProjectResolver in whose project email is an
+// editor, who may create Secrets.
+func projectEditor(email string) *mockProjectResolver {
+	return &mockProjectResolver{users: map[string]string{email: "editor"}}
 }
 
 func (m *mockProjectResolver) GetProjectGrants(_ context.Context, _ string) (map[string]string, map[string]string, error) {
@@ -2985,13 +2991,15 @@ func TestGetSecret_NoGrantsDeniesAccess(t *testing.T) {
 }
 
 // mockCombinedResolver implements both ProjectResolver and DefaultShareResolver.
+// mockCombinedResolver resolves a project in which creator@example.com is
+// an editor, with default grants.
 type mockCombinedResolver struct {
 	defaultUsers []AnnotationGrant
 	defaultRoles []AnnotationGrant
 }
 
 func (m *mockCombinedResolver) GetProjectGrants(_ context.Context, _ string) (map[string]string, map[string]string, error) {
-	return nil, nil, nil
+	return map[string]string{"creator@example.com": "editor"}, nil, nil
 }
 
 func (m *mockCombinedResolver) GetDefaultGrants(_ context.Context, _ string) ([]AnnotationGrant, []AnnotationGrant, error) {
@@ -3048,7 +3056,7 @@ func TestCreateSecret_MergesDefaultGrants(t *testing.T) {
 
 func TestCreateSecret_RequestGrantOverridesDefaultForSamePrincipal(t *testing.T) {
 	// Default gives bob viewer, request gives bob editor — editor should win.
-	// Creator is a different user (alice) so bob is not elevated to owner.
+	// The creator is another user, so bob is not elevated to owner.
 	resolver := &mockCombinedResolver{
 		defaultUsers: []AnnotationGrant{{Principal: "bob@example.com", Role: "viewer"}},
 	}
@@ -3057,8 +3065,8 @@ func TestCreateSecret_RequestGrantOverridesDefaultForSamePrincipal(t *testing.T)
 	handler := NewProjectScopedHandler(k8sClient, resolver)
 
 	claims := &rpc.Claims{
-		Sub:   "user-alice",
-		Email: "alice@example.com",
+		Sub:   "user-creator",
+		Email: "creator@example.com",
 		Roles: []string{"editor"},
 	}
 	ctx := rpc.ContextWithClaims(context.Background(), claims)
@@ -3068,7 +3076,7 @@ func TestCreateSecret_RequestGrantOverridesDefaultForSamePrincipal(t *testing.T)
 		Project: "test-namespace",
 		Data:    map[string][]byte{"key": []byte("value")},
 		UserGrants: []*consolev1.ShareGrant{
-			{Principal: "alice@example.com", Role: consolev1.Role_ROLE_EDITOR},
+			{Principal: "creator@example.com", Role: consolev1.Role_ROLE_EDITOR},
 			{Principal: "bob@example.com", Role: consolev1.Role_ROLE_EDITOR},
 		},
 	})
@@ -3226,4 +3234,82 @@ func TestCreateSecret_DefaultRoleGrantsMerged(t *testing.T) {
 		}
 	}
 	t.Errorf("expected engineering in share-roles from defaults, got %v", roles)
+}
+
+// TestCreateSecret_RequestGrantsDoNotAuthorize asserts that the grants a
+// request names for the new Secret never authorize creating it: only the
+// caller's project role does. A person with no project role, or a project
+// viewer, cannot create a Secret by naming themselves its editor or owner.
+func TestCreateSecret_RequestGrantsDoNotAuthorize(t *testing.T) {
+	tests := []struct {
+		name      string
+		projUsers map[string]string
+		grants    []*consolev1.ShareGrant
+		roles     []*consolev1.ShareGrant
+		wantCode  connect.Code
+	}{
+		{
+			name:     "no project role, names self owner",
+			grants:   []*consolev1.ShareGrant{{Principal: "mallory@example.com", Role: consolev1.Role_ROLE_OWNER}},
+			wantCode: connect.CodePermissionDenied,
+		},
+		{
+			name:      "project viewer, names self editor",
+			projUsers: map[string]string{"mallory@example.com": "viewer"},
+			grants:    []*consolev1.ShareGrant{{Principal: "mallory@example.com", Role: consolev1.Role_ROLE_EDITOR}},
+			wantCode:  connect.CodePermissionDenied,
+		},
+		{
+			name:      "project viewer, names own role group owner",
+			projUsers: map[string]string{"mallory@example.com": "viewer"},
+			roles:     []*consolev1.ShareGrant{{Principal: "staff", Role: consolev1.Role_ROLE_OWNER}},
+			wantCode:  connect.CodePermissionDenied,
+		},
+		{
+			name:      "project editor, names self owner",
+			projUsers: map[string]string{"mallory@example.com": "editor"},
+			grants:    []*consolev1.ShareGrant{{Principal: "mallory@example.com", Role: consolev1.Role_ROLE_OWNER}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClient := fake.NewClientset(testProjectNS())
+			handler := NewProjectScopedHandler(NewK8sClient(fakeClient, testResolver()), &mockProjectResolver{users: tt.projUsers})
+			ctx := rpc.ContextWithClaims(context.Background(), &rpc.Claims{
+				Sub:   "sub-mallory",
+				Email: "mallory@example.com",
+				Roles: []string{"staff"},
+			})
+			_, err := handler.CreateSecret(ctx, connect.NewRequest(&consolev1.CreateSecretRequest{
+				Name:       "new-secret",
+				Project:    "test-namespace",
+				StringData: map[string]string{"key": "value"},
+				UserGrants: tt.grants,
+				RoleGrants: tt.roles,
+			}))
+			if tt.wantCode != 0 {
+				if connect.CodeOf(err) != tt.wantCode {
+					t.Fatalf("err = %v, want %s", err, tt.wantCode)
+				}
+				if _, err := fakeClient.CoreV1().Secrets("prj-test-namespace").Get(context.Background(), "new-secret", metav1.GetOptions{}); err == nil {
+					t.Error("the Secret was created")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want success", err)
+			}
+			secret, err := fakeClient.CoreV1().Secrets("prj-test-namespace").Get(context.Background(), "new-secret", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			users, err := GetShareUsers(testMetadataResolver, secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(users) != 1 || users[0].Principal != "mallory@example.com" || users[0].Role != "owner" {
+				t.Errorf("share-users = %v, want the request's grant", users)
+			}
+		})
+	}
 }

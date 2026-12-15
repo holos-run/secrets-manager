@@ -23,7 +23,10 @@ import (
 // Secret's own grants to get and update it, but never to delete or share it.
 // So RBAC allowing more is expected when the project role reaches the tier
 // of the verb, and allowing less when it does not and the per-secret Roles
-// do not carry the verb.
+// do not carry the verb. A create is decided by the project role alone under
+// both, as no grant of a Secret that does not exist yet can allow it, so a
+// disagreement about one is expected only where the project role allows it,
+// and RBAC allowing less never is.
 func (h *Handler) shadow(ctx context.Context, mode authz.Mode, method, name string, attr authorizationv1.ResourceAttributes, allowed bool, claims *rpc.Claims, projUsers, projRoles map[string]string) {
 	if mode != authz.ModeShadow {
 		return
@@ -31,6 +34,7 @@ func (h *Handler) shadow(ctx context.Context, mode authz.Mode, method, name stri
 	projRole := rbac.BestRoleFromGrants(claims.Email, claims.Roles, projUsers, projRoles)
 	reaches := rbac.RoleLevel(projRole) >= rbac.RoleLevel(secretTier(attr))
 	carried := attr.Name != "" && attr.Resource == "secrets" && (attr.Verb == "get" || attr.Verb == "update")
+	create := attr.Resource == "secrets" && attr.Verb == "create"
 	h.authz.Compare(ctx, mode, authz.Check{
 		RPC:        method,
 		Namespace:  attr.Namespace,
@@ -38,7 +42,7 @@ func (h *Handler) shadow(ctx context.Context, mode authz.Mode, method, name stri
 		Attributes: []authorizationv1.ResourceAttributes{attr},
 		Allowed:    allowed,
 		ExpectMore: reaches,
-		ExpectLess: !reaches && !carried,
+		ExpectLess: !reaches && !carried && !create,
 	})
 }
 
