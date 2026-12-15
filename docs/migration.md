@@ -102,14 +102,16 @@ while that RoleBinding is there it is a conflict. One that ended `Invalid` is
 left as it is and reported, as the controller would refuse the same spec
 again, and one that ended `Expired` is pruned once its `exp` has passed.
 
-The reconciler works per Namespace, and runs again when the Namespace, one of
-its holos Secrets, or an object of the migration source in it changes, when
-the param changes, and at the next expiry of a grant. An object it fails to
-write or delete does not stop the others: it applies the whole plan, then
-returns every error, and is retried. It reads the mode from
-the cache, and again from the API server just before it writes; if they
-differ it writes nothing, and runs again when the cache sees the param
-change.
+The reconciler works per Namespace. It runs again when the Namespace or one
+of its holos Secrets changes; when a RoleBinding or ScheduledGrant in it
+changes that is of the migration source or of a name it writes
+(`migration-*`, `scheduledgrant-migration-*`), so removing an object in the
+way of a grant writes the grant; when the param changes; and at the next
+expiry of a grant. An object it fails to write or delete does not stop the
+others: it applies the whole plan, then returns every error, and is retried.
+It reads the mode from the cache, and again from the API server just before
+it writes; if they differ it writes nothing, and runs again when the cache
+sees the param change.
 
 ## Leaving the shadow mode
 

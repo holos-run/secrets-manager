@@ -79,8 +79,9 @@ func Setup(mgr manager.Manager, c controller.Config, clk clock.PassiveClock) (co
 
 // SetupWithManager adds the reconciler to the manager. It reconciles
 // Namespaces, and a Namespace again when one of its Secrets, or a
-// RoleBinding or ScheduledGrant of the migration source in it, changes, and
-// every Namespace when the policy param changes.
+// RoleBinding or ScheduledGrant in it of the migration source or of a name
+// conversion writes, changes, and every Namespace when the policy param
+// changes.
 func (r *Reconciler) SetupWithManager(mgr manager.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("migration").
@@ -312,10 +313,14 @@ func namespaceOf(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: obj.GetNamespace()}}}
 }
 
-// namespaceOfMigration maps an object of the migration source to its
-// Namespace.
+// namespaceOfMigration maps a RoleBinding or ScheduledGrant of the migration
+// source, or of a name conversion writes, to its Namespace. An object of
+// such a name and another source is a conflict, and when it changes or is
+// deleted the conversion runs again, and may write the grant.
 func (r *Reconciler) namespaceOfMigration(ctx context.Context, obj client.Object) []reconcile.Request {
-	if obj.GetAnnotations()[r.SourceAnnotation()] != controller.SourceMigration {
+	name := obj.GetName()
+	if obj.GetAnnotations()[r.SourceAnnotation()] != controller.SourceMigration &&
+		!strings.HasPrefix(name, NamePrefix) && !strings.HasPrefix(name, controller.ScheduledGrantBindingName(NamePrefix)) {
 		return nil
 	}
 	return namespaceOf(ctx, obj)

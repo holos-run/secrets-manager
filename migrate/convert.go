@@ -289,7 +289,7 @@ func (cv *conversion) scheduledGrant(t target, ref rbacv1.RoleRef, subject rbacv
 	if exp != nil {
 		key += ":" + strconv.FormatInt(exp.Unix(), 10)
 	}
-	name := "migration-" + ref.Name + "-" + hash(key)
+	name := NamePrefix + ref.Name + "-" + hash(key)
 	if _, ok := cv.grants[name]; ok {
 		return
 	}
@@ -338,11 +338,15 @@ func (cv *conversion) finish() *Objects {
 	return cv.objs
 }
 
+// NamePrefix starts the name of every RoleBinding and ScheduledGrant
+// conversion writes.
+const NamePrefix = "migration-"
+
 // BindingName returns the name of the RoleBinding conversion writes of a role
 // to a subject: migration-<role>-<hash of the subject>, so the binding of a
 // role to a subject has one name, and conversion finds it again.
 func BindingName(role string, subject rbacv1.Subject) string {
-	return "migration-" + role + "-" + hash(subject.Kind+":"+subject.Name)
+	return NamePrefix + role + "-" + hash(subject.Kind+":"+subject.Name)
 }
 
 // hash returns the first 48 bits of the SHA-256 of s in hex.

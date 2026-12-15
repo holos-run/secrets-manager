@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
 	"github.com/holos-run/secrets-manager/console/secrets"
@@ -199,4 +201,27 @@ func TestPlan(t *testing.T) {
 			t.Errorf("want both replaced, got %v", got)
 		}
 	})
+}
+
+func TestNamespaceOfMigration(t *testing.T) {
+	r := &Reconciler{Converter: Converter{Config: testConfig}}
+	for _, tc := range []struct {
+		obj  client.Object
+		want bool
+	}{
+		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "any", Annotations: map[string]string{
+			domain + "/source": controller.SourceMigration}}}, true},
+		// Objects in the way of a name conversion writes: their deletion
+		// lets it write the grant.
+		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "migration-holos-org-viewer-0123"}}, true},
+		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: controller.ScheduledGrantBindingName("migration-holos-org-viewer-0123")}}, true},
+		{&secretsv1alpha1.ScheduledGrant{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "migration-holos-org-viewer-0123"}}, true},
+		{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "holos-org-owner-creator"}}, false},
+		{&secretsv1alpha1.ScheduledGrant{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "grant"}}, false},
+	} {
+		got := r.namespaceOfMigration(context.Background(), tc.obj)
+		if (len(got) == 1 && got[0].Name == "ns") != tc.want {
+			t.Errorf("%T %s: want mapped %v, got %v", tc.obj, tc.obj.GetName(), tc.want, got)
+		}
+	}
 }
