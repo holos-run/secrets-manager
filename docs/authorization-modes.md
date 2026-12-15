@@ -170,12 +170,13 @@ a Namespace name:
 
 | API error | Connect code and message |
 |-----------|--------------------------|
-| Forbidden | `PermissionDenied`, `permission denied: requires project editor` (the tier of the request) |
+| Forbidden | `PermissionDenied`, `permission denied: requires project editor` (the tier of the request); the API server's reason and message are logged at debug level |
+| a 403 that is not a Kubernetes Status: the Backend refused the request | `Unavailable`, and a warning in the console's log, `authenticator backend refused the request` |
 | Unauthorized | `Unauthenticated`, sign in again |
 | NotFound | `NotFound`, `secret "db" not found` |
 | AlreadyExists | `AlreadyExists` |
 | Conflict | `Aborted`, try again |
-| Invalid, BadRequest | `InvalidArgument`, with the API server's reason (admission policy messages) |
+| Invalid, BadRequest | `InvalidArgument`, with the API server's message (admission policy messages), the Namespace's name replaced by the project or organization it is (`authz.Scope`) |
 | TooManyRequests, ServiceUnavailable, timeouts | `Unavailable` |
 | a token missing or about to expire | `Unauthenticated` |
 | the Backend cannot be reached | `Unavailable` |

@@ -55,6 +55,11 @@ func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClien
 
 func secretName(name string) string { return fmt.Sprintf("secret %q", name) }
 
+// scope is the Namespace of a project, as KubeError shows it to the person.
+func (h *Handler) scope(project string) authz.Scope {
+	return authz.Scope{Namespace: h.k8s.Resolver.ProjectNamespace(project), Name: fmt.Sprintf("project %q", project)}
+}
+
 // listSecretsAsPerson lists the project's holos Secrets as the person.
 func (h *Handler) listSecretsAsPerson(ctx context.Context, claims *rpc.Claims, project string) (*connect.Response[consolev1.ListSecretsResponse], error) {
 	_, k8s, err := h.asPerson(ctx)
@@ -63,7 +68,7 @@ func (h *Handler) listSecretsAsPerson(ctx context.Context, claims *rpc.Claims, p
 	}
 	list, err := k8s.ListSecrets(ctx, project)
 	if err != nil {
-		return nil, authz.KubeError(err, fmt.Sprintf("project %q", project), needViewer)
+		return nil, authz.KubeError(err, h.scope(project), fmt.Sprintf("project %q", project), needViewer)
 	}
 	secrets := make([]*consolev1.SecretMetadata, 0, len(list.Items))
 	for i := range list.Items {
@@ -99,7 +104,7 @@ func (h *Handler) getSecretAsPerson(ctx context.Context, claims *rpc.Claims, pro
 	}
 	secret, err := k8s.GetSecret(ctx, project, name)
 	if err != nil {
-		err = authz.KubeError(err, secretName(name), needViewer)
+		err = authz.KubeError(err, h.scope(project), secretName(name), needViewer)
 		if connect.CodeOf(err) == connect.CodePermissionDenied {
 			logAuditDenied(ctx, claims, name, project)
 		}
@@ -127,7 +132,7 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 	if len(extraGrants(claims.Email, users, roles, nil, nil)) > 0 {
 		defaultUsers, defaultRoles, err := h.defaultGrantsAsPerson(ctx, cs, ns)
 		if err != nil {
-			return nil, authz.KubeError(err, fmt.Sprintf("project %q", msg.Project), needEditor)
+			return nil, authz.KubeError(err, h.scope(msg.Project), fmt.Sprintf("project %q", msg.Project), needEditor)
 		}
 		if extra := extraGrants(claims.Email, users, roles, defaultUsers, defaultRoles); len(extra) > 0 {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
@@ -145,7 +150,7 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 	}
 	data := mergeStringData(msg.Data, msg.StringData)
 	if _, err := k8s.create(ctx, ns, msg.Name, data, annotations); err != nil {
-		return nil, authz.KubeError(err, secretName(msg.Name), needEditor)
+		return nil, authz.KubeError(err, h.scope(msg.Project), secretName(msg.Name), needEditor)
 	}
 
 	slog.InfoContext(ctx, "secret created",
@@ -221,7 +226,7 @@ func (h *Handler) updateSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 	}
 	data := mergeStringData(msg.Data, msg.StringData)
 	if _, err := k8s.UpdateSecret(ctx, msg.Project, msg.Name, data, msg.Description, msg.Url); err != nil {
-		return nil, authz.KubeError(err, secretName(msg.Name), needEditor)
+		return nil, authz.KubeError(err, h.scope(msg.Project), secretName(msg.Name), needEditor)
 	}
 	slog.InfoContext(ctx, "secret updated",
 		slog.String("action", "secret_update"),
@@ -242,7 +247,7 @@ func (h *Handler) deleteSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 		return nil, err
 	}
 	if err := k8s.DeleteSecret(ctx, project, name); err != nil {
-		return nil, authz.KubeError(err, secretName(name), needOwner)
+		return nil, authz.KubeError(err, h.scope(project), secretName(name), needOwner)
 	}
 	slog.InfoContext(ctx, "secret deleted",
 		slog.String("action", "secret_delete"),

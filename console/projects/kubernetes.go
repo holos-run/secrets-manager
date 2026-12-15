@@ -51,7 +51,7 @@ func (h *Handler) listProjectsAsPerson(ctx context.Context, claims *rpc.Claims, 
 	}
 	roles, err := h.authz.Reviews.ProjectRoles(ctx, cs, names)
 	if err != nil {
-		return nil, authz.KubeError(err, "projects", "project viewer")
+		return nil, authz.KubeError(err, authz.Scope{}, "projects", "project viewer")
 	}
 	var result []*consolev1.Project
 	for i, ns := range allProjects {
@@ -93,6 +93,11 @@ var (
 
 func projectName(name string) string { return fmt.Sprintf("project %q", name) }
 
+// scope is the Namespace of a project, as KubeError shows it to the person.
+func (h *Handler) scope(name string) authz.Scope {
+	return authz.Scope{Namespace: h.k8s.Resolver.ProjectNamespace(name), Name: projectName(name)}
+}
+
 // asPerson returns the person's client and a K8sClient that calls the API
 // as them.
 func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClient, error) {
@@ -112,7 +117,7 @@ func (h *Handler) getProjectAsPerson(ctx context.Context, claims *rpc.Claims, na
 	}
 	ns, err := k8s.GetProject(ctx, name)
 	if err != nil {
-		err = authz.KubeError(err, projectName(name), needViewer)
+		err = authz.KubeError(err, h.scope(name), projectName(name), needViewer)
 		if connect.CodeOf(err) == connect.CodePermissionDenied {
 			h.audit(ctx, slog.LevelWarn, "project access denied", action+"_denied", claims, name, "")
 		}
@@ -120,7 +125,7 @@ func (h *Handler) getProjectAsPerson(ctx context.Context, claims *rpc.Claims, na
 	}
 	role, err := h.authz.Reviews.ProjectRole(ctx, cs, ns.Name)
 	if err != nil {
-		return nil, rbac.RoleUnspecified, authz.KubeError(err, projectName(name), needViewer)
+		return nil, rbac.RoleUnspecified, authz.KubeError(err, h.scope(name), projectName(name), needViewer)
 	}
 	h.audit(ctx, slog.LevelInfo, "project accessed", action, claims, name, GetOrganization(h.k8s.Resolver, ns))
 	return ns, role, nil
@@ -150,7 +155,7 @@ func (h *Handler) updateProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 	}
 	ns, err := k8s.UpdateProject(ctx, msg.Name, msg.DisplayName, msg.Description)
 	if err != nil {
-		return nil, authz.KubeError(err, projectName(msg.Name), needOwner)
+		return nil, authz.KubeError(err, h.scope(msg.Name), projectName(msg.Name), needOwner)
 	}
 	h.audit(ctx, slog.LevelInfo, "project updated", "project_update", claims, msg.Name, GetOrganization(h.k8s.Resolver, ns))
 	return connect.NewResponse(&consolev1.UpdateProjectResponse{}), nil
@@ -168,11 +173,11 @@ func (h *Handler) updateProjectDefaultSharingAsPerson(ctx context.Context, claim
 	updated, err := k8s.UpdateProjectDefaultSharing(ctx, msg.Name,
 		shareGrantsToAnnotations(msg.DefaultUserGrants), shareGrantsToAnnotations(msg.DefaultRoleGrants))
 	if err != nil {
-		return nil, authz.KubeError(err, projectName(msg.Name), needOwner)
+		return nil, authz.KubeError(err, h.scope(msg.Name), projectName(msg.Name), needOwner)
 	}
 	role, err := h.authz.Reviews.ProjectRole(ctx, cs, updated.Name)
 	if err != nil {
-		return nil, authz.KubeError(err, projectName(msg.Name), needViewer)
+		return nil, authz.KubeError(err, h.scope(msg.Name), projectName(msg.Name), needViewer)
 	}
 	h.audit(ctx, slog.LevelInfo, "project default sharing updated", "project_default_sharing_update", claims, msg.Name, GetOrganization(h.k8s.Resolver, updated))
 	return connect.NewResponse(&consolev1.UpdateProjectDefaultSharingResponse{
@@ -189,7 +194,7 @@ func (h *Handler) deleteProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 		return nil, err
 	}
 	if err := k8s.DeleteProject(ctx, name); err != nil {
-		return nil, authz.KubeError(err, projectName(name), needOwner)
+		return nil, authz.KubeError(err, h.scope(name), projectName(name), needOwner)
 	}
 	h.audit(ctx, slog.LevelInfo, "project deleted", "project_delete", claims, name, "")
 	return connect.NewResponse(&consolev1.DeleteProjectResponse{}), nil

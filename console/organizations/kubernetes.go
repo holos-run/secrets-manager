@@ -45,7 +45,7 @@ func (h *Handler) listOrganizationsAsPerson(ctx context.Context, claims *rpc.Cla
 	}
 	roles, err := h.authz.Reviews.OrganizationRoles(ctx, cs, namespaceNames(allOrgs))
 	if err != nil {
-		return nil, authz.KubeError(err, "organizations", "organization viewer")
+		return nil, authz.KubeError(err, authz.Scope{}, "organizations", "organization viewer")
 	}
 	var result []*consolev1.Organization
 	for i, ns := range allOrgs {
@@ -95,6 +95,12 @@ var (
 
 func organizationName(name string) string { return fmt.Sprintf("organization %q", name) }
 
+// scope is the Namespace of an organization, as KubeError shows it to the
+// person.
+func (h *Handler) scope(name string) authz.Scope {
+	return authz.Scope{Namespace: h.k8s.resolver.OrgNamespace(name), Name: organizationName(name)}
+}
+
 // asPerson returns the person's client and a K8sClient that calls the API
 // as them.
 func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClient, error) {
@@ -114,7 +120,7 @@ func (h *Handler) getOrganizationAsPerson(ctx context.Context, claims *rpc.Claim
 	}
 	ns, err := k8s.GetOrganization(ctx, name)
 	if err != nil {
-		err = authz.KubeError(err, organizationName(name), needViewer)
+		err = authz.KubeError(err, h.scope(name), organizationName(name), needViewer)
 		if connect.CodeOf(err) == connect.CodePermissionDenied {
 			audit(ctx, slog.LevelWarn, "organization access denied", action+"_denied", claims, name)
 		}
@@ -122,7 +128,7 @@ func (h *Handler) getOrganizationAsPerson(ctx context.Context, claims *rpc.Claim
 	}
 	role, err := h.authz.Reviews.OrganizationRole(ctx, cs, ns.Name)
 	if err != nil {
-		return nil, rbac.RoleUnspecified, authz.KubeError(err, organizationName(name), needViewer)
+		return nil, rbac.RoleUnspecified, authz.KubeError(err, h.scope(name), organizationName(name), needViewer)
 	}
 	audit(ctx, slog.LevelInfo, "organization accessed", action, claims, name)
 	return ns, role, nil
@@ -150,7 +156,7 @@ func (h *Handler) updateOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 		return nil, err
 	}
 	if _, err := k8s.UpdateOrganization(ctx, msg.Name, msg.DisplayName, msg.Description); err != nil {
-		return nil, authz.KubeError(err, organizationName(msg.Name), needEditor)
+		return nil, authz.KubeError(err, h.scope(msg.Name), organizationName(msg.Name), needEditor)
 	}
 	audit(ctx, slog.LevelInfo, "organization updated", "organization_update", claims, msg.Name)
 	return connect.NewResponse(&consolev1.UpdateOrganizationResponse{}), nil
@@ -170,7 +176,7 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 	}
 	allowed, err := authz.Allowed(ctx, cs, authz.Namespace("delete", h.k8s.resolver.OrgNamespace(name)))
 	if err != nil {
-		return nil, authz.KubeError(err, organizationName(name), needOwner)
+		return nil, authz.KubeError(err, h.scope(name), organizationName(name), needOwner)
 	}
 	if !allowed {
 		audit(ctx, slog.LevelWarn, "organization delete denied", "organization_delete_denied", claims, name)
@@ -178,14 +184,14 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 	}
 	ns, err := k8s.GetOrganization(ctx, name)
 	if err != nil {
-		return nil, authz.KubeError(err, organizationName(name), needOwner)
+		return nil, authz.KubeError(err, h.scope(name), organizationName(name), needOwner)
 	}
 	if err := h.checkNoProjects(ctx, name); err != nil {
 		return nil, err
 	}
 	opts := metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(ns.UID))}
 	if err := cs.CoreV1().Namespaces().Delete(ctx, ns.Name, opts); err != nil {
-		return nil, authz.KubeError(err, organizationName(name), needOwner)
+		return nil, authz.KubeError(err, h.scope(name), organizationName(name), needOwner)
 	}
 	audit(ctx, slog.LevelInfo, "organization deleted", "organization_delete", claims, name)
 	return connect.NewResponse(&consolev1.DeleteOrganizationResponse{}), nil

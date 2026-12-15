@@ -37,7 +37,7 @@ func (a *Authorizer) Mode() Mode {
 func (a *Authorizer) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 	cs, err := a.Clients.Clientset(ctx)
 	if err != nil {
-		return nil, KubeError(err, "", "")
+		return nil, KubeError(err, Scope{}, "", "")
 	}
 	return cs, nil
 }
