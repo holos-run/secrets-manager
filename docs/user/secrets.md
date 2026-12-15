@@ -178,8 +178,8 @@ The `SecretsService` ConnectRPC API provides programmatic access to secrets. All
 | `UpdateSharing` | Owner | Update sharing grants without touching data |
 
 The role is the caller's role on the secret or its project, as
-[Access control](rbac.md) gives it in each mode. `CreateSecret` needs a
-project role. In the kubernetes mode `DeleteSecret` and `UpdateSharing` need
+[Access control](rbac.md) gives it in each mode. `CreateSecret` needs
+project editor or owner. In the kubernetes mode `DeleteSecret` and `UpdateSharing` need
 project owner.
 
 Secret data is transmitted as `map<string, bytes>` -- values are raw bytes, not base64-encoded, in the protobuf wire format. `CreateSecret` and `UpdateSecret` also accept a `string_data` field (`map<string, string>`) for plaintext values that are merged into `data` (with `string_data` taking precedence), matching Kubernetes `stringData` semantics. Both RPCs also accept optional `description` and `url` fields stored as Kubernetes annotations (`holos.run/description` and `holos.run/url`).

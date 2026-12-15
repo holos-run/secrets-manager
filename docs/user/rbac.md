@@ -384,7 +384,15 @@ controller may write, so an auditor can trust them:
 | A ScheduledGrant's UID | `scheduledgrant-<name of the ScheduledGrant>` | the person who made the ScheduledGrant | The ScheduledGrant of that name, if it is still there, names them in `holos.run/creator`, and the audit log has their `create` of `scheduledgrants` with that name in the Namespace. |
 | `default-sharing` | `holos-secret-<hash>-<tier>-<hash>`, owned by the Secret | the controller | The project's default sharing named the grant. The audit log has the `update` or `patch` of the project Namespace that set its `holos.run/default-share-users` or `holos.run/default-share-roles` annotation, by a project owner. |
 | `migration` | `migration-<role>-<hash>`, or `holos-secret-<hash>-<tier>-<hash>` | the controller | The controller converted a share annotation in the shadow mode. The console's ServiceAccount wrote that annotation, so the person is in the console's own audit log, the `sharing_update`, `project_sharing_update` or `organization_sharing_update` action with their email ([Observability](observability.md)). |
+| `migration` | `scheduledgrant-migration-<role>-<hash>` | the controller | A converted grant with a start time: the conversion wrote the ScheduledGrant `migration-<role>-<hash>`, and the controller wrote this binding at its start. The person is in the console's own audit log, as above. |
 | none | any | none | A person wrote it: the audit log has their `create` of the RoleBinding. The console's bindings carry its `app.kubernetes.io/managed-by` label. |
+
+After a rollback to the shadow mode the conversion adopts the bindings the
+console wrote as a person in the kubernetes mode, of the grants the rebuilt
+annotations ask for: it writes the `migration` source on them, and
+`holos.run/granted-by` where they have none, which names the controller.
+The person who made such a grant is in the Kubernetes audit log's `create`
+of that RoleBinding's name, in the kubernetes mode.
 
 ## Access in the annotations and shadow modes
 
