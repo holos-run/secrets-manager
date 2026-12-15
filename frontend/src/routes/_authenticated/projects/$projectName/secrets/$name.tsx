@@ -16,7 +16,7 @@ import { SharingPanel, type Grant } from '@/components/sharing-panel'
 import { grantOutcomes, savedToast } from '@/lib/grant-outcomes'
 import { isSafeUrl } from '@/lib/utils'
 import { useGetSecret, useGetSecretMetadata, useGetSecretRaw, useUpdateSecret, useUpdateSecretSharing, useDeleteSecret } from '@/queries/secrets'
-import type { ShareGrant } from '@/gen/holos/console/v1/secrets_pb.js'
+import type { SecretMetadata } from '@/gen/holos/console/v1/secrets_pb.js'
 import { serializeSecretData } from '@/lib/serialize-secret-data'
 import { PageHeader, PageLayout } from '@/components/page-layout'
 
@@ -55,9 +55,9 @@ export function SecretPage() {
   // Save
   const [saveError, setSaveError] = useState<string | null>(null)
 
-  // Sharing state from metadata
-  const [localUserGrants, setLocalUserGrants] = useState<ShareGrant[] | null>(null)
-  const [localRoleGrants, setLocalRoleGrants] = useState<ShareGrant[] | null>(null)
+  // The metadata a save of sharing answered: its grants, and the person's
+  // role after the save, which may have removed their own access.
+  const [savedSharing, setSavedSharing] = useState<SecretMetadata | null>(null)
 
   // Initialize local state from fetched data
   useEffect(() => {
@@ -85,8 +85,9 @@ export function SecretPage() {
   const effectiveData = secretData ?? fetchedData ?? {}
   const effectiveDescription = description ?? metadata?.description ?? ''
   const effectiveUrl = url ?? metadata?.url ?? ''
-  const effectiveUserGrants = localUserGrants ?? metadata?.userGrants ?? []
-  const effectiveRoleGrants = localRoleGrants ?? metadata?.roleGrants ?? []
+  const sharing = savedSharing ?? metadata
+  const effectiveUserGrants = sharing?.userGrants ?? []
+  const effectiveRoleGrants = sharing?.roleGrants ?? []
 
   const isDirty =
     originalDataSerialized !== null &&
@@ -96,8 +97,10 @@ export function SecretPage() {
 
   // The server sends the person's role on the Secret: in the kubernetes
   // authorization mode only owners see its grants, so the SPA cannot work
-  // it out from them.
-  const isOwner = metadata?.userRole === Role.OWNER
+  // it out from them. A person who may not list the project's secrets, such
+  // as a viewer of this secret alone, has no metadata, and sees no grants.
+  const isOwner = sharing?.userRole === Role.OWNER
+  const grantsHidden = sharing == null || sharing.grantsHidden
 
   const handleSaveSharing = async (newUserGrants: Grant[], newRoleGrants: Grant[]) => {
     try {
@@ -107,8 +110,7 @@ export function SecretPage() {
         roleGrants: newRoleGrants,
       })
       if (response.metadata) {
-        setLocalUserGrants(response.metadata.userGrants)
-        setLocalRoleGrants(response.metadata.roleGrants)
+        setSavedSharing(response.metadata)
       }
       const outcomes = grantOutcomes(response.userGrantResults, response.roleGrantResults)
       savedToast(outcomes)
@@ -249,8 +251,8 @@ export function SecretPage() {
             isOwner={isOwner}
             onSave={handleSaveSharing}
             isSaving={updateSharingMutation.isPending}
-            grantsHidden={metadata?.grantsHidden}
-            userRole={metadata?.userRole}
+            grantsHidden={grantsHidden}
+            userRole={sharing?.userRole}
           />
         </CardContent>
 

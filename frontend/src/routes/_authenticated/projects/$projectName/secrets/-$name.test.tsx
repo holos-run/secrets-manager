@@ -41,8 +41,8 @@ const mockMetadata = {
   grantsHidden: false,
 }
 
-function setupMocks(overrides: { metadata?: typeof mockMetadata; sharingResponse?: object } = {}) {
-  const metadata = overrides.metadata ?? mockMetadata
+function setupMocks(overrides: { metadata?: typeof mockMetadata | null; sharingResponse?: object } = {}) {
+  const metadata = overrides.metadata === undefined ? mockMetadata : overrides.metadata
 
   ;(useGetSecret as Mock).mockReturnValue({
     data: { key: new TextEncoder().encode('value') },
@@ -150,6 +150,33 @@ describe('SecretPage sharing panel', () => {
     expect(screen.getByText(/requires project owner/)).toBeInTheDocument()
     expect(toast.error).toHaveBeenCalledWith('Some grants were not saved')
     expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('hides the grants when the person may not list the secrets', () => {
+    // A viewer of this secret alone may read it, and not list the project's
+    // secrets: there is no metadata.
+    setupMocks({ metadata: null })
+    render(<SecretPage />)
+    expect(screen.getByText(/only owners see who has access/i)).toBeInTheDocument()
+    expect(screen.queryByText(/no sharing grants/i)).not.toBeInTheDocument()
+  })
+
+  it("takes the role from the save, which may have removed the person's own access", async () => {
+    setupMocks({
+      sharingResponse: {
+        metadata: { ...mockMetadata, userGrants: [], userRole: 0, grantsHidden: true },
+        userGrantResults: [{ grant: { principal: 'alice@example.com', role: 3 }, state: 5, message: '' }],
+        roleGrantResults: [],
+      },
+    })
+    render(<SecretPage />)
+    const editButtons = screen.getAllByRole('button', { name: /^edit$/i })
+    fireEvent.click(editButtons[editButtons.length - 1])
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+
+    expect(await screen.findByText(/only owners see who has access/i)).toBeInTheDocument()
+    const panel = screen.getByRole('heading', { name: 'Sharing' }).parentElement!
+    expect(within(panel).queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument()
   })
 
   it('renders no sharing grants when metadata has empty grants', () => {
