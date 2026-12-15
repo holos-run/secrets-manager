@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
@@ -195,11 +196,16 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 // ownSecret returns the managed Secret of a name, read as the person, if it
 // is the one the request would have created: the person created it (its
 // creator annotation is theirs, in annotations), and it holds the request's
-// data, description and URL. Otherwise it returns exists, the AlreadyExists
-// error of the person's create.
+// data, description and URL. Otherwise, and if the person may not read it or
+// the console does not manage it, it returns exists, the AlreadyExists error
+// of the person's create.
 func (h *Handler) ownSecret(ctx context.Context, k8s *K8sClient, project, name string, annotations map[string]string, data map[string][]byte, exists error) (*corev1.Secret, error) {
 	secret, err := k8s.GetManagedSecret(ctx, project, name)
-	if err != nil {
+	var notManaged *resolver.NotManagedError
+	switch {
+	case apierrors.IsNotFound(err), apierrors.IsForbidden(err), errors.As(err, &notManaged):
+		return nil, exists
+	case err != nil:
 		return nil, err
 	}
 	r := h.k8s.Resolver

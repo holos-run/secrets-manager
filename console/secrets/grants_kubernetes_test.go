@@ -142,3 +142,67 @@ func hasSubject(obj runtime.Object, name string) bool {
 	rb, ok := obj.(*rbacv1.RoleBinding)
 	return ok && len(rb.Subjects) == 1 && rb.Subjects[0].Name == name
 }
+
+// TestOwnSecret checks which Secret of the name of a create the person sends
+// again is the one the create made: any other answers the create's
+// AlreadyExists, whatever reading it as the person answers.
+func TestOwnSecret(t *testing.T) {
+	r := &resolver.Resolver{NamespacePrefix: "holos-", ProjectPrefix: "prj-", MetadataDomain: "holos.run"}
+	ns := r.ProjectNamespace("api")
+	gr := schema.GroupResource{Resource: "secrets"}
+	exists := apierrors.NewAlreadyExists(gr, "db")
+	mine := map[string]string{r.CreatorAnnotation(): "oidc:alice@example.com"}
+	data := map[string][]byte{"k": []byte("v")}
+	secret := func(labels, annotations map[string]string, data map[string][]byte) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "db", Labels: labels, Annotations: annotations},
+			Data:       data,
+		}
+	}
+	managed := map[string]string{r.ManagedByLabel(): r.ManagedByValue()}
+
+	tests := []struct {
+		name   string
+		secret *corev1.Secret
+		getErr error
+		want   error // nil for the Secret
+	}{
+		{name: "mine", secret: secret(managed, mine, data)},
+		{name: "another creator", secret: secret(managed, map[string]string{r.CreatorAnnotation(): "oidc:bob@example.com"}, data), want: exists},
+		{name: "other data", secret: secret(managed, mine, map[string][]byte{"k": []byte("w")}), want: exists},
+		{name: "not managed", secret: secret(nil, mine, data), want: exists},
+		{name: "deleted since", want: exists},
+		{name: "forbidden", getErr: apierrors.NewForbidden(gr, "db", errors.New("cannot get")), want: exists},
+		{name: "unavailable", getErr: apierrors.NewServiceUnavailable("busy")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cs := fake.NewClientset()
+			if tt.secret != nil {
+				if _, err := cs.CoreV1().Secrets(ns).Create(context.Background(), tt.secret, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.getErr != nil {
+				cs.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tt.getErr
+				})
+			}
+			k8s := NewK8sClient(cs, r)
+			h := NewProjectScopedHandler(k8s, nil)
+			got, err := h.ownSecret(context.Background(), k8s, "api", "db", mine, data, exists)
+			switch {
+			case tt.getErr != nil && tt.want == nil:
+				if !errors.Is(err, tt.getErr) {
+					t.Errorf("err = %v, want the error of the Get", err)
+				}
+			case tt.want != nil:
+				if !errors.Is(err, tt.want) {
+					t.Errorf("err = %v, want the AlreadyExists of the create", err)
+				}
+			case err != nil || got == nil:
+				t.Errorf("ownSecret = %v, %v; want the Secret", got, err)
+			}
+		})
+	}
+}
