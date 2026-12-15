@@ -177,7 +177,13 @@ out, the response is `pending: true`, with the organization or project
 itself, or for a Secret each grant's result: `WRITTEN`, `PENDING`, `FAILED`
 with its message, or `SKIPPED`. A grant the person may not give, such as a
 project editor who may not create RoleBindings, is `FAILED` with
-`permission denied: requires project owner`; the Secret is still created.
+`permission denied: requires project owner`, and one an admission policy
+refuses is `FAILED` with the policy's message; the Secret is still created.
+A RoleBinding of the grant's name already there counts as written only if it
+binds the same role to the same subject with the same `holos.run/expires`,
+or none; one of another expiry, or another role or subject, is `FAILED`. A
+binding of an earlier Secret of the name, which the garbage collector
+deletes, leaves the grant `PENDING`, as a missing Role does.
 
 Sending the same request again is safe. If the person's create answers
 `AlreadyExists`, the console checks whether the person made it: a Namespace

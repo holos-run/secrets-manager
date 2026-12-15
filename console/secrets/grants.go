@@ -166,8 +166,9 @@ func (g *grantWriter) write(ctx context.Context, timeout time.Duration) bool {
 // RoleBinding. A missing Role, a binding of the name of an earlier Secret of
 // the name, which the garbage collector deletes, and a busy or unreachable
 // API leave it pending. A refusal, such as a person who may not write
-// RoleBindings or bind the Role, fails it, and so does a binding of the name
-// that is not the grant's, such as one of another expiry.
+// RoleBindings or bind the Role, or an admission policy, whose message it
+// keeps, fails it, and so does a binding of the name that is not the
+// grant's, such as one of another expiry.
 func (g *grantWriter) settle(ctx context.Context, w *grantWrite, err error) {
 	principal := w.result.Grant.Principal
 	fail := func(msg string) {
@@ -199,6 +200,10 @@ func (g *grantWriter) settle(ctx context.Context, w *grantWrite, err error) {
 		return
 	case apierrors.IsAlreadyExists(err):
 		w.result.Message = msgEarlier
+		return
+	}
+	if msg, ok := authz.AdmissionDenial(err, g.h.scope(g.project)); ok {
+		fail(msg)
 		return
 	}
 	what := fmt.Sprintf("the grant to %s", principal)

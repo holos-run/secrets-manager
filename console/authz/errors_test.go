@@ -154,3 +154,44 @@ func TestKubeErrorLogsForbidden(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionDenial(t *testing.T) {
+	rolebindings := schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "rolebindings"}
+	tests := []struct {
+		name string
+		err  error
+		want string // "" for not a refusal by admission
+	}{
+		{
+			name: "policy",
+			err: apierrors.NewForbidden(rolebindings, "b", errors.New(
+				"ValidatingAdmissionPolicy 'p' with binding 'p' denied request: subjects in holos-prj-example must be people")),
+			want: `ValidatingAdmissionPolicy 'p' with binding 'p' denied request: subjects in project "example" must be people`,
+		},
+		{
+			name: "policy of reason Invalid",
+			err: apierrors.NewInvalid(schema.GroupKind{Kind: "RoleBinding"}, "b", field.ErrorList{
+				field.Invalid(field.NewPath("subjects"), "x", "ValidatingAdmissionPolicy 'p' with binding 'p' denied request: no"),
+			}),
+			want: "ValidatingAdmissionPolicy 'p' with binding 'p' denied request: no",
+		},
+		{
+			name: "webhook",
+			err:  apierrors.NewForbidden(rolebindings, "b", errors.New(`admission webhook "w.example.com" denied the request: no`)),
+			want: `admission webhook "w.example.com" denied the request: no`,
+		},
+		{
+			name: "authorizer",
+			err:  apierrors.NewForbidden(rolebindings, "", errors.New(`User "oidc:alice@example.com" cannot create resource "rolebindings"`)),
+		},
+		{name: "not found", err: apierrors.NewNotFound(rolebindings, "b")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := AdmissionDenial(tt.err, testScope)
+			if ok != (tt.want != "") || !strings.Contains(got, tt.want) {
+				t.Errorf("AdmissionDenial = %q, %v; want one containing %q", got, ok, tt.want)
+			}
+		})
+	}
+}

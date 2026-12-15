@@ -33,7 +33,8 @@ func TestGrantWriter(t *testing.T) {
 		Name:        ns,
 		Annotations: map[string]string{r.DefaultShareRolesAnnotation(): `[{"principal":"Platform","role":"viewer"}]`},
 	}})
-	// The Role of carol's grant is never made; erin may not be bound.
+	// The Role of carol's grant is never made; erin may not be bound; an
+	// admission policy refuses jack's.
 	cs.PrependReactor("create", "rolebindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		rb := action.(k8stesting.CreateAction).GetObject()
 		switch {
@@ -41,6 +42,9 @@ func TestGrantWriter(t *testing.T) {
 			return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "roles"}, "holos-secret-x-viewer")
 		case hasSubject(rb, "oidc:erin@example.com"):
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "rolebindings"}, "x", errors.New("cannot create rolebindings"))
+		case hasSubject(rb, "oidc:jack@example.com"):
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "rolebindings"}, "x",
+				errors.New("ValidatingAdmissionPolicy 'p' with binding 'p' denied request: not in "+ns))
 		}
 		return false, nil, nil
 	})
@@ -83,6 +87,7 @@ func TestGrantWriter(t *testing.T) {
 		{Principal: "gina example.com", Role: consolev1.Role_ROLE_VIEWER},
 		{Principal: "harry@example.com", Role: consolev1.Role_ROLE_VIEWER},
 		{Principal: "ivy@example.com", Role: consolev1.Role_ROLE_VIEWER},
+		{Principal: "jack@example.com", Role: consolev1.Role_ROLE_VIEWER},
 	}, []*consolev1.ShareGrant{
 		{Principal: "Platform", Role: consolev1.Role_ROLE_VIEWER},
 		{Principal: "Ops", Role: consolev1.Role_ROLE_EDITOR, Exp: ptr.To(now.Unix() + 3600)},
@@ -105,6 +110,7 @@ func TestGrantWriter(t *testing.T) {
 		{consolev1.GrantState_GRANT_STATE_FAILED, "white space or a control character in the principal, which no person's name has"},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "a binding of this role to harry@example.com already exists with another expiry"},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "a RoleBinding of the name of the grant to ivy@example.com already exists, and binds another role or other subjects"},
+		{consolev1.GrantState_GRANT_STATE_FAILED, `rolebindings.rbac.authorization.k8s.io "x" is forbidden: ValidatingAdmissionPolicy 'p' with binding 'p' denied request: not in project "api"`},
 		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgDefault},
 		{consolev1.GrantState_GRANT_STATE_WRITTEN, ""},
 	}
