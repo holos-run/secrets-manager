@@ -1,26 +1,27 @@
 # holos-secrets-manager-namespace-unmanaged keeps the create namespaces grant
 # of holos-namespace-creator from squatting names. RBAC cannot limit
-# create namespaces by name or label, so any Namespace a person creates that
-# does not carry the holos labels of an organization or project needs
+# create namespaces by name or label, so any Namespace that does not carry the
+# holos labels of an organization or project needs
 # create unmanagednamespaces.secrets.holos.run. Cluster administrators hold it
 # through their wildcard rules; holos-unmanaged-namespace-creator grants it to
-# people who need it. Organizations and projects are left to
+# the users who need it. Organizations and projects are left to
 # holos-secrets-manager-namespace-create.
 #
-# A person here is a user whose name starts with the subjectPrefix of the
-# param, the people of the authenticator, to whom the distribution binds
-# holos-namespace-creator. ServiceAccounts, the control plane and other users
-# who are no people, such as the controllers of a platform that create their
-# own Namespaces, are left to RBAC alone.
+# The check holds for every user but ServiceAccounts and the control plane:
+# system:masters, nodes and the controller manager, scheduler and API server.
+# People of any authenticator, whatever their names start with, and users of
+# client certificates need the permission; ServiceAccounts, such as the
+# controllers of a platform that create their own Namespaces, are left to
+# RBAC alone, since only who can drive a ServiceAccount can use its grant.
 #
-# The policy has no param, so the check holds for people even when the
+# The policy has no param, so the check holds even when the
 # secrets-manager-policy ConfigMap is missing, and a missing param never stops
-# anyone else from creating a Namespace: the API server looks up a binding's
-# param before it evaluates the matchConditions, and a label selector cannot
-# select the Namespaces that lack the holos labels. It names the subject
-# prefix and the metadata domain itself: keep them equal to the subjectPrefix
-# and metadataDomain of the param and to the label selectors of the bindings,
-# as TestHardcodedValues checks.
+# a ServiceAccount, a cluster administrator or the control plane from
+# creating a Namespace: the API server looks up a binding's param before it
+# evaluates the matchConditions, and a label selector cannot select the
+# Namespaces that lack the holos labels. It names the metadata domain itself:
+# keep it equal to the metadataDomain of the param and to the label selectors
+# of the bindings, as TestHardcodedValues checks.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -37,8 +38,12 @@ spec:
         operations: ["CREATE"]
         resources: ["namespaces"]
   matchConditions:
-    - name: person
-      expression: request.userInfo.username.startsWith('oidc:')
+    - name: not-service-account
+      expression: "!request.userInfo.username.startsWith('system:serviceaccount:')"
+    - name: not-control-plane
+      expression: >-
+        !(request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
+        request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system']))
   variables:
     - name: domain
       expression: "'holos.run'"

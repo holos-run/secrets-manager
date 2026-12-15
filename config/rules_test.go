@@ -421,13 +421,6 @@ func TestHardcodedValues(t *testing.T) {
 					p.Name, p.Spec.MatchConditions, data["controllerServiceAccount"])
 			}
 		}
-		if p.Name == "holos-secrets-manager-namespace-unmanaged" {
-			if len(p.Spec.MatchConditions) != 1 ||
-				!strings.Contains(p.Spec.MatchConditions[0].Expression, "startsWith('"+data["subjectPrefix"]+"')") {
-				t.Errorf("%s: matchConditions %v must select the users whose names start with the param's subjectPrefix %q",
-					p.Name, p.Spec.MatchConditions, data["subjectPrefix"])
-			}
-		}
 	}
 
 	cm := readObjects[corev1.ConfigMap](t, "ConfigMap", filepath.Join("policy", "params.yaml"))[0]

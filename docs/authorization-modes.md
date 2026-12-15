@@ -493,9 +493,12 @@ the console's ServiceAccount in three things, and as a person in all else:
 | Deleting a Secret only with the Background propagation policy, and never as a dry run (`secret-delete`) | as anyone | a delete must not stand in for a get. Argo CD prunes with the Foreground policy unless a sync option says `PrunePropagationPolicy=background` |
 
 The unmanaged Namespace check, `holos-secrets-manager-namespace-unmanaged`,
-applies to people only, users whose names start with the subject prefix:
-no ServiceAccount, platform or not, needs `holos-unmanaged-namespace-creator`
-to create a Namespace that is not an organization or project.
+applies to every user but ServiceAccounts and the control plane: no
+ServiceAccount, platform or not, needs `holos-unmanaged-namespace-creator`
+to create a Namespace that is not an organization or project, and every
+other user does, a person of any authenticator and a user of a client
+certificate alike. The policy has no param and names no subject prefix, so
+it holds whatever the prefix and when the param is missing.
 
 What the platform writes decides as the console's writes do:
 

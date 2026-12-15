@@ -139,6 +139,11 @@ func TestMissingParam(t *testing.T) {
 		requireAllowed(t, as(t, automationUser).Create(ctx, ns))
 	})
 
+	t.Run("unlabelled namespace still denied for a person of another authenticator", func(t *testing.T) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("squat")}}
+		requireDenied(t, as(t, dave).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
+	})
+
 	t.Run("controller fence still up", func(t *testing.T) {
 		r := secretRole("default", "holos-secret-0123abcd-viewer", []string{"example"}, "get")
 		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "only in organization and project Namespaces")
