@@ -1,0 +1,350 @@
+package migrate
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	clocktesting "k8s.io/utils/clock/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/secrets"
+	"github.com/holos-run/secrets-manager/controller"
+)
+
+// settled waits until the controller's cache holds the RoleBindings and
+// ScheduledGrants of a namespace as the API server does.
+func settled(t *testing.T, namespace string) {
+	t.Helper()
+	versions := func(ctx context.Context, c client.Reader) (map[string]string, error) {
+		out := map[string]string{}
+		var bindings rbacv1.RoleBindingList
+		if err := c.List(ctx, &bindings, client.InNamespace(namespace)); err != nil {
+			return nil, err
+		}
+		for _, rb := range bindings.Items {
+			out["RoleBinding "+rb.Name] = rb.ResourceVersion
+		}
+		var grants secretsv1alpha1.ScheduledGrantList
+		if err := c.List(ctx, &grants, client.InNamespace(namespace)); err != nil {
+			return nil, err
+		}
+		for _, sg := range grants.Items {
+			out["ScheduledGrant "+sg.Name] = sg.ResourceVersion
+		}
+		return out, nil
+	}
+	err := wait.PollUntilContextTimeout(context.Background(), 20*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		live, err := versions(ctx, admin)
+		if err != nil {
+			return false, err
+		}
+		cached, err := versions(ctx, mgr.GetClient())
+		return err == nil && maps.Equal(live, cached), err
+	})
+	if err != nil {
+		t.Fatalf("waiting for the cache of %s: %v", namespace, err)
+	}
+}
+
+// grantsIn returns "role kind subject" of each RoleBinding of the migration
+// source in a namespace.
+func grantsIn(t *testing.T, namespace string) []string {
+	t.Helper()
+	var list rbacv1.RoleBindingList
+	must(t, admin.List(context.Background(), &list, client.InNamespace(namespace)))
+	var out []string
+	for _, rb := range list.Items {
+		if rb.Annotations[domain+"/source"] == controller.SourceMigration {
+			out = append(out, rb.RoleRef.Name+" "+rb.Subjects[0].Kind+" "+rb.Subjects[0].Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestReconciler(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	clk := clocktesting.NewFakePassiveClock(now)
+	r := &Reconciler{Converter: Converter{Config: testConfig}, Client: mgr.GetClient(), Recorder: recorder(), Clock: clk}
+	roles := &controller.SecretRoleReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder()}
+	scheduled := &controller.ScheduledGrantReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(),
+		Recorder: recorder(), Clock: clk, Migration: r}
+
+	reconcile := func(t *testing.T, namespace string) {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, request(namespace)); err != nil {
+			t.Fatalf("reconcile %s: %v", namespace, err)
+		}
+		settled(t, namespace)
+	}
+
+	// share writes the share annotations of a Namespace or Secret as the
+	// console, and waits for the cache.
+	share := func(t *testing.T, obj client.Object, users, roles []secrets.AnnotationGrant) {
+		t.Helper()
+		must(t, as(t, consoleUser).Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		a := obj.GetAnnotations()
+		if a == nil {
+			a = map[string]string{}
+		}
+		delete(a, domain+"/share-users")
+		delete(a, domain+"/share-roles")
+		maps.Copy(a, shares(t, users, roles))
+		obj.SetAnnotations(a)
+		must(t, as(t, consoleUser).Update(ctx, obj))
+		if s, ok := obj.(*corev1.Secret); ok {
+			m := controller.SecretMetadata()
+			m.ObjectMeta = s.ObjectMeta
+			synced(t, m)
+			return
+		}
+		synced(t, obj)
+	}
+
+	t.Run("converts the grants of organizations, projects and Secrets", func(t *testing.T) {
+		org := uniqueName("acme")
+		orgNS := newNamespace(t, organizationNamespace(org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "Alice@Example.com", Role: "owner"}},
+			[]secrets.AnnotationGrant{{Principal: "platform", Role: "viewer"}})))
+		prj := newNamespace(t, projectNamespace(uniqueName("api"), org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
+		secret := newSecret(t, prj.Name, "db", shares(t,
+			[]secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}, {Principal: "alice@example.com", Role: "owner"}}, nil))
+
+		reconcile(t, orgNS.Name)
+		reconcile(t, prj.Name)
+
+		if got, want := grantsIn(t, orgNS.Name), []string{
+			"holos-org-owner User oidc:alice@example.com",
+			"holos-org-viewer Group oidc:platform",
+		}; !slices.Equal(got, want) {
+			t.Errorf("organization:\n got %v\nwant %v", got, want)
+		}
+		if got, want := grantsIn(t, prj.Name), []string{
+			"holos-project-owner User oidc:alice@example.com",
+			controller.SecretRoleName("db", controller.SecretEditor) + " User oidc:alice@example.com",
+			controller.SecretRoleName("db", controller.SecretViewer) + " User oidc:carol@example.com",
+		}; !slices.Equal(got, want) {
+			t.Errorf("project:\n got %v\nwant %v", got, want)
+		}
+
+		// The bindings are in force: once the per-secret Roles are there,
+		// carol reads the Secret with kubectl, in the shadow mode.
+		if _, err := roles.Reconcile(ctx, ctrlRequest(secret)); err != nil {
+			t.Fatalf("reconcile roles: %v", err)
+		}
+		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+			var s corev1.Secret
+			return as(t, carol).Get(ctx, client.ObjectKey{Namespace: prj.Name, Name: "db"}, &s) == nil, nil
+		})
+		if err != nil {
+			t.Fatalf("want carol to read the Secret: %v", err)
+		}
+
+		// The SecretRoleReconciler keeps the per-secret bindings: they were
+		// written in the Secret's second, and are owned by it.
+		settled(t, prj.Name)
+		if got := grantsIn(t, prj.Name); len(got) != 3 {
+			t.Errorf("want the per-secret bindings kept, got %v", got)
+		}
+
+		// Converting again changes nothing.
+		before := versionsOf(t, prj.Name)
+		reconcile(t, prj.Name)
+		if after := versionsOf(t, prj.Name); !maps.Equal(before, after) {
+			t.Errorf("want nothing written again:\n before %v\n after %v", before, after)
+		}
+	})
+
+	t.Run("prunes the bindings of a grant that is gone, and only those", func(t *testing.T) {
+		org := uniqueName("acme")
+		orgNS := newNamespace(t, organizationNamespace(org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}, {Principal: "bob@example.com", Role: "viewer"}}, nil)))
+		reconcile(t, orgNS.Name)
+
+		other := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: orgNS.Name, Name: "bob-by-hand"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-viewer"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:bob@example.com"}},
+		}
+		must(t, admin.Create(ctx, other))
+
+		share(t, orgNS, []secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)
+		reconcile(t, orgNS.Name)
+		if got, want := grantsIn(t, orgNS.Name), []string{"holos-org-owner User oidc:alice@example.com"}; !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(other), other))
+	})
+
+	t.Run("writes a binding deleted by hand again", func(t *testing.T) {
+		orgNS := newNamespace(t, organizationNamespace(uniqueName("acme"), shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
+		reconcile(t, orgNS.Name)
+		var list rbacv1.RoleBindingList
+		must(t, admin.List(ctx, &list, client.InNamespace(orgNS.Name)))
+		for i := range list.Items {
+			must(t, admin.Delete(ctx, &list.Items[i]))
+		}
+		settled(t, orgNS.Name)
+		reconcile(t, orgNS.Name)
+		if got := grantsIn(t, orgNS.Name); len(got) != 1 {
+			t.Errorf("want the binding written again, got %v", got)
+		}
+	})
+
+	t.Run("writes and prunes nothing outside the shadow mode", func(t *testing.T) {
+		orgNS := newNamespace(t, organizationNamespace(uniqueName("acme"), shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
+		for _, mode := range []controller.Mode{controller.ModeAnnotations, controller.ModeKubernetes} {
+			setMode(t, mode)
+			reconcile(t, orgNS.Name)
+			if got := grantsIn(t, orgNS.Name); len(got) != 0 {
+				t.Errorf("%s: want nothing written, got %v", mode, got)
+			}
+		}
+		setMode(t, controller.ModeShadow)
+		reconcile(t, orgNS.Name)
+
+		setMode(t, controller.ModeKubernetes)
+		share(t, orgNS, nil, nil)
+		reconcile(t, orgNS.Name)
+		if got := grantsIn(t, orgNS.Name); len(got) != 1 {
+			t.Errorf("want nothing pruned in the kubernetes mode, got %v", got)
+		}
+	})
+
+	t.Run("schedules a grant that starts later, and cancels it with the grant", func(t *testing.T) {
+		org := uniqueName("acme")
+		newNamespace(t, organizationNamespace(org, nil))
+		nbf := now.Add(time.Hour)
+		prj := newNamespace(t, projectNamespace(uniqueName("api"), org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer", Nbf: unix(nbf)}}, nil)))
+		reconcile(t, prj.Name)
+
+		var grants secretsv1alpha1.ScheduledGrantList
+		must(t, admin.List(ctx, &grants, client.InNamespace(prj.Name)))
+		if len(grants.Items) != 1 {
+			t.Fatalf("want one ScheduledGrant, got %d", len(grants.Items))
+		}
+		sg := &grants.Items[0]
+		if sg.Annotations[domain+"/creator"] != controller.DefaultControllerUser || !testConfig.IsMigrationGrant(sg) {
+			t.Errorf("want a ScheduledGrant of the controller and the migration source, got %v", sg.Annotations)
+		}
+
+		// At notBefore the ScheduledGrantReconciler asks the conversion, and
+		// writes the binding.
+		clk.SetTime(nbf)
+		if _, err := scheduled.Reconcile(ctx, ctrlRequest(sg)); err != nil {
+			t.Fatalf("reconcile the ScheduledGrant: %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(sg), sg))
+		if c := meta.FindStatusCondition(sg.Status.Conditions, controller.ConditionGranted); c == nil || c.Reason != controller.ReasonGranted {
+			t.Fatalf("want the grant written, got %+v", sg.Status.Conditions)
+		}
+		settled(t, prj.Name)
+
+		// Converted again after notBefore, it is the same ScheduledGrant, and
+		// its binding is kept.
+		reconcile(t, prj.Name)
+		if got, want := grantsIn(t, prj.Name), []string{"holos-project-viewer User oidc:carol@example.com"}; !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+
+		// The grant is gone: the ScheduledGrant and its binding are pruned.
+		share(t, prj, nil, nil)
+		reconcile(t, prj.Name)
+		if got := grantsIn(t, prj.Name); len(got) != 0 {
+			t.Errorf("want the binding pruned, got %v", got)
+		}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(sg), sg); !apierrors.IsNotFound(err) {
+			t.Errorf("want the ScheduledGrant deleted, got %v", err)
+		}
+		clk.SetTime(now)
+	})
+
+	t.Run("denies a scheduled grant the annotations no longer ask for", func(t *testing.T) {
+		org := uniqueName("acme")
+		orgNS := newNamespace(t, organizationNamespace(org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer", Nbf: unix(now)}}, nil)))
+		reconcile(t, orgNS.Name)
+		var grants secretsv1alpha1.ScheduledGrantList
+		must(t, admin.List(ctx, &grants, client.InNamespace(orgNS.Name)))
+		if len(grants.Items) != 1 {
+			t.Fatalf("want one ScheduledGrant, got %d", len(grants.Items))
+		}
+		sg := &grants.Items[0]
+
+		// The console removes the grant before the conversion runs again.
+		setMode(t, controller.ModeKubernetes)
+		share(t, orgNS, nil, nil)
+		if _, err := scheduled.Reconcile(ctx, ctrlRequest(sg)); err != nil {
+			t.Fatalf("reconcile the ScheduledGrant: %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(sg), sg))
+		if c := meta.FindStatusCondition(sg.Status.Conditions, controller.ConditionGranted); c == nil || c.Reason != controller.ReasonDenied {
+			t.Fatalf("want the grant denied, got %+v", sg.Status.Conditions)
+		}
+	})
+
+	t.Run("moves the bindings of a Secret created again to the new one", func(t *testing.T) {
+		org := uniqueName("acme")
+		newNamespace(t, organizationNamespace(org, nil))
+		prj := newNamespace(t, projectNamespace(uniqueName("api"), org, nil))
+		grant := shares(t, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		old := newSecret(t, prj.Name, "db", grant)
+		reconcile(t, prj.Name)
+
+		must(t, as(t, consoleUser).Delete(ctx, &corev1.Secret{ObjectMeta: old.ObjectMeta}))
+		gone(t, old)
+		time.Sleep(time.Until(old.CreationTimestamp.Add(time.Second)))
+		secret := newSecret(t, prj.Name, "db", grant)
+		if _, err := roles.Reconcile(ctx, ctrlRequest(secret)); err != nil {
+			t.Fatalf("reconcile roles: %v", err)
+		}
+		settled(t, prj.Name)
+		reconcile(t, prj.Name)
+
+		var list rbacv1.RoleBindingList
+		must(t, admin.List(ctx, &list, client.InNamespace(prj.Name)))
+		if len(list.Items) != 1 || list.Items[0].OwnerReferences[0].UID != secret.UID {
+			t.Errorf("want one binding owned by the new Secret %s, got %+v", secret.UID, list.Items)
+		}
+	})
+}
+
+// versionsOf returns the resource version of each RoleBinding and
+// ScheduledGrant of a namespace.
+func versionsOf(t *testing.T, namespace string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	var bindings rbacv1.RoleBindingList
+	must(t, admin.List(context.Background(), &bindings, client.InNamespace(namespace)))
+	for _, rb := range bindings.Items {
+		out[rb.Name] = rb.ResourceVersion
+	}
+	var grants secretsv1alpha1.ScheduledGrantList
+	must(t, admin.List(context.Background(), &grants, client.InNamespace(namespace)))
+	for _, sg := range grants.Items {
+		out[sg.Name] = sg.ResourceVersion
+	}
+	return out
+}
+
+// ctrlRequest returns the reconcile request of a namespaced object.
+func ctrlRequest(obj client.Object) ctrl.Request {
+	return ctrl.Request{NamespacedName: client.ObjectKeyFromObject(obj)}
+}
