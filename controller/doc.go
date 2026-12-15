@@ -18,6 +18,10 @@
 //     notBefore, and deletes it at expires.
 //   - ExpiryReconciler deletes a RoleBinding past its expires annotation.
 //
+// Package migrate adds one more, through Options.NewMigration: in the shadow
+// mode it converts the share annotations of organizations, projects and
+// Secrets into RoleBindings and ScheduledGrants of the migration source.
+//
 // Every RoleBinding the controller writes carries the granted-by and source
 // annotations, so an auditor can follow a grant past the controller to the
 // person who asked. The admission policies under config/policy let only the

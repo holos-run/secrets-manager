@@ -106,7 +106,9 @@ func (c *Config) DefaultSharingSinceAnnotation() string { return c.key("default-
 // ModeAnnotation is the authorization mode marker on the policy param.
 func (c *Config) ModeAnnotation() string { return c.key("authorization-mode") }
 
-// The source annotation values of bindings no ScheduledGrant asked for.
+// The source annotation values of bindings no person's ScheduledGrant asked
+// for. SourceMigration is also the source of a ScheduledGrant the controller
+// creates when it converts an annotation grant, and of its RoleBinding.
 const (
 	SourceCreator        = "creator"
 	SourceDefaultSharing = "default-sharing"
