@@ -38,6 +38,13 @@ func TestNamespaceCreate(t *testing.T) {
 		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
 	})
 
+	for _, user := range []string{automationUser, robot} {
+		t.Run("unlabelled namespace allowed for "+user, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("automation")}}
+			requireAllowed(t, as(t, user).Create(ctx, ns))
+		})
+	}
+
 	t.Run("unlabelled namespace allowed with create unmanagednamespaces", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unmanaged")}}
 		requireAllowed(t, admin.Create(ctx, ns))

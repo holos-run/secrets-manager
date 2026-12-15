@@ -134,6 +134,11 @@ func TestMissingParam(t *testing.T) {
 		requireDenied(t, as(t, bob).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
 	})
 
+	t.Run("unlabelled namespace still allowed for a ServiceAccount", func(t *testing.T) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("automation")}}
+		requireAllowed(t, as(t, automationUser).Create(ctx, ns))
+	})
+
 	t.Run("controller fence still up", func(t *testing.T) {
 		r := secretRole("default", "holos-secret-0123abcd-viewer", []string{"example"}, "get")
 		requireDenied(t, as(t, controllerUser).Create(ctx, r), controllerRBACPolicy, "only in organization and project Namespaces")

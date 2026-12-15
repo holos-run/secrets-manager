@@ -56,6 +56,12 @@ const (
 	bob   = "oidc:bob@example.com"
 	carol = "oidc:carol@example.com"
 
+	// automationUser and robot may create Namespaces, and are no people: a
+	// ServiceAccount, and a user without the subject prefix, such as one
+	// a client certificate names.
+	automationUser = "system:serviceaccount:example:automation"
+	robot          = "robot"
+
 	managedByLabel    = "app.kubernetes.io/managed-by"
 	resourceTypeLabel = domain + "/resource-type"
 	organizationLabel = domain + "/organization"
@@ -150,6 +156,8 @@ func install(ctx context.Context) error {
 		{alice, "holos-org-creator"},
 		{alice, "holos-namespace-creator"},
 		{bob, "holos-namespace-creator"},
+		{automationUser, "holos-namespace-creator"},
+		{robot, "holos-namespace-creator"},
 	} {
 		crb := &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: b.role + "-" + strings.TrimPrefix(b.user, "oidc:")},
