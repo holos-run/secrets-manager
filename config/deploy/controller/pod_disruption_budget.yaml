@@ -1,0 +1,14 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: secrets-manager-controller
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: secrets-manager
+      app.kubernetes.io/component: controller

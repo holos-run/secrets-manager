@@ -1,0 +1,40 @@
+# Alerts on the controller. Grants end only because the controller deletes
+# their RoleBindings, so a grant past its expiry, or no controller to delete
+# it, is access that should be gone.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: secrets-manager-controller
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+spec:
+  groups:
+    - name: secrets-manager-controller
+      rules:
+        - alert: SecretsManagerOverdueBindings
+          expr: max(secrets_manager_overdue_bindings{job="secrets-manager-controller"}) > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: RoleBindings are in force past their expiry.
+            description: >-
+              {{ $value }} RoleBindings of holos roles are still there after
+              the time of their expires annotation. The controller deletes
+              them at that time: check that its leader is running, that the
+              authorization mode is shadow or kubernetes, and its logs for
+              refused deletes.
+        - alert: SecretsManagerControllerAbsent
+          expr: absent(up{job="secrets-manager-controller"} == 1)
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: The secrets manager controller is not running.
+            description: >-
+              No replica of the secrets manager controller has been scraped for
+              10 minutes. While it is absent, no grant expires, no
+              ScheduledGrant starts, and no new organization, project or
+              Secret gets its RoleBindings.

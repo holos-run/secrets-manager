@@ -1,0 +1,9 @@
+# The Prometheus Operator objects that scrape the controller and alert on it.
+# They need the monitoring.coreos.com CustomResourceDefinitions, so they are
+# not part of config/deploy: apply this directory where the Prometheus
+# Operator runs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service_monitor.yaml
+  - prometheus_rule.yaml

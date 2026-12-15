@@ -1,0 +1,19 @@
+# Scrapes the metrics of both controller replicas, through the
+# secrets-manager-controller Service. The job label of the series is the
+# Service's name, which the alerts select.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: secrets-manager-controller
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: secrets-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: metrics
+      interval: 30s
