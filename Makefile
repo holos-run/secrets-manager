@@ -114,6 +114,18 @@ generate: ## Generate protobuf code and build frontend.
 	go generate ./...
 	cd frontend && npm run build
 
+.PHONY: manifests
+manifests: ## Generate the deepcopy functions and the CRDs under config/crd from the types under api/.
+	go generate ./api
+
+# check-manifests fails if the generated deepcopy functions or CRDs differ
+# from the Go types, so a doc comment or marker change is not committed
+# without them.
+.PHONY: check-manifests
+check-manifests: manifests ## Fail if the generated files under api/ and config/crd are out of date.
+	@git diff --exit-code -- api config/crd || { echo "ERROR: generated files are out of date; run make manifests and commit the result." >&2; exit 1; }
+	@test -z "$$(git status --porcelain -- api config/crd)" || { git status --porcelain -- api config/crd; echo "ERROR: generation left untracked files." >&2; exit 1; }
+
 .PHONY: certs
 certs: ## Generate TLS certificates using mkcert.
 	./scripts/certs

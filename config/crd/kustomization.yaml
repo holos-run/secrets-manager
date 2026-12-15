@@ -1,0 +1,8 @@
+# The CustomResourceDefinitions of the secrets manager. The files under bases
+# are written by controller-gen from the Go types under api/; run
+# make manifests rather than editing them. Never prune the CRDs: deleting one
+# deletes every ScheduledGrant with it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - bases/secrets.holos.run_scheduledgrants.yaml
