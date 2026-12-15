@@ -7,6 +7,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/holos-run/secrets-manager/console/resolver"
@@ -46,7 +47,9 @@ policy param.`,
 			if err := r.ValidateMetadataDomain(); err != nil {
 				return fmt.Errorf("invalid --metadata-domain: %w", err)
 			}
-			ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
+			logger := logr.FromSlogHandler(slog.Default().Handler())
+			ctrl.SetLogger(logger)
+			klog.SetLogger(logger)
 			cfg, err := ctrl.GetConfig()
 			if err != nil {
 				return err
