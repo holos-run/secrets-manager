@@ -1,0 +1,11 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: secrets-manager-console-kubernetes
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: console
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["list"]

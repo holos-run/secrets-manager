@@ -1,0 +1,9 @@
+# The console's ServiceAccount and what it needs in every authorization mode:
+# reading the secrets-manager-policy ConfigMap, whose annotation is the mode
+# marker. The mode directories add the rest.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service_account.yaml
+  - role.yaml
+  - role_binding.yaml

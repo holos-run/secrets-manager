@@ -1,0 +1,13 @@
+# The controller's ServiceAccount and its RBAC. The controller is Tier-0: it
+# holds bind and escalate so it can write per-secret Roles and the RoleBindings
+# of grants. The holos-secrets-manager-controller-rbac admission policy fences
+# those writes to organization and project Namespaces, per-secret Roles and
+# holos roleRefs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service_account.yaml
+  - cluster_role.yaml
+  - cluster_role_binding.yaml
+  - role.yaml
+  - role_binding.yaml
