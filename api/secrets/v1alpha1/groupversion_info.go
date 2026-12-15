@@ -9,7 +9,8 @@
 //
 // The group also names virtual resources that exist only for authorization
 // checks and are never served: projects.secrets.holos.run,
-// organizations.secrets.holos.run and unmanagednamespaces.secrets.holos.run.
+// organizations.secrets.holos.run, unmanagednamespaces.secrets.holos.run and
+// policyparams.secrets.holos.run.
 // The holos ClusterRoles grant verbs on them, and the admission policies and
 // the console ask the authorizer about them.
 //

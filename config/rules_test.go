@@ -318,6 +318,18 @@ func TestHardcodedValues(t *testing.T) {
 		}
 	}
 
+	cm := readObjects[corev1.ConfigMap](t, "ConfigMap", filepath.Join("policy", "params.yaml"))[0]
+	guard := readObjects[admissionregistrationv1.ValidatingAdmissionPolicy](t, "ValidatingAdmissionPolicy", filepath.Join("policy", "param_guard.yaml"))[0]
+	if !slices.ContainsFunc(guard.Spec.MatchConditions, func(c admissionregistrationv1.MatchCondition) bool {
+		return c.Expression == "request.name == '"+cm.Name+"'"
+	}) {
+		t.Errorf("%s: matchConditions %v must name the param %s", guard.Name, guard.Spec.MatchConditions, cm.Name)
+	}
+	guardBinding := readObjects[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, "ValidatingAdmissionPolicyBinding", filepath.Join("policy", "param_guard.yaml"))[0]
+	if got := guardBinding.Spec.MatchResources.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]; got != cm.Namespace {
+		t.Errorf("%s: binding selects Namespace %q, want the param's %q", guard.Name, got, cm.Namespace)
+	}
+
 	sas := readObjects[corev1.ServiceAccount](t, "ServiceAccount",
 		filepath.Join("deploy", "controller", "service_account.yaml"),
 		filepath.Join("deploy", "console", "base", "service_account.yaml"))
