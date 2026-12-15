@@ -12,6 +12,9 @@
 #   HOLOS_BACKEND_URL=https://localhost:8443 PR_SCREENSHOT_DIR=docs/screenshots/pr-47 scripts/pr-47/capture
 #
 # CHROMIUM_PATH selects a Chromium other than the one Playwright installed.
+# HOLOS_DEX_INITIAL_ADMIN_USERNAME and HOLOS_DEX_INITIAL_ADMIN_PASSWORD sign in
+# as the backend's embedded Dex user, as they set it (default admin and
+# verysecret).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +24,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 mkdir -p "$PR_SCREENSHOT_DIR"
 PR_SCREENSHOT_DIR="$(cd "$PR_SCREENSHOT_DIR" && pwd)"
 export PR_SCREENSHOT_DIR
+export HOLOS_DEX_INITIAL_ADMIN_USERNAME="${HOLOS_DEX_INITIAL_ADMIN_USERNAME:-admin}"
+export HOLOS_DEX_INITIAL_ADMIN_PASSWORD="${HOLOS_DEX_INITIAL_ADMIN_PASSWORD:-verysecret}"
 
 cd "$REPO_ROOT/frontend"
 exec node - <<'JS'
@@ -62,8 +67,8 @@ async function shot(page, name) {
   if (page.url().includes('/dex/')) {
     const connector = page.locator('a[href*="connector"]').first()
     if ((await connector.count()) > 0) await connector.click()
-    await page.locator('input[name="login"]').fill('admin')
-    await page.locator('input[name="password"]').fill('verysecret')
+    await page.locator('input[name="login"]').fill(process.env.HOLOS_DEX_INITIAL_ADMIN_USERNAME)
+    await page.locator('input[name="password"]').fill(process.env.HOLOS_DEX_INITIAL_ADMIN_PASSWORD)
     await page.locator('button[type="submit"]').click()
   }
   await page.waitForURL(/\/profile/, { timeout: 15000 })
