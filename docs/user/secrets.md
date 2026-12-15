@@ -55,7 +55,10 @@ The `/projects/:projectName/secrets` page displays all secrets in the project's 
 2. Enter a **Name** (lowercase alphanumeric and hyphens only).
 3. Optionally enter a **Description** (human-readable purpose of the secret) and **URL** (link to the service that uses it).
 4. Add one or more key-value entries using the file-based editor. Each entry has a **Key** field (the filename) and a **Value** field (multiline content area with monospace font).
-5. Click **Create**. You are automatically added as the Owner of the new secret.
+5. Click **Create**. In the annotations and shadow modes you are added as
+   the Owner of the new secret. In the kubernetes mode your project role
+   already gives you access, and the console says "Finishing setup" until the
+   controller has made the secret's Roles, usually within a few seconds.
 
 If the project has default sharing grants configured in Project Settings, they are pre-populated in the sharing section of the dialog. You can modify these grants before submitting. The server also merges project defaults on the backend, so defaults are applied even if the client omits them.
 
@@ -75,13 +78,13 @@ top, followed by two view modes presented as tabs:
 
 ### Deleting a Secret
 
-Click **Delete** on the secret detail page or the delete icon on the secrets list. A confirmation dialog appears. Deletion is permanent and cannot be undone. Requires the Owner role.
+Click **Delete** on the secret detail page or the delete icon on the secrets list. A confirmation dialog appears. Deletion is permanent and cannot be undone. Requires the Owner role: of the secret or the project in the annotations and shadow modes, of the project in the kubernetes mode.
 
 ### Sharing
 
 Owners can manage access grants on the secret detail page via the Sharing panel. Grants can be scoped to individual users (by email) or roles (by OIDC role name), with optional time bounds (not-before and expiration timestamps). See [Access control](rbac.md) for the full access control model.
 
-In the kubernetes authorization mode, project owners share secrets, and only they see a secret's grants; editors and viewers see their own role. Grants made outside the console are shown read-only, and the panel lists any grant a save could not write, with the reason. See [Sharing in the kubernetes authorization mode](rbac.md#sharing-in-the-kubernetes-authorization-mode).
+In the kubernetes authorization mode, project owners share secrets, and only they see a secret's grants; editors and viewers see their own role. Grants made outside the console are shown read-only, and the panel lists any grant a save could not write, with the reason. See [Who can share](rbac.md#who-can-share).
 
 ## Consuming Secrets in Pods
 
@@ -173,5 +176,10 @@ The `SecretsService` ConnectRPC API provides programmatic access to secrets. All
 | `GetSecretRaw` | Viewer | Retrieve the full K8s Secret object as verbatim JSON |
 | `DeleteSecret` | Owner | Delete a secret by name |
 | `UpdateSharing` | Owner | Update sharing grants without touching data |
+
+The role is the caller's role on the secret or its project, as
+[Access control](rbac.md) gives it in each mode. `CreateSecret` needs a
+project role. In the kubernetes mode `DeleteSecret` and `UpdateSharing` need
+project owner.
 
 Secret data is transmitted as `map<string, bytes>` -- values are raw bytes, not base64-encoded, in the protobuf wire format. `CreateSecret` and `UpdateSecret` also accept a `string_data` field (`map<string, string>`) for plaintext values that are merged into `data` (with `string_data` taking precedence), matching Kubernetes `stringData` semantics. Both RPCs also accept optional `description` and `url` fields stored as Kubernetes annotations (`holos.run/description` and `holos.run/url`).
