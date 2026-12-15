@@ -29,9 +29,13 @@ import (
 // new UID, and must not inherit the grants of the old one, which the garbage
 // collector may not have deleted yet. So the reconciler deletes every
 // RoleBinding to the Secret's Roles whose Secret owner has another UID, and
-// every one with no Secret owner that was created before the Secret: it was
-// written for an earlier Secret. A RoleBinding with no Secret owner created
-// since the Secret, a person's share, it adopts.
+// every one with no Secret owner that was not created after the Secret: it
+// may have been written for an earlier Secret. Creation times have a
+// resolution of one second, so a binding of the same second as the Secret is
+// taken to be older. A RoleBinding with no Secret owner created in a later
+// second, a person's share, it adopts; a share written with the Secret names
+// the Secret its owner. It deletes those bindings before it makes the Roles
+// the Secret's.
 //
 // It reads Secrets from a metadata-only cache, and never their data.
 type SecretRoleReconciler struct {
@@ -56,12 +60,17 @@ func (r *SecretRoleReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
+	// Delete the bindings of an earlier Secret before the Roles are made
+	// this Secret's, so its Roles never grant the earlier Secret's grants.
+	if err := r.ownBindings(ctx, secret); err != nil {
+		return ctrl.Result{}, err
+	}
 	for _, tier := range []string{SecretViewer, SecretEditor} {
 		if err := r.ensureRole(ctx, secret, tier); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	return ctrl.Result{}, r.ownBindings(ctx, secret)
+	return ctrl.Result{}, nil
 }
 
 // ensureRole creates or updates the Role of a tier for a Secret.
@@ -149,7 +158,7 @@ func (r *SecretRoleReconciler) ownBindings(ctx context.Context, secret *metav1.P
 		switch {
 		case owner != nil && owner.UID == secret.UID:
 			continue
-		case owner != nil || rb.CreationTimestamp.Before(&secret.CreationTimestamp):
+		case owner != nil || !rb.CreationTimestamp.After(secret.CreationTimestamp.Time):
 			err := r.Client.Delete(ctx, rb, client.Preconditions{UID: &rb.UID})
 			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("deleting RoleBinding %s/%s of an earlier Secret: %w", rb.Namespace, rb.Name, err)

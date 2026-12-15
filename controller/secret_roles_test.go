@@ -2,9 +2,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -104,6 +104,7 @@ func TestSecretRoles(t *testing.T) {
 		f := newFixture(t)
 		secret := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, secret)
+		nextSecond(secret)
 		rb := share(t, f.projectNamespace, SecretRoleName("db", SecretEditor), carol)
 		reconcile(t, secret)
 
@@ -118,6 +119,7 @@ func TestSecretRoles(t *testing.T) {
 		f := newFixture(t)
 		old := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, old)
+		nextSecond(old)
 		owned := share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), carol)
 		reconcile(t, old)
 
@@ -125,12 +127,15 @@ func TestSecretRoles(t *testing.T) {
 		gone(t, old)
 		// A binding written while there is no Secret, before the new one.
 		orphan := share(t, f.projectNamespace, SecretRoleName("db", SecretEditor), bob)
-		time.Sleep(1100 * time.Millisecond)
+		nextSecond(orphan)
 
 		// There is no garbage collector in envtest: the old Roles and the
 		// owned binding are still there, as they may be for a while in a
 		// cluster.
 		secret := newSecret(t, alice, f.projectNamespace, "db")
+		// A binding of the same second as the Secret may be older than it,
+		// so only one of a later second is a share of this Secret.
+		nextSecond(secret)
 		later := share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), bob)
 		reconcile(t, secret)
 
@@ -145,6 +150,66 @@ func TestSecretRoles(t *testing.T) {
 		must(t, admin.Get(ctx, client.ObjectKeyFromObject(later), later))
 		if owner := secretOwner(later.OwnerReferences, "db"); owner == nil || owner.UID != secret.UID {
 			t.Errorf("want the binding written since the Secret owned by it, got %+v", later.OwnerReferences)
+		}
+	})
+
+	t.Run("deletes an ownerless binding of the same second as the Secret", func(t *testing.T) {
+		f := newFixture(t)
+		// Creation times have a resolution of one second. Try until the
+		// binding and the Secret share one.
+		for range 5 {
+			name := uniqueName("db")
+			orphan := &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: uniqueName("share-")},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: SecretRoleName(name, SecretViewer)},
+				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: bob}},
+			}
+			must(t, admin.Create(ctx, orphan))
+			secret := newSecret(t, alice, f.projectNamespace, name)
+			synced(t, orphan)
+			if !orphan.CreationTimestamp.Equal(&secret.CreationTimestamp) {
+				continue
+			}
+			reconcile(t, secret)
+			err := admin.Get(ctx, client.ObjectKeyFromObject(orphan), &rbacv1.RoleBinding{})
+			if !apierrors.IsNotFound(err) {
+				t.Errorf("want the binding of the same second deleted, got %v", err)
+			}
+			return
+		}
+		t.Skip("could not create a binding and a Secret in the same second")
+	})
+
+	t.Run("keeps the Roles of the earlier Secret until its bindings are deleted", func(t *testing.T) {
+		f := newFixture(t)
+		old := newSecret(t, alice, f.projectNamespace, "db")
+		reconcile(t, old)
+		nextSecond(old)
+		owned := share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), carol)
+		reconcile(t, old)
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(owned), owned))
+		synced(t, owned)
+
+		must(t, as(t, alice).Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "db"}}))
+		gone(t, old)
+		secret := newSecret(t, alice, f.projectNamespace, "db")
+
+		refused := &SecretRoleReconciler{Config: testConfig, Client: refuseBindingDeletes{mgr.GetClient()}, APIReader: mgr.GetAPIReader(), Recorder: recorder()}
+		if _, err := refused.Reconcile(ctx, request(secret)); err == nil {
+			t.Fatal("want an error when the binding of the earlier Secret cannot be deleted")
+		}
+		for _, tier := range []string{SecretViewer, SecretEditor} {
+			var role rbacv1.Role
+			must(t, admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: SecretRoleName("db", tier)}, &role))
+			if owner := secretOwner(role.OwnerReferences, "db"); owner == nil || owner.UID != old.UID {
+				t.Errorf("want %s owned by the earlier Secret while its bindings remain, got %+v", role.Name, role.OwnerReferences)
+			}
+		}
+
+		reconcile(t, secret)
+		requireRole(t, secret, SecretViewer, "get")
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(owned), &rbacv1.RoleBinding{}); !apierrors.IsNotFound(err) {
+			t.Errorf("want the binding of the earlier Secret deleted, got %v", err)
 		}
 	})
 
@@ -190,4 +255,14 @@ func TestSecretRoles(t *testing.T) {
 			t.Errorf("want no Role, got %v", err)
 		}
 	})
+}
+
+// refuseBindingDeletes is a client that refuses to delete RoleBindings.
+type refuseBindingDeletes struct{ client.Client }
+
+func (c refuseBindingDeletes) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*rbacv1.RoleBinding); ok {
+		return errors.New("refused")
+	}
+	return c.Client.Delete(ctx, obj, opts...)
 }

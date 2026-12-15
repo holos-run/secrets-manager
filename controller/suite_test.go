@@ -364,6 +364,13 @@ func gone(t *testing.T, obj client.Object) {
 	}
 }
 
+// nextSecond waits until the second after obj was created, so an object
+// created next has a later creation time: creation times have a resolution
+// of one second.
+func nextSecond(obj client.Object) {
+	time.Sleep(time.Until(obj.GetCreationTimestamp().Add(time.Second)))
+}
+
 // setMode sets the authorization mode of the param and waits for the cache
 // to see it. It restores the kubernetes mode when the test ends.
 func setMode(t *testing.T, mode Mode) {
