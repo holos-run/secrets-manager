@@ -21,15 +21,24 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// GrantState is what became of a grant the console wrote as a RoleBinding.
+// GrantState is what became of a grant of a request in the kubernetes
+// authorization mode, where a grant is a RoleBinding, or a ScheduledGrant
+// for one that starts later.
 type GrantState int32
 
 const (
 	GrantState_GRANT_STATE_UNSPECIFIED GrantState = 0
-	// GRANT_STATE_WRITTEN: the grant is in force, as a RoleBinding.
+	// GRANT_STATE_WRITTEN: the grant is there: its RoleBinding, written now or
+	// kept as it was, or its expiry changed in place, or its ScheduledGrant,
+	// which the controller writes at its time. message says how it was
+	// written, if it differs from the request, such as an owner grant of a
+	// Secret written as its editor.
 	GrantState_GRANT_STATE_WRITTEN GrantState = 1
-	// GRANT_STATE_PENDING: the role it binds does not exist yet; sending the
-	// request again writes it.
+	// GRANT_STATE_PENDING: the grant could not be written yet, and sending the
+	// request again may write it: the role it binds does not exist yet, the
+	// creator of a new organization or project is not its owner yet, the API
+	// server was busy, or the grant changed since it was read. message says
+	// which.
 	GrantState_GRANT_STATE_PENDING GrantState = 2
 	// GRANT_STATE_FAILED: the grant was refused, such as one the person may
 	// not give: a person binds only roles they hold, where they may write
@@ -813,8 +822,11 @@ type SecretMetadata struct {
 	Description *string `protobuf:"bytes,7,opt,name=description,proto3,oneof" json:"description,omitempty"`
 	// url is a URL associated with the secret (e.g. link to the service that uses it).
 	Url *string `protobuf:"bytes,8,opt,name=url,proto3,oneof" json:"url,omitempty"`
-	// user_role is the caller's role on the secret: the higher of their
-	// grants on it and their project role. Only an owner may share it.
+	// user_role is the caller's role on the secret. In the annotations and
+	// shadow authorization modes it is the higher of their grants on it and
+	// their project role; in the kubernetes mode it is their project role, and
+	// viewer for one who reads the secret by another role, such as a grant
+	// on the secret alone. Only an owner may share it.
 	UserRole Role `protobuf:"varint,9,opt,name=user_role,json=userRole,proto3,enum=holos.console.v1.Role" json:"user_role,omitempty"`
 	// grants_hidden is true when user_grants and role_grants are not shown to
 	// the caller. In the kubernetes authorization mode only those who may

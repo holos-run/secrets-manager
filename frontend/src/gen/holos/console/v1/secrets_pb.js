@@ -137,7 +137,9 @@ export const GrantStateSchema = /*@__PURE__*/
   enumDesc(file_holos_console_v1_secrets, 0);
 
 /**
- * GrantState is what became of a grant the console wrote as a RoleBinding.
+ * GrantState is what became of a grant of a request in the kubernetes
+ * authorization mode, where a grant is a RoleBinding, or a ScheduledGrant
+ * for one that starts later.
  *
  * @generated from enum holos.console.v1.GrantState
  */
