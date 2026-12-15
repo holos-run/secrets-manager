@@ -40,3 +40,14 @@ data:
   # them only where each needs it.
   consoleServiceAccount: system:serviceaccount:secrets-manager:secrets-manager-console
   controllerServiceAccount: system:serviceaccount:secrets-manager:secrets-manager-controller
+  # platformServiceAccounts names the ServiceAccounts of a platform that
+  # manages organizations, projects and their Secrets from outside the
+  # console, such as Argo CD's application controller syncing them from git:
+  # their full user names, system:serviceaccount:<namespace>:<name>,
+  # separated by commas or white space. A name that is not a ServiceAccount's
+  # is ignored. The policies treat them as the console's ServiceAccount in
+  # three things only: they write the share and default sharing annotations
+  # of organization and project Namespaces, create those Namespaces with no
+  # creator annotation, and set the owners and finalizers of those Namespaces
+  # and of the Secrets in them. Empty or absent, the default, names none.
+  platformServiceAccounts: ""

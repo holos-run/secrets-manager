@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/ext"
 	"google.golang.org/protobuf/types/known/structpb"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -452,5 +453,68 @@ func TestHardcodedValues(t *testing.T) {
 		if !slices.Contains(users, data[key]) {
 			t.Errorf("param %s %q is none of the deploy ServiceAccounts %v", key, data[key], users)
 		}
+	}
+}
+
+// platformPolicies are the policy files that exempt the platform
+// ServiceAccounts the param names.
+var platformPolicies = []string{"namespace_create.yaml", "namespace_update.yaml", "secret.yaml"}
+
+// TestPlatformServiceAccountsVariable keeps the parsing of the param's
+// platformServiceAccounts the same in every policy that reads it, and checks
+// what it parses: ServiceAccount user names separated by commas or white
+// space, and nothing else.
+func TestPlatformServiceAccountsVariable(t *testing.T) {
+	const name = "platformServiceAccounts"
+	want := policyVariable(t, filepath.Join("policy", platformPolicies[0]), name)
+	for _, file := range platformPolicies[1:] {
+		if got := policyVariable(t, filepath.Join("policy", file), name); got != want {
+			t.Errorf("%s %s:\n%s\nwant the same as %s:\n%s", file, name, got, platformPolicies[0], want)
+		}
+	}
+
+	env, err := cel.NewEnv(cel.Variable("params", cel.DynType), ext.Strings(), cel.OptionalTypes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, iss := env.Compile(want)
+	if iss.Err() != nil {
+		t.Fatal(iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		argocd = "system:serviceaccount:argocd:argocd-application-controller"
+		holos  = "system:serviceaccount:holos-system:holos-controller"
+	)
+	for _, tc := range []struct {
+		name string
+		data map[string]string
+		want []string
+	}{
+		{name: "absent", data: map[string]string{}, want: []string{}},
+		{name: "empty", data: map[string]string{name: ""}, want: []string{}},
+		{name: "one", data: map[string]string{name: argocd}, want: []string{argocd}},
+		{name: "commas", data: map[string]string{name: argocd + "," + holos}, want: []string{argocd, holos}},
+		{name: "white space", data: map[string]string{name: " " + argocd + "\n\t" + holos + "\r\n"}, want: []string{argocd, holos}},
+		{name: "commas and white space", data: map[string]string{name: argocd + " ,\n" + holos + ",,"}, want: []string{argocd, holos}},
+		{name: "people and other users ignored", data: map[string]string{name: "oidc:alice@example.com system:admin " + argocd + " system:serviceaccounts"}, want: []string{argocd}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			val, _, err := prg.Eval(map[string]any{"params": map[string]any{"data": tc.data}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			native, err := val.ConvertToNative(reflect.TypeFor[[]string]())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := native.([]string); !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

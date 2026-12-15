@@ -6,9 +6,9 @@
 #     Namespace becomes an organization or project, stops being one, or
 #     changes owner, after it is created;
 #   - on an organization or project Namespace, the share annotations change
-#     only by the console's ServiceAccount, and the default sharing
-#     annotations also by holders of update projects.secrets.holos.run in the
-#     project (holos-project-owner);
+#     only by the console's ServiceAccount and the platform ServiceAccounts
+#     of the param, and the default sharing annotations also by holders of
+#     update projects.secrets.holos.run in the project (holos-project-owner);
 #   - on an organization or project Namespace, other annotations in the
 #     metadata domain are controller markers, such as owner-bound and
 #     default-sharing-since, and change only by the controller's
@@ -17,9 +17,13 @@
 #   - on an organization or project Namespace a person changes only the
 #     display name, the description and, as above, default sharing.
 #
-# A person here is any user but the two ServiceAccounts and the control
+# A person here is any user but the console's and the controller's
+# ServiceAccounts, the platform ServiceAccounts of the param and the control
 # plane: system:masters, nodes, kube-system ServiceAccounts and the
-# controller manager, scheduler and API server.
+# controller manager, scheduler and API server. A platform, such as Argo CD
+# syncing organizations and projects from git, so owns their grants and its
+# own labels and annotations, such as its tracking ones, but not the holos
+# labels, the creator or the controller markers.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -49,8 +53,18 @@ spec:
       expression: >-
         request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
         request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
+    # platformServiceAccounts parses the param's list: ServiceAccount user
+    # names separated by commas or white space. A test keeps it the same in
+    # every policy that reads it.
+    - name: platformServiceAccounts
+      expression: >-
+        params.data.?platformServiceAccounts.orValue('')
+        .replace(',', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+        .split(' ').filter(s, s.startsWith('system:serviceaccount:'))
+    - name: isPlatform
+      expression: request.userInfo.username in variables.platformServiceAccounts
     - name: isPerson
-      expression: '!(variables.isConsole || variables.isController || variables.isControlPlane)'
+      expression: '!(variables.isConsole || variables.isController || variables.isPlatform || variables.isControlPlane)'
     - name: oldLabels
       expression: oldObject.metadata.?labels.orValue({})
     - name: newLabels
@@ -100,12 +114,14 @@ spec:
       message: the creator annotation of a Namespace cannot be added, changed or removed
       reason: Forbidden
     - expression: >-
-        !variables.isHolos || variables.isConsole ||
+        !variables.isHolos || variables.isConsole || variables.isPlatform ||
         !variables.changedAnnotations.exists(k, k in variables.shareAnnotations)
-      message: the share annotations are written only by the console's ServiceAccount
+      message: >-
+        the share annotations are written only by the console's ServiceAccount
+        and the platform ServiceAccounts of the param
       reason: Forbidden
     - expression: >-
-        !variables.isHolos || variables.isConsole ||
+        !variables.isHolos || variables.isConsole || variables.isPlatform ||
         !variables.changedAnnotations.exists(k, k in variables.defaultShareAnnotations) ||
         (variables.isHolos && variables.resourceType == 'project' &&
         authorizer.group('secrets.holos.run').resource('projects').namespace(object.metadata.name).check('update').allowed())

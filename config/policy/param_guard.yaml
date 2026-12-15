@@ -1,8 +1,8 @@
 # holos-secrets-manager-param guards the secrets-manager-policy ConfigMap, the
-# param of the other policies. The param is Tier-0: it names the console's and
-# the controller's ServiceAccounts, which the policies exempt, and the metadata
-# domain and prefixes the policies check, so whoever writes it can turn the
-# policies off. RBAC cannot name an object a user may not create, so this
+# param of the other policies. The param is Tier-0: it names the console's,
+# the controller's and the platform's ServiceAccounts, which the policies
+# exempt, and the metadata domain and prefixes the policies check, so whoever
+# writes it can turn the policies off. RBAC cannot name an object a user may not create, so this
 # policy limits create, update and delete of the ConfigMap to:
 #
 #   - cluster administrators in system:masters;
