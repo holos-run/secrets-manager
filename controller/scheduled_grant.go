@@ -95,6 +95,12 @@ func (r *ScheduledGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if !sg.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
+	// The admission policy admits a person's ScheduledGrant only in an
+	// organization or project, and the controller fence refuses the
+	// controller's RoleBindings anywhere else.
+	if t, err := r.namespaceType(ctx, r.Client, sg.Namespace); err != nil || t == "" {
+		return ctrl.Result{}, err
+	}
 
 	status := sg.Status.DeepCopy()
 	result, err := r.reconcile(ctx, &sg, status)
