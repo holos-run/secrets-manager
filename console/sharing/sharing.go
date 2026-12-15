@@ -4,8 +4,10 @@
 // ScheduledGrant, which the controller turns into a RoleBinding at its time.
 // The API server decides who may read and write them: holos-org-owner and
 // holos-project-owner hold get, list, create and delete of RoleBindings and
-// ScheduledGrants in their Namespace, and its escalation check lets a person
-// bind only a role they hold. The console adds no check of its own.
+// ScheduledGrants in their Namespace, and patch of RoleBindings, which the
+// admission policies let a person use only to change an expiry; and its
+// escalation check lets a person bind only a role they hold. The console
+// adds no check of its own.
 //
 // The console writes only what it manages, and changes only what it
 // manages: a RoleBinding or ScheduledGrant with the console's managed-by
@@ -208,11 +210,12 @@ type Grant struct {
 	// ReadOnly is true for a grant the console does not manage.
 	ReadOnly bool
 
-	ref       rbacv1.RoleRef
-	subject   rbacv1.Subject
-	name      string
-	uid       types.UID
-	scheduled bool
+	ref             rbacv1.RoleRef
+	subject         rbacv1.Subject
+	name            string
+	uid             types.UID
+	resourceVersion string
+	scheduled       bool
 }
 
 // Grants returns the grants of a target in objs, sorted by kind, principal
@@ -244,7 +247,7 @@ func (c *Config) Grants(objs *Objects, t Target) []Grant {
 			}
 			grants = append(grants, Grant{
 				Kind: s.Kind, Principal: principal, Role: role, Exp: exp, ReadOnly: readOnly,
-				ref: rb.RoleRef, subject: s, name: rb.Name, uid: rb.UID,
+				ref: rb.RoleRef, subject: s, name: rb.Name, uid: rb.UID, resourceVersion: rb.ResourceVersion,
 			})
 		}
 	}

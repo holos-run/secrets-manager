@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -33,6 +34,7 @@ const (
 	MsgExpired  = "expired"
 	MsgRoleWait = "waiting for the controller to make the Secret's roles; send the request again to write it"
 	msgEarlier  = "waiting for the garbage collector to delete the binding of an earlier Secret of the name; send the request again to write it"
+	msgChanged  = "the grant changed since it was read; send the request again to write it"
 )
 
 // Writer writes and deletes the grants of a target as the person.
@@ -72,8 +74,8 @@ type Change struct {
 	scheduled *secretsv1alpha1.ScheduledGrant
 	note      string
 	// replaces is a grant the console manages of the binding's name, which
-	// binds the same role to the same subject with another expiry: it is
-	// deleted first, as owners may not update a RoleBinding.
+	// binds the same role to the same subject with another expiry: its
+	// expiry is patched in place.
 	replaces *Grant
 }
 
@@ -224,13 +226,48 @@ func (w *Writer) Write(ctx context.Context, changes []*Change, timeout time.Dura
 // write writes a change once, and sets its result.
 func (w *Writer) write(ctx context.Context, c *Change) {
 	var err error
-	if c.binding != nil {
+	switch {
+	case c.replaces != nil:
+		err = w.expire(ctx, c)
+	case c.binding != nil:
 		err = bindings.Write(ctx, w.CS, c.binding, w.Resolver.ExpiresAnnotation())
-	} else {
+	default:
 		err = w.schedule(ctx, c.scheduled)
 	}
 	w.settle(ctx, c, err)
 }
+
+// expire changes the expiry of the RoleBinding a change replaces to the
+// change's, or removes it, with a JSON merge patch at the UID and resource
+// version it was read at: the grant is never missing, and a binding changed
+// since is not changed. Owners may patch a RoleBinding, and the admission
+// policies let a person change only its expiry.
+func (w *Writer) expire(ctx context.Context, c *Change) error {
+	g := c.replaces
+	var exp *string
+	if v, ok := c.binding.Annotations[w.Resolver.ExpiresAnnotation()]; ok {
+		exp = &v
+	}
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"uid":             g.uid,
+			"resourceVersion": g.resourceVersion,
+			"annotations":     map[string]*string{w.Resolver.ExpiresAnnotation(): exp},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = w.CS.RbacV1().RoleBindings(w.Target.Namespace).Patch(ctx, g.name, types.MergePatchType, patch, metav1.PatchOptions{})
+	if apierrors.IsNotFound(err) {
+		return errChanged
+	}
+	return err
+}
+
+// errChanged is the error of a change of a grant whose binding was deleted
+// since it was read.
+var errChanged = errors.New("the grant changed since it was read")
 
 // errOtherSchedule is the error of schedule for a ScheduledGrant of the name
 // that is not the grant's.
@@ -331,6 +368,9 @@ func (w *Writer) settle(ctx context.Context, c *Change, err error) {
 	case apierrors.IsAlreadyExists(err):
 		c.Result.Message = msgEarlier
 		return
+	case errors.Is(err, errChanged), apierrors.IsConflict(err):
+		c.Result.Message = msgChanged
+		return
 	}
 	if msg, ok := authz.AdmissionDenial(err, w.Scope); ok {
 		fail(msg)
@@ -372,13 +412,11 @@ func (c *Change) name() string {
 // Save makes the grants of a target those of the request: users and roles
 // are the user and role grants the person wants, and existing the grants of
 // the target now, as Grants reads them. A grant of the request that existing
-// holds already, managed or not, is kept; any other is written; and a
-// grant of existing the console manages that the request does not name is
-// removed, after the writes, so a grant changed is never missing in
-// between. The exception is a RoleBinding whose expiry changes: it keeps
-// its name, and owners may not update a RoleBinding, so it is deleted and
-// written again, and the grant is missing for a moment. Read-only grants are
-// never removed.
+// holds already, managed or not, is kept; one that differs from a managed
+// RoleBinding only in its expiry patches that binding's expiry in place;
+// any other is written; and a grant of existing the console manages that
+// the request does not name is removed, after the writes, so a grant
+// changed is never missing in between. Read-only grants are never removed.
 //
 // It returns a result for each grant of the request, in order, then one for
 // each grant removed, of the user and of the role grants. Each grant
@@ -415,7 +453,7 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 			removals = append(removals, g)
 		}
 	}
-	var writes, replaces []*Change
+	var writes []*Change
 	for _, c := range changes {
 		if !c.Pending() {
 			continue
@@ -429,11 +467,7 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 				}
 			}
 		}
-		if c.replaces != nil {
-			replaces = append(replaces, c)
-		} else {
-			writes = append(writes, c)
-		}
+		writes = append(writes, c)
 	}
 
 	w.Write(ctx, writes, 0)
@@ -447,17 +481,6 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 			userResults = append(userResults, r)
 		} else {
 			roleResults = append(roleResults, r)
-		}
-	}
-	for _, c := range replaces {
-		if err := w.remove(ctx, c.replaces); err != nil {
-			c.Result.State = consolev1.GrantState_GRANT_STATE_FAILED
-			c.Result.Message = "the grant of the earlier expiry was not removed: " + w.message(err, c.Result.Grant.Principal)
-			continue
-		}
-		w.Write(ctx, []*Change{c}, 0)
-		if c.Result.State == consolev1.GrantState_GRANT_STATE_FAILED {
-			c.Result.Message = "the grant of the earlier expiry was removed, and this one not written: " + c.Result.Message
 		}
 	}
 	return userResults, roleResults

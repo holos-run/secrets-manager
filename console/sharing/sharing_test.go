@@ -2,6 +2,7 @@ package sharing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
@@ -346,6 +348,69 @@ func TestSave(t *testing.T) {
 			}
 			for _, item := range list.Items {
 				checkScheduled(t, item, exp1, exp2)
+			}
+		})
+	}
+}
+
+// TestSaveExpiry checks that a grant whose expiry changes is patched in
+// place, at the UID and resource version read, and never deleted, so the
+// grant, and the access of an owner who changes their own, is never gone.
+func TestSaveExpiry(t *testing.T) {
+	ctx := context.Background()
+	alice := user("alice@example.com")
+	name := bindings.GrantBindingName("holos-project-owner", alice)
+	exp1, exp2 := now.Add(time.Hour), now.Add(2*time.Hour)
+	for _, tt := range []struct {
+		name string
+		from map[string]string
+		exp  *int64
+		want string
+	}{
+		{"set", nil, ptr.To(exp1.Unix()), exp1.Format(time.RFC3339)},
+		{"changed", map[string]string{"holos.run/expires": exp1.Format(time.RFC3339)}, ptr.To(exp2.Unix()), exp2.Format(time.RFC3339)},
+		{"removed", map[string]string{"holos.run/expires": exp1.Format(time.RFC3339), "example.com/note": "kept"}, nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rb := binding(name, "holos-project-owner", managed, tt.from, alice)
+			rb.ResourceVersion = "7"
+			w, cs, _ := writer(t, project, &rb)
+			cs.PrependReactor("delete", "rolebindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				t.Errorf("deleted %v, want the binding patched in place", action)
+				return true, nil, nil
+			})
+			grants := config.Grants(&Objects{RoleBindings: []rbacv1.RoleBinding{rb}}, project)
+			users, _ := w.Save(ctx, []*consolev1.ShareGrant{{Principal: "alice@example.com", Role: consolev1.Role_ROLE_OWNER, Exp: tt.exp}}, nil, grants)
+			if len(users) != 1 || users[0].State != consolev1.GrantState_GRANT_STATE_WRITTEN {
+				t.Fatalf("results = %v, want alice's grant written", users)
+			}
+			var patch []byte
+			for _, a := range cs.Actions() {
+				if p, ok := a.(k8stesting.PatchAction); ok {
+					patch = p.GetPatch()
+				}
+			}
+			var got struct {
+				Metadata struct {
+					UID             types.UID `json:"uid"`
+					ResourceVersion string    `json:"resourceVersion"`
+				} `json:"metadata"`
+			}
+			if err := json.Unmarshal(patch, &got); err != nil {
+				t.Fatalf("patch %s: %v", patch, err)
+			}
+			if got.Metadata.UID != rb.UID || got.Metadata.ResourceVersion != "7" {
+				t.Errorf("patch %s, want the UID and resource version read", patch)
+			}
+			after, err := cs.RbacV1().RoleBindings(ns).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Annotations["holos.run/expires"] != tt.want || after.UID != rb.UID {
+				t.Errorf("binding = %+v, want expires %q, patched in place", after.ObjectMeta, tt.want)
+			}
+			if tt.from["example.com/note"] != "" && after.Annotations["example.com/note"] != "kept" {
+				t.Errorf("annotations = %v, want the others kept", after.Annotations)
 			}
 		})
 	}

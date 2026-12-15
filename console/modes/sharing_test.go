@@ -237,6 +237,56 @@ func TestShareProject(t *testing.T) {
 	})
 }
 
+// TestShareOwnGrant changes and removes an owner's own grant as that owner.
+func TestShareOwnGrant(t *testing.T) {
+	f := newFixture(t)
+	c := newConsole(t, authz.ModeKubernetes)
+	ctx := context.Background()
+	end := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	save := func(person string, users ...*consolev1.ShareGrant) *consolev1.UpdateProjectSharingResponse {
+		t.Helper()
+		resp, err := c.projects.UpdateProjectSharing(as(person), connect.NewRequest(&consolev1.UpdateProjectSharingRequest{
+			Name: f.project, UserGrants: users,
+		}))
+		must(t, err)
+		return resp.Msg
+	}
+	owner := bindings.GrantBindingName("holos-project-owner", userSubject(henry))
+
+	// alice makes henry an owner, and jill a viewer.
+	save(alice, share(henry, consolev1.Role_ROLE_OWNER), share(jill, consolev1.Role_ROLE_VIEWER))
+	must(t, waitAllowed(ctx, henry, authz.RoleBindings("create", f.projectNS)))
+	uid := managedBinding(t, f.projectNS, owner).UID
+
+	for _, tt := range []struct {
+		name string
+		exp  *int64
+		want string
+	}{
+		{"henry sets an expiry on his own grant", ptrTo(end.Unix()), end.UTC().Format(time.RFC3339)},
+		{"henry removes it", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := save(henry,
+				&consolev1.ShareGrant{Principal: henry, Role: consolev1.Role_ROLE_OWNER, Exp: tt.exp},
+				share(jill, consolev1.Role_ROLE_VIEWER))
+			want := map[string]consolev1.GrantState{henry: consolev1.GrantState_GRANT_STATE_WRITTEN, jill: consolev1.GrantState_GRANT_STATE_WRITTEN}
+			if got := grantState(resp.UserGrantResults); !equalStates(got, want) {
+				t.Errorf("results = %v, want %v", resp.UserGrantResults, want)
+			}
+			rb := managedBinding(t, f.projectNS, owner)
+			if rb.UID != uid || rb.Annotations[domain+"/expires"] != tt.want {
+				t.Errorf("henry's binding = %v, want the same binding with expires %q", rb.ObjectMeta, tt.want)
+			}
+			// He is still an owner: he reads the grants.
+			if p := resp.Project; p.GrantsHidden || p.UserRole != rbac.RoleOwner {
+				t.Errorf("project = %v, want henry still its owner", p)
+			}
+		})
+	}
+
+}
+
 // TestShareOrganization shares an organization as its owner and as others.
 func TestShareOrganization(t *testing.T) {
 	f := newFixture(t)
