@@ -71,6 +71,14 @@ func (r *Resolver) CreatorAnnotation() string { return r.metadataKey("creator") 
 // controller deletes it at.
 func (r *Resolver) ExpiresAnnotation() string { return r.metadataKey("expires") }
 
+// DefaultSharingSinceAnnotation marks, on a project Namespace, the RFC 3339
+// time the controller first reconciled the project in the shadow or
+// kubernetes mode. The project's default sharing applies only to Secrets
+// created after it.
+func (r *Resolver) DefaultSharingSinceAnnotation() string {
+	return r.metadataKey("default-sharing-since")
+}
+
 // ShareUsersAnnotation stores per-user sharing grants.
 func (r *Resolver) ShareUsersAnnotation() string { return r.metadataKey("share-users") }
 

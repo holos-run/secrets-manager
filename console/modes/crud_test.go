@@ -4,9 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 
 	"github.com/holos-run/secrets-manager/console/authz"
@@ -141,7 +143,13 @@ func TestSecretsAsPerson(t *testing.T) {
 		ns, err := consoleClient().CoreV1().Namespaces().Get(ctx, f.projectNS, metav1.GetOptions{})
 		must(t, err)
 		ns.Annotations[domain+"/default-share-roles"] = grants(t, grantOf(platform, "viewer"))
-		_, err = consoleClient().CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
+		ns, err = consoleClient().CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
+		must(t, err)
+		// The controller applies the default sharing of a project it has
+		// stamped to each Secret created after the stamp.
+		ns.Annotations[domain+"/default-sharing-since"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		_, err = kubernetes.NewForConfigOrDie(impersonating(controllerUser, "system:serviceaccounts", "system:serviceaccounts:secrets-manager")).
+			CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
 		must(t, err)
 		resp, err := c.secrets.CreateSecret(as(bob), connect.NewRequest(&consolev1.CreateSecretRequest{
 			Project: f.project, Name: "defaulted", StringData: map[string]string{"k": "v"},

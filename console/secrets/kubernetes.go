@@ -166,7 +166,7 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 
 	g := &grantWriter{
 		h: h, cs: cs, claims: claims, secret: secret, project: msg.Project,
-		prefix: h.authz.SubjectPrefix, now: time.Now(),
+		prefix: h.authz.SubjectPrefix, now: time.Now(), retry: retried,
 	}
 	users, roles := g.plan(ctx, msg.UserGrants, msg.RoleGrants)
 	pending := g.write(ctx, h.authz.CreateTimeout())
@@ -220,12 +220,18 @@ func (h *Handler) ownSecret(ctx context.Context, k8s *K8sClient, project, name s
 	return secret, nil
 }
 
-// defaultGrantsAsPerson reads the default sharing of a project Namespace as
-// the person.
-func (h *Handler) defaultGrantsAsPerson(ctx context.Context, cs kubernetes.Interface, ns string) (users, roles []AnnotationGrant, err error) {
-	namespace, err := cs.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+// defaultGrantsAsPerson reads, as the person, the default sharing of the
+// project of a new Secret that the controller applies to it: none unless the
+// project's default-sharing-since time is before the Secret's creation, as
+// the controller's DefaultSharingReconciler decides.
+func (h *Handler) defaultGrantsAsPerson(ctx context.Context, cs kubernetes.Interface, secret *corev1.Secret) (users, roles []AnnotationGrant, err error) {
+	namespace, err := cs.CoreV1().Namespaces().Get(ctx, secret.Namespace, metav1.GetOptions{})
 	if err != nil {
 		return nil, nil, err
+	}
+	since, err := time.Parse(time.RFC3339, namespace.Annotations[h.k8s.Resolver.DefaultSharingSinceAnnotation()])
+	if err != nil || !secret.CreationTimestamp.After(since) {
+		return nil, nil, nil
 	}
 	users, err = parseGrants(namespace.Annotations, h.k8s.Resolver.DefaultShareUsersAnnotation())
 	if err != nil {

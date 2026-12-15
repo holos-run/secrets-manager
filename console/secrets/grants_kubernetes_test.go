@@ -30,8 +30,11 @@ func TestGrantWriter(t *testing.T) {
 	ns := r.ProjectNamespace("api")
 	now := time.Unix(1_800_000_000, 0)
 	cs := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:        ns,
-		Annotations: map[string]string{r.DefaultShareRolesAnnotation(): `[{"principal":"Platform","role":"viewer"}]`},
+		Name: ns,
+		Annotations: map[string]string{
+			r.DefaultShareRolesAnnotation():   `[{"principal":"Platform","role":"viewer"}]`,
+			r.DefaultSharingSinceAnnotation(): now.Add(-time.Hour).UTC().Format(time.RFC3339),
+		},
 	}})
 	// The Role of carol's grant is never made; erin may not be bound; an
 	// admission policy refuses jack's.
@@ -74,7 +77,9 @@ func TestGrantWriter(t *testing.T) {
 	h := NewProjectScopedHandler(NewK8sClient(cs, r), nil)
 	g := &grantWriter{
 		h: h, cs: cs, claims: &rpc.Claims{Email: "alice@example.com"},
-		secret:  &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "db", UID: "uid-db"}},
+		secret: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns, Name: "db", UID: "uid-db", CreationTimestamp: metav1.NewTime(now),
+		}},
 		project: "api", prefix: "oidc:", now: now,
 	}
 	users, roles := g.plan(context.Background(), []*consolev1.ShareGrant{
@@ -135,6 +140,48 @@ func TestGrantWriter(t *testing.T) {
 		if rb.Subjects[0].Name == "oidc:ops" && rb.Annotations["holos.run/expires"] != time.Unix(now.Unix()+3600, 0).UTC().Format(time.RFC3339) {
 			t.Errorf("Ops's binding annotations = %v, want its expiry", rb.Annotations)
 		}
+	}
+}
+
+// TestGrantWriterDefaults checks that a grant of a new Secret identical to
+// a default grant of its project is skipped only when the controller applies
+// the project's default sharing to the Secret: it was created after the
+// project's default-sharing-since time, and not before the request.
+func TestGrantWriterDefaults(t *testing.T) {
+	r := &resolver.Resolver{NamespacePrefix: "holos-", ProjectPrefix: "prj-", MetadataDomain: "holos.run"}
+	ns := r.ProjectNamespace("api")
+	now := time.Unix(1_800_000_000, 0)
+	tests := []struct {
+		name  string
+		since string
+		retry bool
+		want  consolev1.GrantState
+	}{
+		{name: "new Secret", since: now.Add(-time.Minute).UTC().Format(time.RFC3339), want: consolev1.GrantState_GRANT_STATE_SKIPPED},
+		{name: "project stamped in the Secret's second", since: now.UTC().Format(time.RFC3339), want: consolev1.GrantState_GRANT_STATE_WRITTEN},
+		{name: "project not stamped", want: consolev1.GrantState_GRANT_STATE_WRITTEN},
+		{name: "sent again", since: now.Add(-time.Minute).UTC().Format(time.RFC3339), retry: true, want: consolev1.GrantState_GRANT_STATE_WRITTEN},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			annotations := map[string]string{r.DefaultShareUsersAnnotation(): `[{"principal":"bob@example.com","role":"viewer"}]`}
+			if tt.since != "" {
+				annotations[r.DefaultSharingSinceAnnotation()] = tt.since
+			}
+			cs := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Annotations: annotations}})
+			g := &grantWriter{
+				h: NewProjectScopedHandler(NewK8sClient(cs, r), nil), cs: cs, claims: &rpc.Claims{Email: "alice@example.com"},
+				secret: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+					Namespace: ns, Name: "db", UID: "uid-db", CreationTimestamp: metav1.NewTime(now),
+				}},
+				project: "api", prefix: "oidc:", now: now, retry: tt.retry,
+			}
+			users, _ := g.plan(context.Background(), []*consolev1.ShareGrant{{Principal: "Bob@example.com", Role: consolev1.Role_ROLE_VIEWER}}, nil)
+			g.write(context.Background(), time.Second)
+			if got := users[0].State; got != tt.want {
+				t.Errorf("bob's grant = %s %q, want %s", got, users[0].Message, tt.want)
+			}
+		})
 	}
 }
 

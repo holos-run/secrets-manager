@@ -32,9 +32,11 @@ import (
 // project's owners chose the default sharing, and their change of the
 // default sharing annotations is in the audit log.
 //
-// A user grant binds the User of the subject prefix and the principal, and a
-// role grant the Group of the subject prefix and the principal, as the
-// authenticator names people and their groups. A viewer grant binds the
+// A user grant binds the User of the subject prefix and the lowercased
+// principal, and a role grant the Group of the subject prefix and the
+// lowercased principal, as the authenticator names people and their groups
+// (bindings.Subject), and as the console names the subject of a person's
+// grant of a new Secret, so a grant of both is one RoleBinding. A viewer grant binds the
 // viewer Role, and an editor or owner grant the editor Role: a per-secret
 // Role grants at most get, update and patch of the Secret, and deleting or
 // sharing a Secret is for the project's owners. A grant that has expired is
@@ -191,7 +193,12 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 				continue
 			}
 
-			subject := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: set.kind, Name: r.SubjectPrefix + g.Principal}
+			subject, err := bindings.Subject(r.SubjectPrefix, set.kind, g.Principal)
+			if err != nil {
+				r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidDefaultSharing", "DefaultSharing",
+					"default grant to %q not applied to Secret %s: %v", g.Principal, secret.Name, err)
+				continue
+			}
 			role := bindings.SecretRoleName(secret.Name, tier)
 			rb := &rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{
@@ -209,7 +216,7 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 			if g.Exp != nil {
 				rb.Annotations[r.ExpiresAnnotation()] = time.Unix(*g.Exp, 0).UTC().Format(time.RFC3339)
 			}
-			err := createBinding(ctx, r.Client, r.APIReader, rb, r.ExpiresAnnotation(), func(rb *rbacv1.RoleBinding) bool {
+			err = createBinding(ctx, r.Client, r.APIReader, rb, r.ExpiresAnnotation(), func(rb *rbacv1.RoleBinding) bool {
 				owner := secretOwner(rb.OwnerReferences, secret.Name)
 				return owner != nil && owner.UID == secret.UID
 			})

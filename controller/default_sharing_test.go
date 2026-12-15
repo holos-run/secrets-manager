@@ -138,6 +138,7 @@ func TestDefaultSharing(t *testing.T) {
 				{Principal: "dave@example.com", Role: "owner", Exp: &future},
 				{Principal: "erin@example.com", Role: "editor", Exp: &past},
 				{Principal: "frank@example.com", Role: "viewer", Nbf: &future},
+				{Principal: "Grace@Example.com", Role: "viewer"},
 			},
 			[]secrets.AnnotationGrant{{Principal: "dev-team", Role: "editor"}})
 		secret := newSharedSecret(t, f.projectNamespace)
@@ -148,6 +149,8 @@ func TestDefaultSharing(t *testing.T) {
 			t.Errorf("expires: got %q, want %q", dave.Annotations[domain+"/expires"], want)
 		}
 		requireBinding(t, secret, bindings.SecretEditor, rbacv1.GroupKind, "oidc:dev-team")
+		// Lowercased, as the authenticator names people.
+		requireBinding(t, secret, bindings.SecretViewer, rbacv1.UserKind, "oidc:grace@example.com")
 		requireUnbound(t, secret, "oidc:erin@example.com")
 		requireUnbound(t, secret, "oidc:frank@example.com")
 

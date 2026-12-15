@@ -38,7 +38,12 @@ type grantWriter struct {
 	project string
 	prefix  string
 	now     time.Time
-	writes  []*grantWrite
+	// retry is true when the Secret was there before the request, which
+	// sends a create again: its grants are written whatever the project's
+	// default sharing is now, which may not be what the controller applied
+	// when the Secret was created.
+	retry  bool
+	writes []*grantWrite
 }
 
 // grantWrite is a RoleBinding to write, and the result of its grant.
@@ -61,14 +66,14 @@ const (
 
 // plan returns a result for each grant of the request, in order, and keeps
 // the RoleBindings to write. The creator's own grant is skipped: their
-// project role holds more than a per-secret Role. So is a grant identical to
-// one of the project's default grants, which the controller writes, and an
-// expired grant.
+// project role holds more than a per-secret Role. So is an expired grant,
+// and, on a new Secret, a grant identical to one of the project's default
+// grants the controller applies to it: it writes the same RoleBinding.
 func (g *grantWriter) plan(ctx context.Context, users, roles []*consolev1.ShareGrant) (userResults, roleResults []*consolev1.GrantResult) {
 	var defaultUsers, defaultRoles []AnnotationGrant
-	if len(users)+len(roles) > 0 {
+	if len(users)+len(roles) > 0 && !g.retry {
 		var err error
-		defaultUsers, defaultRoles, err = g.h.defaultGrantsAsPerson(ctx, g.cs, g.secret.Namespace)
+		defaultUsers, defaultRoles, err = g.h.defaultGrantsAsPerson(ctx, g.cs, g.secret)
 		if err != nil {
 			// Without them every grant is written as the person asked.
 			slog.WarnContext(ctx, "reading the default sharing of a project as the person",

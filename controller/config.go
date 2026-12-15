@@ -101,7 +101,9 @@ func (c *Config) DefaultSharingAnnotation() string { return c.key("default-shari
 // time the controller first reconciled the project in the shadow or
 // kubernetes mode. The project's default sharing applies only to Secrets
 // created after it.
-func (c *Config) DefaultSharingSinceAnnotation() string { return c.key("default-sharing-since") }
+func (c *Config) DefaultSharingSinceAnnotation() string {
+	return c.Resolver.DefaultSharingSinceAnnotation()
+}
 
 // ModeAnnotation is the authorization mode marker on the policy param.
 func (c *Config) ModeAnnotation() string { return c.key("authorization-mode") }

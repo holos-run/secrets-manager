@@ -162,10 +162,13 @@ rule does not apply in this mode.
   `--subject-prefix` (default `oidc:`; set it as the controller's flag and
   the policy param's `subjectPrefix`) and the lowercased email or role, and
   an owner reference to the Secret, so the controller keeps it. Owner maps to
-  the editor Role, the highest per-secret Role. The creator's own grant, a
-  grant the project's default sharing already gives (the controller writes
-  those), and an expired grant are skipped; a grant that starts later fails,
-  as scheduled grants are still to come.
+  the editor Role, the highest per-secret Role. The creator's own grant and
+  an expired grant are skipped, and so is a grant of a new Secret identical
+  to a default grant the controller applies to it (it writes the same
+  RoleBinding): one of a project whose `holos.run/default-sharing-since` is
+  before the Secret's creation. A create sent again writes every grant,
+  whatever the default sharing is now. A grant that starts later fails, as
+  scheduled grants are still to come.
 
 The create then waits up to 5 seconds (`authz.CreateWait`), retrying with a
 backoff from 100ms to 1s, for the controller: for a Namespace, until reviews
