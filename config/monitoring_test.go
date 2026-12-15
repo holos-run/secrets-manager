@@ -49,7 +49,7 @@ func TestConsoleAlerts(t *testing.T) {
 	for alert, want := range map[string][]string{
 		"SecretsManagerUnexpectedAuthzDisagreements": {"increase(" + authz.DisagreementsMetric + `{expected="false"}[`, "> 0"},
 		"SecretsManagerAuthzShadowErrors":            {"increase(" + authz.ShadowErrorsMetric + "[", "> 0"},
-		"SecretsManagerAuthorizationModeChanging":    {authz.ModeChangingMetric, "> 0"},
+		"SecretsManagerAuthorizationModeChanging":    {authz.ModeChangingMetric + " > 0"},
 	} {
 		r, ok := alerts[alert]
 		if !ok {

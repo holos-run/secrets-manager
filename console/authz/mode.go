@@ -93,7 +93,7 @@ var (
 
 	markerReadTime = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "secrets_manager_authorization_mode_last_read_timestamp_seconds",
-		Help: "Unix time the console last read the authorization mode marker. Not set in the annotations mode, which reads no marker.",
+		Help: "Unix time the console last read the authorization mode marker. 0 in the annotations mode, which reads no marker.",
 	})
 
 	modeChanging = promauto.NewGauge(prometheus.GaugeOpts{

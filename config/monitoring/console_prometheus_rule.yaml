@@ -60,16 +60,17 @@ spec:
               has run the agreed days without one: see Moving to Kubernetes
               RBAC, step 6, Watch the shadow mode.
         - alert: SecretsManagerAuthorizationModeChanging
-          expr: max(secrets_manager_authorization_mode_changing) > 0
+          expr: secrets_manager_authorization_mode_changing > 0
           for: 30m
           labels:
             severity: warning
           annotations:
             summary: A console has refused sharing for 30 minutes while the mode changes.
             description: >-
-              The authorization mode marker says kubernetes and a console
-              replica still runs below it, at the shadow ceiling. It refuses
-              sharing and creating organizations and projects until it is
-              replaced by one at the kubernetes ceiling. Finish the rollout of
+              The authorization mode marker says kubernetes and the console
+              replica {{ $labels.instance }}{{ with $labels.pod }} (pod {{ . }}){{ end }}
+              still runs below it, at the shadow ceiling. It refuses sharing
+              and creating organizations and projects until it is replaced by
+              one at the kubernetes ceiling. Finish the rollout of
               Moving to Kubernetes RBAC, step 8, or roll back as that page
               says.
