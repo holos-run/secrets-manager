@@ -77,12 +77,26 @@ creates.
 The cache holds organization and project Namespaces (by label), holos Secrets
 as metadata only (by the managed-by label), the per-secret Roles (by the
 managed-by label the controller sets), every RoleBinding and ScheduledGrant,
-and the policy param alone. An informer cannot select Namespaces by label, so
-RoleBindings and ScheduledGrants are cached cluster-wide and the reconcilers
-act only in organization and project Namespaces; the controller fence
-(`holos-secrets-manager-controller-rbac`) refuses any write elsewhere. The cache
-refuses a read of a type it has no informer for, so no code path can start an
-informer of Secrets with their data.
+and the policy param alone. The cache refuses a read of a type it has no
+informer for, so no code path can start an informer of Secrets with their
+data.
+
+RoleBindings and ScheduledGrants are cached cluster-wide, in every Namespace.
+An informer selects objects by their own labels and fields, or by a fixed list
+of Namespaces, but not by the labels of their Namespace, and organization and
+project Namespaces are known only by their labels and come and go at any time.
+A RoleBinding a person writes carries no label the controller could select it
+by. That is acceptable:
+
+- The controller's ClusterRole already grants list and watch of RoleBindings
+  and ScheduledGrants in every Namespace, so the cache reads nothing its
+  ServiceAccount could not. Neither holds secret data.
+- The reconcilers act only on RoleBindings and ScheduledGrants in organization
+  and project Namespaces, and the controller fence
+  (`holos-secrets-manager-controller-rbac`) refuses any controller write of a
+  Role or RoleBinding elsewhere.
+- The cost is memory for every RoleBinding of the cluster, with managed fields
+  stripped, which is small next to what a cluster's own controllers cache.
 
 RBAC cannot grant list and watch of metadata only: the controller's
 `list`/`watch secrets` would return data too, in every Namespace. It holds no
