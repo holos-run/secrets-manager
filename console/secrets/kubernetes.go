@@ -178,7 +178,16 @@ func (h *Handler) updateSharingAsPerson(ctx context.Context, claims *rpc.Claims,
 		slog.String("email", claims.Email),
 	)
 
-	md := &consolev1.SecretMetadata{Name: secret.Name, Accessible: true, UserRole: consolev1.Role_ROLE_OWNER}
+	// The person's role, as ListSecrets gives it: their project role, which
+	// the save may have changed, and at least viewer, as they read the
+	// Secret.
+	h.authz.Reviews.Forget(ctx, secret.Namespace)
+	role, err := h.authz.Reviews.ProjectRole(ctx, cs, secret.Namespace)
+	if err != nil {
+		return nil, authz.KubeError(err, h.scope(msg.Project), secretName(msg.Name), needViewer)
+	}
+	role = max(role, rbac.RoleViewer)
+	md := &consolev1.SecretMetadata{Name: secret.Name, Accessible: true, UserRole: consolev1.Role(role)}
 	if desc := GetDescription(h.k8s.Resolver, secret); desc != "" {
 		md.Description = &desc
 	}

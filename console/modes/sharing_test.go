@@ -305,6 +305,9 @@ func TestShareOwnGrant(t *testing.T) {
 				}
 			}
 		}
+		if p := resp.Project; !p.GrantsHidden || p.UserRole != rbac.RoleUnspecified {
+			t.Errorf("project = %v, want henry no longer a member", p)
+		}
 	})
 }
 
@@ -420,11 +423,36 @@ func TestShareSecret(t *testing.T) {
 		wantCode(t, person, err, connect.CodePermissionDenied, "requires project owner")
 	}
 
+	// kim edits the project and may write its RoleBindings: she shares the
+	// Secret, and is told her role, editor.
+	_, err = admin.RbacV1().Roles(f.projectNS).Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-sharer"},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"get", "list", "create", "delete"}},
+			{APIGroups: []string{"secrets.holos.run"}, Resources: []string{"scheduledgrants"}, Verbs: []string{"list"}},
+		},
+	}, metav1.CreateOptions{})
+	must(t, err)
+	bind(t, f.projectNS, "Role", "test-sharer", userSubject(kim))
+	bind(t, f.projectNS, "ClusterRole", "holos-project-editor", userSubject(kim))
+	must(t, waitAllowed(ctx, kim, authz.RoleBindings("create", f.projectNS)))
+	resp, err = save(kim, share(henry, consolev1.Role_ROLE_VIEWER), share(ivy, consolev1.Role_ROLE_OWNER), share(jill, consolev1.Role_ROLE_VIEWER))
+	must(t, err)
+	if got := grantState(resp.UserGrantResults); got[jill] != consolev1.GrantState_GRANT_STATE_WRITTEN {
+		t.Errorf("results = %v, want jill written", got)
+	}
+	if role := resp.Metadata.UserRole; role != rbac.RoleEditor {
+		t.Errorf("kim's role = %v, want editor", role)
+	}
+
 	// Removed, the grant is gone.
 	resp, err = save(alice, share(henry, consolev1.Role_ROLE_VIEWER))
 	must(t, err)
 	if got := grantState(resp.UserGrantResults); got[ivy] != consolev1.GrantState_GRANT_STATE_REMOVED {
 		t.Errorf("results = %v, want ivy's grant removed", got)
+	}
+	if role := resp.Metadata.UserRole; role != rbac.RoleOwner {
+		t.Errorf("alice's role = %v, want owner", role)
 	}
 }
 

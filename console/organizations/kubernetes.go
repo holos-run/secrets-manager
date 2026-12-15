@@ -153,7 +153,7 @@ func (h *Handler) withGrants(ctx context.Context, org *consolev1.Organization, c
 // those who may list and write its RoleBindings, its owners, may. Each
 // grant succeeds or fails alone.
 func (h *Handler) updateOrganizationSharingAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateOrganizationSharingRequest) (*connect.Response[consolev1.UpdateOrganizationSharingResponse], error) {
-	ns, role, err := h.getOrganizationAsPerson(ctx, claims, msg.Name, "organization_read")
+	ns, _, err := h.getOrganizationAsPerson(ctx, claims, msg.Name, "organization_read")
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +177,12 @@ func (h *Handler) updateOrganizationSharingAsPerson(ctx context.Context, claims 
 	users, roles := w.Save(ctx, msg.UserGrants, msg.RoleGrants, w.Grants(objs, w.Target))
 	audit(ctx, slog.LevelInfo, "organization sharing updated", "organization_sharing_update", claims, msg.Name)
 
+	// The save may have changed the person's own role.
+	h.authz.Reviews.Forget(ctx, ns.Name)
+	role, err := h.authz.Reviews.OrganizationRole(ctx, cs, ns.Name)
+	if err != nil {
+		return nil, authz.KubeError(err, h.scope(msg.Name), organizationName(msg.Name), needViewer)
+	}
 	org := buildOrganization(h.k8s, ns, nil, nil, role)
 	if err := h.withGrants(ctx, org, cs, msg.Name); err != nil {
 		return nil, err

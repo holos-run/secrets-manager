@@ -151,7 +151,7 @@ func (h *Handler) withGrants(ctx context.Context, p *consolev1.Project, cs kuber
 // list and write its RoleBindings, its owners, may. Each grant succeeds or
 // fails alone.
 func (h *Handler) updateProjectSharingAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateProjectSharingRequest) (*connect.Response[consolev1.UpdateProjectSharingResponse], error) {
-	ns, role, err := h.getProjectAsPerson(ctx, claims, msg.Name, "project_read")
+	ns, _, err := h.getProjectAsPerson(ctx, claims, msg.Name, "project_read")
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +175,12 @@ func (h *Handler) updateProjectSharingAsPerson(ctx context.Context, claims *rpc.
 	users, roles := w.Save(ctx, msg.UserGrants, msg.RoleGrants, w.Grants(objs, w.Target))
 	h.audit(ctx, slog.LevelInfo, "project sharing updated", "project_sharing_update", claims, msg.Name, GetOrganization(h.k8s.Resolver, ns))
 
+	// The save may have changed the person's own role.
+	h.authz.Reviews.Forget(ctx, ns.Name)
+	role, err := h.authz.Reviews.ProjectRole(ctx, cs, ns.Name)
+	if err != nil {
+		return nil, authz.KubeError(err, h.scope(msg.Name), projectName(msg.Name), needViewer)
+	}
 	p := h.buildProject(ns, nil, nil, role)
 	if err := h.withGrants(ctx, p, cs, msg.Name); err != nil {
 		return nil, err
