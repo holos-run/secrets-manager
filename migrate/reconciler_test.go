@@ -206,10 +206,10 @@ func TestReconciler(t *testing.T) {
 		}
 	})
 
-	t.Run("writes and prunes nothing outside the shadow mode", func(t *testing.T) {
+	t.Run("writes nothing outside the shadow mode, and prunes nothing in the kubernetes mode", func(t *testing.T) {
 		orgNS := newNamespace(t, organizationNamespace(uniqueName("acme"), shares(t,
 			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
-		for _, mode := range []controller.Mode{controller.ModeAnnotations, controller.ModeKubernetes} {
+		for _, mode := range []controller.Mode{controller.ModeAnnotations, controller.ModeKubernetes, "unknown"} {
 			setMode(t, mode)
 			reconcile(t, orgNS.Name)
 			if got := grantsIn(t, orgNS.Name); len(got) != 0 {
@@ -224,6 +224,54 @@ func TestReconciler(t *testing.T) {
 		reconcile(t, orgNS.Name)
 		if got := grantsIn(t, orgNS.Name); len(got) != 1 {
 			t.Errorf("want nothing pruned in the kubernetes mode, got %v", got)
+		}
+	})
+
+	t.Run("prunes, and only prunes, in the annotations mode", func(t *testing.T) {
+		org := uniqueName("acme")
+		orgNS := newNamespace(t, organizationNamespace(org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}, {Principal: "bob@example.com", Role: "viewer"}}, nil)))
+		prj := newNamespace(t, projectNamespace(uniqueName("api"), org, shares(t,
+			[]secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer", Nbf: unix(now.Add(time.Hour))}}, nil)))
+		reconcile(t, orgNS.Name)
+		reconcile(t, prj.Name)
+		if got := grantsIn(t, orgNS.Name); len(got) != 2 {
+			t.Fatalf("want alice's and bob's grants converted, got %v", got)
+		}
+		var grants secretsv1alpha1.ScheduledGrantList
+		must(t, admin.List(ctx, &grants, client.InNamespace(prj.Name)))
+		if len(grants.Items) != 1 {
+			t.Fatalf("want carol's ScheduledGrant, got %d", len(grants.Items))
+		}
+
+		// The install leaves the shadow mode for the annotations mode, and
+		// the console revokes bob's and carol's grants and gives dave one.
+		setMode(t, controller.ModeAnnotations)
+		share(t, orgNS, []secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}, {Principal: "dave@example.com", Role: "viewer"}}, nil)
+		share(t, prj, nil, nil)
+
+		// With the param missing, or a mode it does not know, nothing is
+		// pruned: a param deleted by accident must not remove every grant.
+		missing := testConfig
+		missing.Param.Name = "missing"
+		noParam := &Reconciler{Converter: Converter{Config: missing}, Client: mgr.GetClient(), Recorder: recorder(), Clock: clk}
+		if _, err := noParam.Reconcile(ctx, request(orgNS.Name)); err != nil {
+			t.Fatal(err)
+		}
+		setMode(t, "unknown")
+		reconcile(t, orgNS.Name)
+		if got := grantsIn(t, orgNS.Name); len(got) != 2 {
+			t.Errorf("want nothing pruned without a known mode, got %v", got)
+		}
+
+		setMode(t, controller.ModeAnnotations)
+		reconcile(t, orgNS.Name)
+		reconcile(t, prj.Name)
+		if got, want := grantsIn(t, orgNS.Name), []string{"holos-org-owner User oidc:alice@example.com"}; !slices.Equal(got, want) {
+			t.Errorf("want bob's binding pruned, alice's kept and dave's not written:\n got %v\nwant %v", got, want)
+		}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(&grants.Items[0]), &grants.Items[0]); !apierrors.IsNotFound(err) {
+			t.Errorf("want carol's ScheduledGrant deleted, got %v", err)
 		}
 	})
 

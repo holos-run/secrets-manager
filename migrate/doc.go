@@ -12,7 +12,7 @@
 //     ways: it writes what they ask for, and deletes the objects of the
 //     migration source they no longer ask for. The shadow mode is not a dry
 //     run: the RoleBindings are in force at once for anyone who calls the
-//     Kubernetes API.
+//     Kubernetes API. In the annotations mode it applies only the deletes.
 //   - secrets-manager migrate --dry-run prints the plan of every Namespace
 //     for review, with the caller's credentials, reading Secrets as metadata
 //     only.

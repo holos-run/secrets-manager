@@ -31,9 +31,15 @@ import (
 // authorization mode is shadow. It writes the objects Convert returns, and
 // deletes the objects of the migration source the annotations no longer ask
 // for, so the RBAC follows the annotations both ways. It touches no object
-// of another source. In the annotations and kubernetes modes it writes and
-// deletes nothing: in the kubernetes mode RoleBindings are the source of
-// truth.
+// of another source.
+//
+// In the annotations mode it only deletes: an install moved back from the
+// shadow mode keeps the migration RoleBindings in force for the Kubernetes
+// API, and a grant revoked in the console must still lose its binding. It
+// writes nothing there. In the kubernetes mode, and when the param is
+// missing or its mode is not one of the three, it writes and deletes
+// nothing: in the kubernetes mode RoleBindings are the source of truth, and
+// a param deleted by accident must not remove every migration binding.
 //
 // The shadow mode is not a dry run. The annotations still decide what the
 // console allows, but the RoleBindings it writes are in force at once for
@@ -82,10 +88,11 @@ func (r *Reconciler) SetupWithManager(mgr manager.Manager) error {
 }
 
 // Reconcile converts the annotation grants of the Namespace named by req,
-// and of its Secrets, in the shadow mode.
+// and of its Secrets, in the shadow mode, and prunes the objects of the
+// grants that are gone in the shadow and annotations modes.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	mode, err := r.Mode(ctx, r.Client)
-	if err != nil || mode != controller.ModeShadow {
+	mode, err := r.declaredMode(ctx, r.Client)
+	if err != nil || (mode != controller.ModeShadow && mode != controller.ModeAnnotations) {
 		return ctrl.Result{}, err
 	}
 
@@ -112,6 +119,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	plan := r.Plan(want, bindings.Items, grants.Items)
+	if mode == controller.ModeAnnotations {
+		plan = plan.Deletes()
+	}
 	for _, f := range plan.Findings {
 		if f.Action == Conflict {
 			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "MigrationConflict", "Migrate", "%s", f.String())
@@ -124,6 +134,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: want.Next.Sub(now)}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// declaredMode returns the authorization mode the policy param declares, or
+// "" if the param is missing or its mode is not one of the three modes.
+// Config.Mode reads both as the annotations mode, where the reconciler
+// prunes; declaredMode tells them apart, so only an install that says it is
+// in the annotations mode is pruned.
+func (r *Reconciler) declaredMode(ctx context.Context, c client.Reader) (controller.Mode, error) {
+	var cm corev1.ConfigMap
+	if err := c.Get(ctx, r.Param, &cm); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	switch m := controller.Mode(cm.Annotations[r.ModeAnnotation()]); m {
+	case controller.ModeAnnotations, controller.ModeShadow, controller.ModeKubernetes:
+		return m, nil
+	}
+	return "", nil
 }
 
 // Wants reports whether the annotation grants still ask for a ScheduledGrant

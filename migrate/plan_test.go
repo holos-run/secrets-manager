@@ -99,6 +99,21 @@ func TestPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps only the deletes for the annotations mode", func(t *testing.T) {
+		bindings, grants := live()
+		onlyBob := c.Convert(namespace(ns.Name, "project", map[string]string{
+			domain + "/share-users": grantsJSON(t,
+				secrets.AnnotationGrant{Principal: "bob@example.com", Role: "editor", Nbf: unix(later)},
+				secrets.AnnotationGrant{Principal: "carol@example.com", Role: "viewer"},
+			),
+		}), nil, now)
+		p := c.Plan(onlyBob, bindings, grants)
+		got := changes(p.Deletes())
+		if len(got) != 1 || !slices.Equal(got[rbName], []Change{Delete}) {
+			t.Errorf("want only alice's binding deleted, got %v", got)
+		}
+	})
+
 	t.Run("keeps the binding of a ScheduledGrant it keeps", func(t *testing.T) {
 		bindings, grants := live()
 		written := *want.RoleBindings[0].DeepCopy()

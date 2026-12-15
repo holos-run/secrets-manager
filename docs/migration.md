@@ -9,9 +9,10 @@ annotation of the policy param, the ConfigMap
 
 | Mode | Who decides | What the migration does |
 |------|-------------|-------------------------|
-| `annotations` (default) | the share annotations | nothing |
+| `annotations` (default) | the share annotations | prunes only: deletes the objects of the migration source whose grant is gone, and writes nothing |
 | `shadow` | the share annotations, in the console | converts the annotations into RoleBindings and ScheduledGrants, and prunes them |
 | `kubernetes` | RoleBindings | nothing; `migrate --reverse` rolls back to `shadow` |
+| no param, or a mode not one of these | the share annotations | nothing |
 
 **The shadow mode is not a dry run.** The console still decides from the
 annotations, but the RoleBindings the controller writes are in force at once
@@ -98,8 +99,36 @@ again while the annotations ask for it.
 
 The reconciler works per Namespace, and runs again when the Namespace, one of
 its holos Secrets, or an object of the migration source in it changes, when
-the param changes, and at the next expiry of a grant. It writes and deletes
-nothing in the annotations and kubernetes modes.
+the param changes, and at the next expiry of a grant.
+
+## Leaving the shadow mode
+
+An install moved from the shadow mode back to the annotations mode keeps the
+migration RoleBindings, and they stay in force for anyone who calls the
+Kubernetes API. So in the annotations mode the reconciler still prunes: it
+applies only the deletes of the plan, so a grant revoked in the console loses
+its RoleBinding and ScheduledGrant, and it never creates or updates an object
+there. It does so only when the param says `annotations`. With the param
+missing, or a mode it does not know, it deletes nothing, so a param deleted by
+accident does not remove every migration binding at once. In the kubernetes
+mode it deletes nothing: RoleBindings are the source of truth, and owners
+manage them.
+
+To abandon the migration and remove every object of the migration source, set
+the mode to `annotations` first, so nothing writes them again, then delete
+the ScheduledGrants before the RoleBindings, so none is written in between,
+as a cluster administrator:
+
+```bash
+for kind in scheduledgrants rolebindings; do
+  kubectl get "$kind" -A -o jsonpath='{range .items[?(@.metadata.annotations.holos\.run/source=="migration")]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' |
+    while read -r ns name; do kubectl delete "$kind" -n "$ns" "$name"; done
+done
+```
+
+Replace `holos.run` with the install's metadata domain. Only the controller
+writes the `migration` source, so this deletes no binding a person or another
+source wrote. The per-secret Roles stay; they grant nothing without a binding.
 
 ## Grants that start later
 

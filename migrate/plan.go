@@ -159,6 +159,30 @@ func (c *Converter) Plan(want *Objects, bindings []rbacv1.RoleBinding, grants []
 	return p
 }
 
+// Deletes returns the plan with its deletes only, and no conflicts: the
+// objects of the migration source the annotations no longer ask for, or that
+// do not match the grant of their name. The reconciler applies it in the
+// annotations mode, where it writes nothing.
+func (p *Plan) Deletes() *Plan {
+	out := &Plan{Namespace: p.Namespace}
+	for _, f := range p.Findings {
+		if f.Action != Conflict {
+			out.Findings = append(out.Findings, f)
+		}
+	}
+	for _, c := range p.RoleBindings {
+		if c.Change == Delete {
+			out.RoleBindings = append(out.RoleBindings, c)
+		}
+	}
+	for _, c := range p.ScheduledGrants {
+		if c.Change == Delete {
+			out.ScheduledGrants = append(out.ScheduledGrants, c)
+		}
+	}
+	return out
+}
+
 func (p *Plan) binding(change Change, rb *rbacv1.RoleBinding) {
 	p.RoleBindings = append(p.RoleBindings, BindingChange{Change: change, RoleBinding: rb})
 }
