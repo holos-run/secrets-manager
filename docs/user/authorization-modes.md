@@ -45,6 +45,36 @@ with `shadow` or `kubernetes` if it cannot read the marker.
 The controller follows the marker alone, and reconciles everything again
 when it changes.
 
+### While the marker is above the console
+
+Below the `kubernetes` mode the console writes grants to the share
+annotations, and the controller converts them into RoleBindings only while
+the marker says `annotations` or `shadow`. So while the marker says
+`kubernetes` and a console still runs at the `shadow` ceiling, as between
+the marker's move and the console's rollout, a grant it wrote would never
+be given, and a revoke would never take effect.
+
+Such a console refuses the requests that change grants, with
+`FailedPrecondition` and the message "the authorization mode is changing to
+kubernetes". It refuses:
+
+- saving the sharing of an organization, a project or a secret;
+- creating an organization or a project, whose creator owns it by its
+  share annotations;
+- creating a secret shared with anyone but its creator, beyond the
+  project's default sharing.
+
+Everything else goes on: reading, changing a secret's data, deleting,
+changing a display name or description, and changing a project's default
+sharing, which the controller applies in the `kubernetes` mode too. The
+metric `secrets_manager_authorization_mode_changing` is 1 on such a console,
+and it logs a warning when it starts refusing. It starts within 10 seconds
+of the marker's move, at its next read of the marker.
+
+A console at the `annotations` ceiling reads no marker, so it cannot tell:
+never set the marker to `kubernetes` while a console runs at the
+`annotations` ceiling.
+
 Each mode also needs the console's ServiceAccount RBAC of its mode, the
 kustomize overlay `config/deploy/console/<mode>`. The `annotations` and
 `shadow` overlays let the ServiceAccount read and write Namespaces and
@@ -149,6 +179,7 @@ Prometheus that scrapes it.
 |---|---|---|
 | `secrets_manager_authorization_mode{mode}` | console | 1 for the mode the console runs in, 0 for the others |
 | `secrets_manager_authorization_mode_last_read_timestamp_seconds` | console | The Unix time of the last successful read of the marker. Unset in the `annotations` mode. |
+| `secrets_manager_authorization_mode_changing` | console | 1 while the marker says `kubernetes` and the console runs below it, refusing the requests that change grants |
 | `secrets_manager_authz_shadow_checks_total{rpc}` | console | Decisions the shadow mode asked RBAC about |
 | `secrets_manager_authz_disagreements_total{rpc,direction,expected}` | console | Decisions RBAC would have made otherwise. `direction` is `rbac_allows_more` or `rbac_allows_less`. `expected` is `true` when the move to RBAC itself causes it. |
 | `secrets_manager_authz_shadow_errors_total{rpc}` | console | Decisions that could not be compared, such as a review the Backend refused |

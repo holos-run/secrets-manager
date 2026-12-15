@@ -59,6 +59,51 @@ Unix time of the last read of the marker that succeeded (unset in the
 annotations mode, which reads none). A last read older than a few intervals
 means the console has kept its mode without seeing the marker.
 
+### The flip window
+
+Below the kubernetes mode the console writes grants to the share
+annotations, and the controller converts them into RoleBindings only while
+the marker says `annotations` or `shadow` (`migrate.Reconciler`). Once the
+marker says `kubernetes` the RoleBindings are what is in force: a grant
+written to the annotations then would never be given, and a revoke never
+take effect. That is the state of a console at the shadow ceiling between
+the marker's move and its rollout. A marker of `shadow` above an
+annotations console loses nothing: the conversion runs.
+
+`authz.GrantsLost(mode, marker)` is that rule, `mode != kubernetes &&
+marker == kubernetes`, and `Modes` keeps the marker it last read beside the
+mode (`Modes.Marker`, `Modes.Changing`). `Authorizer.GrantWrites(mode)`, with
+the mode the request read, returns `FailedPrecondition`, "the authorization
+mode is changing to kubernetes: …", when it holds. The handlers ask it, in
+the annotations and shadow modes, before:
+
+- `UpdateOrganizationSharing`, `UpdateProjectSharing` and `UpdateSharing`;
+- `CreateOrganization` and `CreateProject`: the creator owns the new
+  Namespace by its share annotations, and the console's ServiceAccount
+  creates it with no creator annotation for the controller to bind;
+- `CreateSecret`, only with a grant other than the creator's own user grant,
+  which their project role holds more than, and other than a grant
+  identical to a default grant of the project, which the controller applies
+  to a new Secret in the kubernetes mode; expired grants carry nothing
+  (`grantsOnlyAnnotationsCarry`). The SPA's dialog sends the creator and the
+  defaults, so its creates go on.
+
+Reads, `UpdateSecret`, deletes, `UpdateOrganization`, `UpdateProject` and
+`UpdateProjectDefaultSharing` go on: the controller applies a project's
+default sharing from its annotation in the kubernetes mode too.
+
+The console learns the marker by reading it, every 10 seconds, so a request
+up to 10 seconds after the marker's move may still write the annotations.
+A console at the annotations ceiling reads no marker, and so has no guard:
+move the ceiling to `shadow` before the marker to `kubernetes`, as the
+checklist does. With the kubernetes ceiling a request that read the shadow
+mode before the console moved up is refused too, as `GrantWrites` takes the
+request's mode.
+
+`secrets_manager_authorization_mode_changing` (`authz.ModeChangingMetric`)
+is 1 while `Changing` holds, and the console logs a warning when it starts
+and a line when it stops.
+
 ### Rolling back
 
 Each mode needs the console's ServiceAccount RBAC of its overlay,
@@ -430,6 +475,7 @@ exactly the rules of the annotations mode.
 | `secrets_manager_authz_shadow_errors_total` | `rpc` | decisions that could not be compared: no person's client, a failed review, or too many in flight |
 | `secrets_manager_authorization_mode` | `mode` | 1 for the mode the console runs in, 0 for the others (in every mode) |
 | `secrets_manager_authorization_mode_last_read_timestamp_seconds` | | the last read of the mode marker that succeeded |
+| `secrets_manager_authorization_mode_changing` | | 1 while the marker says kubernetes and the console runs below it, refusing the requests that change grants ([The flip window](#the-flip-window)) |
 
 `direction` is `rbac_allows_more` (the annotations denied, RBAC would allow)
 or `rbac_allows_less` (the annotations allowed, RBAC would deny). Each
@@ -579,9 +625,12 @@ the kubernetes mode: an owner shares, with a grant that starts later and
 one that ends, and changes and removes them; an editor or viewer may not,
 and sees only their own role; a person with the right to write RoleBindings
 binds only the roles they hold; a binding made by an administrator survives
-a save and is read-only. `console/sharing` has the unit tests of reading
-and saving.
+a save and is read-only. `TestFlipWindow` runs a console at the shadow
+ceiling under a kubernetes marker, read as its ServiceAccount: every request
+that changes grants is refused and writes nothing, the others go on, and
+the console shares again once the marker comes down. `console/sharing` has
+the unit tests of reading and saving.
 
 ```bash
-KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow|TestCreate|TestShare' ./console/modes
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow|TestCreate|TestShare|TestFlipWindow' ./console/modes
 ```

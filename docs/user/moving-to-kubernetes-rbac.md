@@ -248,9 +248,20 @@ Criteria:
 
 ## 8. Move to the kubernetes mode
 
-Plan a short window in which nobody shares. Between the marker and the
-console's rollout the console still writes grants to the annotations, which
-no longer decide, and the controller no longer converts them.
+Between the marker and the console's rollout, a console still at the
+`shadow` ceiling would write grants to the annotations, which the
+controller no longer converts. So it refuses the requests that change
+grants until it is replaced: sharing, creating an organization or a
+project, and creating a secret shared beyond its creator and the project's
+defaults ([Authorization modes](authorization-modes.md#while-the-marker-is-above-the-console)).
+People see "the authorization mode is changing" and try again once the
+rollout is done. Every other request goes on.
+
+A replica starts refusing at its next read of the marker, within 10
+seconds, and a save in those seconds can still be lost: make the move at a
+quiet time, and keep the rollout short. Check first that every replica
+runs at the `shadow` ceiling: one at the `annotations` ceiling reads no
+marker and refuses nothing.
 
 1. Set the marker:
 
@@ -259,7 +270,8 @@ no longer decide, and the controller no longer converts them.
      holos.run/authorization-mode=kubernetes --overwrite
    ```
 
-   The console stays in the shadow mode, its ceiling.
+   The console stays in the shadow mode, its ceiling. Within 10 seconds
+   `secrets_manager_authorization_mode_changing` is 1 on every replica.
 2. Run the console with `--authorization-mode=kubernetes`, and
    `--require-email-verified=true`, the default, as the Backend. Keep the
    `shadow` overlay until every replica is replaced: the old replicas still
@@ -270,8 +282,8 @@ no longer decide, and the controller no longer converts them.
 
 Criteria:
 
-- `secrets_manager_authorization_mode{mode="kubernetes"}` is 1 on every
-  replica.
+- `secrets_manager_authorization_mode{mode="kubernetes"}` is 1, and
+  `secrets_manager_authorization_mode_changing` is 0, on every replica.
 - `kubectl auth can-i get secrets -A --as=system:serviceaccount:secrets-manager:secrets-manager-console`
   answers `no`, and `kubectl auth can-i list namespaces` as the same user
   answers `yes`.
