@@ -102,6 +102,11 @@ func TestGrants(t *testing.T) {
 				rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "ci", Namespace: ns},
 				rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:ops"}),
 			binding("e", "edit", managed, nil, user("erin@example.com")),
+			// Subjects that are no people: read-only, with their kind.
+			binding("h", "holos-project-viewer", managed, nil,
+				rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:authenticated"}),
+			binding("i", "holos-project-editor", managed, nil,
+				rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "ivan@example.com"}),
 			binding("f", "holos-org-owner", managed, nil, user("frank@example.com")),
 			{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "g", Labels: managed},
@@ -122,31 +127,40 @@ func TestGrants(t *testing.T) {
 		got[g.Principal] = g
 	}
 	want := map[string]struct {
-		role     consolev1.Role
-		readOnly bool
-		nbf, exp bool
+		role        consolev1.Role
+		readOnly    bool
+		nbf, exp    bool
+		subjectKind string
 	}{
-		"alice@example.com": {consolev1.Role_ROLE_OWNER, false, false, true},
-		"bob@example.com":   {consolev1.Role_ROLE_EDITOR, true, false, false},
-		"carol@example.com": {consolev1.Role_ROLE_VIEWER, true, false, false},
-		"dave@example.com":  {consolev1.Role_ROLE_VIEWER, true, false, false},
-		"ops":               {consolev1.Role_ROLE_VIEWER, true, false, false},
-		"sam@example.com":   {consolev1.Role_ROLE_VIEWER, false, true, false},
+		"alice@example.com":    {consolev1.Role_ROLE_OWNER, false, false, true, ""},
+		"bob@example.com":      {consolev1.Role_ROLE_EDITOR, true, false, false, ""},
+		"carol@example.com":    {consolev1.Role_ROLE_VIEWER, true, false, false, ""},
+		"dave@example.com":     {consolev1.Role_ROLE_VIEWER, true, false, false, ""},
+		"ops":                  {consolev1.Role_ROLE_VIEWER, true, false, false, ""},
+		ns + "/ci":             {consolev1.Role_ROLE_VIEWER, true, false, false, "ServiceAccount"},
+		"system:authenticated": {consolev1.Role_ROLE_VIEWER, true, false, false, "Group"},
+		"ivan@example.com":     {consolev1.Role_ROLE_EDITOR, true, false, false, "User"},
+		"sam@example.com":      {consolev1.Role_ROLE_VIEWER, false, true, false, ""},
 	}
 	if len(got) != len(want) || len(users)+len(roles) != len(want) {
 		t.Fatalf("grants = %v, want those of %v", got, want)
 	}
 	for principal, w := range want {
 		g := got[principal]
-		if g == nil || g.Role != w.role || g.ReadOnly != w.readOnly || (g.Nbf != nil) != w.nbf || (g.Exp != nil) != w.exp {
+		if g == nil || g.Role != w.role || g.ReadOnly != w.readOnly || (g.Nbf != nil) != w.nbf || (g.Exp != nil) != w.exp ||
+			g.SubjectKind != w.subjectKind {
 			t.Errorf("grant of %s = %v, want %+v", principal, g, w)
 		}
 	}
 	if g := got["alice@example.com"]; g.GetExp() != exp.Unix() {
 		t.Errorf("exp = %d, want %d", g.GetExp(), exp.Unix())
 	}
-	if len(roles) != 1 || roles[0].Principal != "ops" {
-		t.Errorf("role grants = %v, want ops alone", roles)
+	var roleNames []string
+	for _, g := range roles {
+		roleNames = append(roleNames, g.Principal)
+	}
+	if want := []string{"ops", "system:authenticated"}; !slices.Equal(roleNames, want) {
+		t.Errorf("role grants = %v, want %v", roleNames, want)
 	}
 
 	secret := config.Grants(objs, Target{Namespace: ns, Secret: db})
@@ -154,7 +168,7 @@ func TestGrants(t *testing.T) {
 		t.Errorf("grants of db = %v, want gina as viewer", secret)
 	}
 	// A binding of an earlier Secret of the name is not the Secret's.
-	objs.RoleBindings[6].OwnerReferences = []metav1.OwnerReference{bindings.SecretOwnerReference("db", "uid-earlier", false)}
+	objs.RoleBindings[8].OwnerReferences = []metav1.OwnerReference{bindings.SecretOwnerReference("db", "uid-earlier", false)}
 	if secret := config.Grants(objs, Target{Namespace: ns, Secret: db}); len(secret) != 0 {
 		t.Errorf("grants of db = %v, want none of an earlier Secret", secret)
 	}

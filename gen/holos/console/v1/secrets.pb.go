@@ -940,7 +940,15 @@ type ShareGrant struct {
 	// the kubernetes authorization mode, one held by a RoleBinding or
 	// ScheduledGrant the secrets manager did not write, such as one made with
 	// kubectl. A save of sharing keeps it whether the request names it or not.
-	ReadOnly      bool `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	ReadOnly bool `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// subject_kind is, for a read_only grant to a subject who is no person of
+	// the authenticator, its Kubernetes kind: ServiceAccount, or User or Group
+	// for a name without the subject prefix or a system: name, such as Group
+	// system:authenticated. principal is then the name as the RoleBinding has
+	// it, namespace/name for a ServiceAccount. A ServiceAccount or a User is
+	// among the user grants, a Group among the role grants. It is empty for a
+	// person.
+	SubjectKind   string `protobuf:"bytes,6,opt,name=subject_kind,json=subjectKind,proto3" json:"subject_kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1008,6 +1016,13 @@ func (x *ShareGrant) GetReadOnly() bool {
 		return x.ReadOnly
 	}
 	return false
+}
+
+func (x *ShareGrant) GetSubjectKind() string {
+	if x != nil {
+		return x.SubjectKind
+	}
+	return ""
 }
 
 // UpdateSharingRequest contains the sharing grants to set on a secret.
@@ -1336,14 +1351,15 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\rgrants_hidden\x18\n" +
 	" \x01(\bR\fgrantsHiddenB\x0e\n" +
 	"\f_descriptionB\x06\n" +
-	"\x04_url\"\xb1\x01\n" +
+	"\x04_url\"\xd4\x01\n" +
 	"\n" +
 	"ShareGrant\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12*\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x16.holos.console.v1.RoleR\x04role\x12\x15\n" +
 	"\x03nbf\x18\x03 \x01(\x03H\x00R\x03nbf\x88\x01\x01\x12\x15\n" +
 	"\x03exp\x18\x04 \x01(\x03H\x01R\x03exp\x88\x01\x01\x12\x1b\n" +
-	"\tread_only\x18\x05 \x01(\bR\breadOnlyB\x06\n" +
+	"\tread_only\x18\x05 \x01(\bR\breadOnly\x12!\n" +
+	"\fsubject_kind\x18\x06 \x01(\tR\vsubjectKindB\x06\n" +
 	"\x04_nbfB\x06\n" +
 	"\x04_exp\"\xc2\x01\n" +
 	"\x14UpdateSharingRequest\x12\x12\n" +

@@ -209,6 +209,10 @@ type Grant struct {
 	Nbf, Exp *int64
 	// ReadOnly is true for a grant the console does not manage.
 	ReadOnly bool
+	// SubjectKind is the kind of a subject who is no person, whose grant is
+	// read-only, and "" for a person. Principal is then the subject's name,
+	// namespace/name for a ServiceAccount.
+	SubjectKind string
 
 	ref             rbacv1.RoleRef
 	subject         rbacv1.Subject
@@ -221,10 +225,10 @@ type Grant struct {
 // Grants returns the grants of a target in objs, sorted by kind, principal
 // and role. A RoleBinding of several subjects is one grant of each, all of
 // them read-only, as the console writes one subject a binding and never
-// deletes a binding of others. Subjects that are not people, such as a
-// ServiceAccount, are left out: they are no grant the console can show.
-// ScheduledGrants are grants only until the controller writes their
-// RoleBinding, or ends them.
+// deletes a binding of others. A subject who is no person, such as a
+// ServiceAccount or system:authenticated, is a read-only grant with its
+// SubjectKind: owners see every grant of the target. ScheduledGrants are
+// grants only until the controller writes their RoleBinding, or ends them.
 func (c *Config) Grants(objs *Objects, t Target) []Grant {
 	var grants []Grant
 	for i := range objs.RoleBindings {
@@ -241,12 +245,9 @@ func (c *Config) Grants(objs *Objects, t Target) []Grant {
 		}
 		readOnly := !c.managed(rb.ObjectMeta) || len(rb.Subjects) != 1
 		for _, s := range rb.Subjects {
-			principal, ok := c.principal(s)
-			if !ok {
-				continue
-			}
+			principal, other := c.principal(s)
 			grants = append(grants, Grant{
-				Kind: s.Kind, Principal: principal, Role: role, Exp: exp, ReadOnly: readOnly,
+				Kind: s.Kind, Principal: principal, Role: role, Exp: exp, ReadOnly: readOnly || other != "", SubjectKind: other,
 				ref: rb.RoleRef, subject: s, name: rb.Name, uid: rb.UID, resourceVersion: rb.ResourceVersion,
 			})
 		}
@@ -254,12 +255,12 @@ func (c *Config) Grants(objs *Objects, t Target) []Grant {
 	for i := range objs.ScheduledGrants {
 		sg := &objs.ScheduledGrants[i]
 		role := t.role(sg.Spec.RoleRef)
-		principal, ok := c.principal(sg.Spec.Subject)
-		if role == "" || !ok || sg.DeletionTimestamp != nil || !t.ownedBy(sg.OwnerReferences) || !waiting(sg) {
+		if role == "" || sg.DeletionTimestamp != nil || !t.ownedBy(sg.OwnerReferences) || !waiting(sg) {
 			continue
 		}
+		principal, other := c.principal(sg.Spec.Subject)
 		g := Grant{
-			Kind: sg.Spec.Subject.Kind, Principal: principal, Role: role, ReadOnly: !c.managed(sg.ObjectMeta),
+			Kind: sg.Spec.Subject.Kind, Principal: principal, Role: role, ReadOnly: !c.managed(sg.ObjectMeta) || other != "", SubjectKind: other,
 			Nbf: unix(sg.Spec.NotBefore.Time),
 			ref: sg.Spec.RoleRef, subject: sg.Spec.Subject, name: sg.Name, uid: sg.UID, scheduled: true,
 		}
@@ -274,14 +275,19 @@ func (c *Config) Grants(objs *Objects, t Target) []Grant {
 	return grants
 }
 
-// principal returns the principal of a subject of a person, and whether it
-// is one.
-func (c *Config) principal(s rbacv1.Subject) (string, bool) {
-	if s.APIGroup != rbacv1.GroupName || (s.Kind != rbacv1.UserKind && s.Kind != rbacv1.GroupKind) ||
-		!bindings.IsPerson(c.SubjectPrefix, s.Name) {
-		return "", false
+// principal returns the principal of a subject: for a person, the User or
+// Group of a name with the subject prefix, the name without it; for any
+// other subject, its name, namespace/name for a ServiceAccount, and its
+// kind as other.
+func (c *Config) principal(s rbacv1.Subject) (principal, other string) {
+	switch {
+	case s.Kind == rbacv1.ServiceAccountKind:
+		return s.Namespace + "/" + s.Name, s.Kind
+	case s.APIGroup != rbacv1.GroupName || (s.Kind != rbacv1.UserKind && s.Kind != rbacv1.GroupKind) ||
+		!bindings.IsPerson(c.SubjectPrefix, s.Name):
+		return s.Name, s.Kind
 	}
-	return strings.TrimPrefix(s.Name, c.SubjectPrefix), true
+	return strings.TrimPrefix(s.Name, c.SubjectPrefix), ""
 }
 
 // The reasons of the Granted condition of a ScheduledGrant that has not
@@ -307,17 +313,17 @@ func Proto(grants []Grant) (users, roles []*consolev1.ShareGrant) {
 	users, roles = []*consolev1.ShareGrant{}, []*consolev1.ShareGrant{}
 	for _, g := range grants {
 		sg := g.proto()
-		if g.Kind == rbacv1.UserKind {
-			users = append(users, sg)
-		} else {
+		if g.Kind == rbacv1.GroupKind {
 			roles = append(roles, sg)
+		} else {
+			users = append(users, sg)
 		}
 	}
 	return users, roles
 }
 
 func (g Grant) proto() *consolev1.ShareGrant {
-	sg := &consolev1.ShareGrant{Principal: g.Principal, Role: protoRole(g.Role), ReadOnly: g.ReadOnly}
+	sg := &consolev1.ShareGrant{Principal: g.Principal, Role: protoRole(g.Role), ReadOnly: g.ReadOnly, SubjectKind: g.SubjectKind}
 	if g.Nbf != nil {
 		sg.Nbf = ptrTo(*g.Nbf)
 	}

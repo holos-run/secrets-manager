@@ -24,6 +24,10 @@ export interface Grant {
   // readOnly marks a grant the console does not manage, such as a
   // RoleBinding made with kubectl: it is shown, never changed or removed.
   readOnly?: boolean
+  // subjectKind is the Kubernetes kind of a read-only grant's subject who is
+  // no person, such as a ServiceAccount or the Group system:authenticated;
+  // principal is then its name as RBAC holds it.
+  subjectKind?: string
 }
 
 // notable returns the outcomes the person should see after a save: grants
@@ -440,16 +444,21 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
   )
 }
 
-// readOnlyNote explains a read-only grant.
+// readOnlyNote explains a read-only grant, and subjectNote one to a subject
+// who is no person.
 const readOnlyNote = 'Managed outside the console, such as with kubectl: it cannot be changed here.'
+const subjectNote = 'Not a person: bound outside the console, such as with kubectl. It cannot be changed here.'
 
 function GrantItem({ grant }: { grant: Grant }) {
   return (
     <li className="text-sm">
-      <span className="font-medium">{grant.principal}</span>
+      {grant.subjectKind && (
+        <span className="mr-2 rounded bg-muted px-1 text-xs font-medium" title={subjectNote}>{grant.subjectKind}</span>
+      )}
+      <span className={grant.subjectKind ? 'font-mono' : 'font-medium'}>{grant.principal}</span>
       <span className="text-muted-foreground ml-2">{grantSecondary(grant.role, grant.nbf, grant.exp)}</span>
       {grant.readOnly && (
-        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground" title={readOnlyNote}>read-only</span>
+        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground" title={grant.subjectKind ? subjectNote : readOnlyNote}>read-only</span>
       )}
     </li>
   )

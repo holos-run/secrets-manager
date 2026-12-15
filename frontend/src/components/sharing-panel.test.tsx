@@ -676,6 +676,35 @@ describe('SharingPanel', () => {
     })
   })
 
+  describe('grants to subjects who are no people', () => {
+    const serviceAccount = { ...grant('team-api/ci', Role.VIEWER), readOnly: true, subjectKind: 'ServiceAccount' }
+    const everyone = { ...grant('system:authenticated', Role.VIEWER), readOnly: true, subjectKind: 'Group' }
+
+    it('shows them read-only with their kind', () => {
+      render(
+        <SharingPanel userGrants={[serviceAccount]} roleGrants={[everyone]} isOwner={true} onSave={vi.fn()} isSaving={false} />,
+      )
+      expect(screen.getByText('team-api/ci')).toBeInTheDocument()
+      expect(screen.getByText('ServiceAccount')).toBeInTheDocument()
+      expect(screen.getByText('system:authenticated')).toBeInTheDocument()
+      expect(screen.getByText('Group')).toBeInTheDocument()
+      expect(screen.getAllByText('read-only')).toHaveLength(2)
+    })
+
+    it('keeps them out of the editor and the request', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      render(
+        <SharingPanel userGrants={[serviceAccount, grant('alice@example.com', Role.OWNER)]} roleGrants={[everyone]} isOwner={true} onSave={onSave} isSaving={false} />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /edit/i }))
+      expect(screen.getAllByRole('list', { name: 'read-only grants' })).toHaveLength(2)
+      fireEvent.click(screen.getByRole('button', { name: /save/i }))
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledWith([{ principal: 'alice@example.com', role: Role.OWNER }], [])
+      })
+    })
+  })
+
   describe('hidden grants', () => {
     it('shows the person their own role and no edit button', () => {
       render(

@@ -514,6 +514,19 @@ export declare type ShareGrant = Message<"holos.console.v1.ShareGrant"> & {
    * @generated from field: bool read_only = 5;
    */
   readOnly: boolean;
+
+  /**
+   * subject_kind is, for a read_only grant to a subject who is no person of
+   * the authenticator, its Kubernetes kind: ServiceAccount, or User or Group
+   * for a name without the subject prefix or a system: name, such as Group
+   * system:authenticated. principal is then the name as the RoleBinding has
+   * it, namespace/name for a ServiceAccount. A ServiceAccount or a User is
+   * among the user grants, a Group among the role grants. It is empty for a
+   * person.
+   *
+   * @generated from field: string subject_kind = 6;
+   */
+  subjectKind: string;
 };
 
 /**

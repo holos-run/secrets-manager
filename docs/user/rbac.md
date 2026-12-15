@@ -251,7 +251,10 @@ change when an installation moves to the kubernetes mode.
 An owner sees every RoleBinding of a holos role in the Namespace, including
 ones made outside the console, for example with `kubectl`. The console
 shows those as **read-only**: it never changes or removes them, whatever
-a save names. Remove them with the tool that made them.
+a save names. Remove them with the tool that made them. A grant to a
+subject who is not a person, such as a ServiceAccount or the
+`system:authenticated` group, is read-only too, and shown with its kind
+and its name as the RoleBinding has it.
 
 ### Time bounds
 

@@ -82,6 +82,9 @@ func TestShareProject(t *testing.T) {
 	}
 
 	t.Run("owner reads every grant", func(t *testing.T) {
+		// An administrator bound a ServiceAccount, which is no person.
+		bind(t, f.projectNS, "ClusterRole", "holos-project-viewer",
+			rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: f.projectNS, Name: "ci"})
 		p := get(alice)
 		if p.GrantsHidden || p.UserRole != rbac.RoleOwner {
 			t.Fatalf("project = %v, want its grants shown to its owner", p)
@@ -98,6 +101,9 @@ func TestShareProject(t *testing.T) {
 		// erin holds the cluster's edit role, which is no holos role.
 		if g := users[erin]; g != nil {
 			t.Errorf("grant of erin = %v, want none", g)
+		}
+		if g := users[f.projectNS+"/ci"]; g == nil || g.SubjectKind != rbacv1.ServiceAccountKind || !g.ReadOnly {
+			t.Errorf("grant of the ServiceAccount = %v, want it read-only, with its kind", g)
 		}
 		if roles := byPrincipal(p.RoleGrants); roles["platform"].GetRole() != consolev1.Role_ROLE_VIEWER {
 			t.Errorf("role grants = %v, want platform, without the subject prefix", p.RoleGrants)

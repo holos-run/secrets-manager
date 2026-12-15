@@ -482,7 +482,7 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 			r.State = consolev1.GrantState_GRANT_STATE_FAILED
 			r.Message = "not removed: " + w.message(err, g.Principal)
 		}
-		if g.Kind == rbacv1.UserKind {
+		if g.Kind != rbacv1.GroupKind {
 			userResults = append(userResults, r)
 		} else {
 			roleResults = append(roleResults, r)
