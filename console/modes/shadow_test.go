@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -92,6 +93,10 @@ func (unreachable) Clientset(context.Context) (kubernetes.Interface, error) {
 	return nil, errors.New("backend.example.test: connection refused")
 }
 
+func (unreachable) Dynamic(context.Context) (dynamic.Interface, error) {
+	return nil, errors.New("backend.example.test: connection refused")
+}
+
 // TestShadowErrors checks that a shadow mode that cannot ask RBAC still
 // decides by the share annotations, and counts the failure.
 func TestShadowErrors(t *testing.T) {
@@ -131,6 +136,12 @@ func (refused) Clientset(context.Context) (kubernetes.Interface, error) {
 	cfg := rest.AnonymousClientConfig(adminConfig)
 	cfg.BearerToken = "example-unverified-id-token"
 	return kubernetes.NewForConfig(cfg)
+}
+
+func (refused) Dynamic(context.Context) (dynamic.Interface, error) {
+	cfg := rest.AnonymousClientConfig(adminConfig)
+	cfg.BearerToken = "example-unverified-id-token"
+	return dynamic.NewForConfig(cfg)
 }
 
 // TestShadowUnverifiedEmail checks that in the shadow mode a token the

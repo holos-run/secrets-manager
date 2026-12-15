@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/holos-run/secrets-manager/console/rpc"
@@ -142,6 +143,38 @@ func TestBackendClientset(t *testing.T) {
 
 // TestBackendClientsetBounded asserts that the cache keeps at most its size
 // of clients, maxClients in the console, dropping the least recently used.
+// TestBackendDynamic asserts that the dynamic client of a token sends it as
+// its bearer, and is kept with the token's clientset.
+func TestBackendDynamic(t *testing.T) {
+	b, caFile := newBackend(t)
+	f, err := NewBackend(b.URL, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := withToken("example-token-1", time.Now().Add(time.Hour))
+	dyn, err := f.Dynamic(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
+	if _, err := dyn.Resource(gvr).Get(context.Background(), "example", metav1.GetOptions{}); err != nil {
+		t.Fatalf("calling the Backend: %v", err)
+	}
+	b.mu.Lock()
+	got := b.bearers
+	b.mu.Unlock()
+	if len(got) != 1 || got[0] != "Bearer example-token-1" {
+		t.Errorf("the Backend saw Authorization %q, want the ID token as the bearer", got)
+	}
+	again, err := f.Dynamic(withToken("example-token-1", time.Now().Add(time.Hour)))
+	if err != nil || again != dyn {
+		t.Errorf("a second request with the same token got another dynamic client: %v", err)
+	}
+	if _, err := f.Dynamic(context.Background()); !errors.Is(err, ErrNoToken) {
+		t.Errorf("Dynamic with no token: error = %v, want ErrNoToken", err)
+	}
+}
+
 func TestBackendClientsetBounded(t *testing.T) {
 	b, caFile := newBackend(t)
 	f, err := NewBackend(b.URL, caFile)

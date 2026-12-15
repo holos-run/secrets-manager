@@ -419,6 +419,23 @@ func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { retur
 type people struct{}
 
 func (people) Clientset(ctx context.Context) (kubernetes.Interface, error) {
+	cfg, err := personConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return kubernetes.NewForConfig(cfg)
+}
+
+func (people) Dynamic(ctx context.Context) (dynamic.Interface, error) {
+	cfg, err := personConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return dynamic.NewForConfig(cfg)
+}
+
+// personConfig returns the config of the person of a request.
+func personConfig(ctx context.Context) (*rest.Config, error) {
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, kubeclient.ErrNoToken
@@ -431,7 +448,7 @@ func (people) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 	// JSON, so recordPerson can read the reviews.
 	cfg.ContentType = "application/json"
 	cfg.Wrap(recordPerson)
-	return kubernetes.NewForConfig(cfg)
+	return cfg, nil
 }
 
 // console is the console's three services in one mode.
