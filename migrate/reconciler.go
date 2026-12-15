@@ -49,9 +49,12 @@ import (
 // data.
 type Reconciler struct {
 	Converter
-	Client   client.Client
-	Recorder events.EventRecorder
-	Clock    clock.PassiveClock
+	Client client.Client
+	// APIReader reads the policy param from the API server just before the
+	// reconciler writes, so a mode the cache has not seen yet stops it.
+	APIReader client.Reader
+	Recorder  events.EventRecorder
+	Clock     clock.PassiveClock
 
 	mu sync.Mutex
 	// groups is the creator-groups annotation of the ScheduledGrants the
@@ -66,6 +69,7 @@ func Setup(mgr manager.Manager, c controller.Config, clk clock.PassiveClock) (co
 	r := &Reconciler{
 		Converter: Converter{Config: c},
 		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 		Recorder:  mgr.GetEventRecorder(controller.Name),
 		Clock:     clk,
 	}
@@ -126,6 +130,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if f.Action == Conflict {
 			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "MigrationConflict", "Migrate", "%s", f.String())
 		}
+	}
+	// The cache may not have seen a change of the mode yet. The param watch
+	// reconciles every Namespace again once it has.
+	if live, err := r.declaredMode(ctx, r.APIReader); err != nil || live != mode {
+		return ctrl.Result{}, err
 	}
 	if err := r.apply(ctx, plan); err != nil {
 		return ctrl.Result{}, err

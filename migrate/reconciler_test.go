@@ -78,7 +78,7 @@ func TestReconciler(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
 	clk := clocktesting.NewFakePassiveClock(now)
-	r := &Reconciler{Converter: Converter{Config: testConfig}, Client: mgr.GetClient(), Recorder: recorder(), Clock: clk}
+	r := &Reconciler{Converter: Converter{Config: testConfig}, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
 	roles := &controller.SecretRoleReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder()}
 	scheduled := &controller.ScheduledGrantReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(),
 		Recorder: recorder(), Clock: clk, Migration: r}
@@ -254,7 +254,7 @@ func TestReconciler(t *testing.T) {
 		// pruned: a param deleted by accident must not remove every grant.
 		missing := testConfig
 		missing.Param.Name = "missing"
-		noParam := &Reconciler{Converter: Converter{Config: missing}, Client: mgr.GetClient(), Recorder: recorder(), Clock: clk}
+		noParam := &Reconciler{Converter: Converter{Config: missing}, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
 		if _, err := noParam.Reconcile(ctx, request(orgNS.Name)); err != nil {
 			t.Fatal(err)
 		}
@@ -272,6 +272,20 @@ func TestReconciler(t *testing.T) {
 		}
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(&grants.Items[0]), &grants.Items[0]); !apierrors.IsNotFound(err) {
 			t.Errorf("want carol's ScheduledGrant deleted, got %v", err)
+		}
+	})
+
+	t.Run("reads the mode from the API server before it writes", func(t *testing.T) {
+		orgNS := newNamespace(t, organizationNamespace(uniqueName("acme"), shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
+		setMode(t, controller.ModeKubernetes)
+		stale := &Reconciler{Converter: Converter{Config: testConfig}, Client: staleMode{mgr.GetClient(), controller.ModeShadow},
+			APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
+		if _, err := stale.Reconcile(ctx, request(orgNS.Name)); err != nil {
+			t.Fatal(err)
+		}
+		if got := grantsIn(t, orgNS.Name); len(got) != 0 {
+			t.Errorf("want nothing written in the kubernetes mode the cache has not seen, got %v", got)
 		}
 	})
 
@@ -372,6 +386,22 @@ func TestReconciler(t *testing.T) {
 			t.Errorf("want one binding owned by the new Secret %s, got %+v", secret.UID, list.Items)
 		}
 	})
+}
+
+// staleMode is a client whose policy param is stale: it reads mode.
+type staleMode struct {
+	client.Client
+	mode controller.Mode
+}
+
+func (c staleMode) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if cm, ok := obj.(*corev1.ConfigMap); ok && key == controller.DefaultParam {
+		cm.Annotations[domain+"/authorization-mode"] = string(c.mode)
+	}
+	return nil
 }
 
 // versionsOf returns the resource version of each RoleBinding and

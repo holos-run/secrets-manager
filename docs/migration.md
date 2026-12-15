@@ -99,7 +99,10 @@ again while the annotations ask for it.
 
 The reconciler works per Namespace, and runs again when the Namespace, one of
 its holos Secrets, or an object of the migration source in it changes, when
-the param changes, and at the next expiry of a grant.
+the param changes, and at the next expiry of a grant. It reads the mode from
+the cache, and again from the API server just before it writes; if they
+differ it writes nothing, and runs again when the cache sees the param
+change.
 
 ## Leaving the shadow mode
 

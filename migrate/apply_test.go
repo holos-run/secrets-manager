@@ -21,7 +21,7 @@ func TestApplyReverse(t *testing.T) {
 	requireEnv(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
-	r := &Reconciler{Converter: Converter{Config: testConfig}, Client: mgr.GetClient(), Recorder: recorder(), Clock: clocktesting.NewFakePassiveClock(now)}
+	r := &Reconciler{Converter: Converter{Config: testConfig}, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clocktesting.NewFakePassiveClock(now)}
 	reconcile := func(namespace string) {
 		t.Helper()
 		if _, err := r.Reconcile(ctx, request(namespace)); err != nil {
