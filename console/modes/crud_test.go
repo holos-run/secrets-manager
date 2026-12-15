@@ -151,6 +151,17 @@ func TestSecretsAsPerson(t *testing.T) {
 		wantCode(t, carol, err, connect.CodePermissionDenied, "requires project editor")
 	})
 
+	t.Run("get unmanaged", func(t *testing.T) {
+		_, err := consoleClient().CoreV1().Secrets(f.projectNS).Create(ctx, plainSecret("plain-get"), metav1.CreateOptions{})
+		must(t, err)
+		// A project viewer may read every Secret of the Namespace in RBAC,
+		// but the console shows only its own.
+		_, err = c.secrets.GetSecret(as(carol), connect.NewRequest(&consolev1.GetSecretRequest{Project: f.project, Name: "plain-get"}))
+		wantCode(t, carol, err, connect.CodeNotFound, `secret "plain-get" not found`)
+		_, err = c.secrets.GetSecretRaw(as(carol), connect.NewRequest(&consolev1.GetSecretRawRequest{Project: f.project, Name: "plain-get"}))
+		wantCode(t, carol, err, connect.CodeNotFound, `secret "plain-get" not found`)
+	})
+
 	t.Run("update unmanaged", func(t *testing.T) {
 		_, err := consoleClient().CoreV1().Secrets(f.projectNS).Create(ctx, plainSecret("plain"), metav1.CreateOptions{})
 		must(t, err)

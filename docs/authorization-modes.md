@@ -124,7 +124,7 @@ organizations and projects, and reads the policy param.
 | `CreateOrganization`, `CreateProject` | — | `Unimplemented`: creating as the person is a later item |
 | `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
 | `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
-| `GetSecret`, `GetSecretRaw` | get the Secret | a project viewer, or a viewer of the Secret through its per-secret Role |
+| `GetSecret`, `GetSecretRaw` | get the Secret | a project viewer, or a viewer of the Secret through its per-secret Role. A Secret without the console's managed-by label is `NotFound`, as `ListSecrets` does not list it, even where RBAC lets the person read it |
 | `CreateSecret` | create the Secret | a project editor. The request may name only the creator's own grant and grants identical to the project's default sharing (which the controller applies), and the console reads the default sharing as the person only for grants other than the creator's own; anything else is `FailedPrecondition`. No share annotations are written. |
 | `UpdateSecret` | update the Secret | a project editor, or an editor of the Secret |
 | `DeleteSecret` | delete the Secret | a project owner |

@@ -96,13 +96,14 @@ func (h *Handler) listSecretsAsPerson(ctx context.Context, claims *rpc.Claims, p
 }
 
 // getSecretAsPerson gets a Secret as the person: a project viewer, or a
-// viewer of the Secret, may.
+// viewer of the Secret, may. A Secret without the console's managed-by label
+// is not found, as ListSecrets does not list it, whatever RBAC allows.
 func (h *Handler) getSecretAsPerson(ctx context.Context, claims *rpc.Claims, project, name string) (*corev1.Secret, error) {
 	_, k8s, err := h.asPerson(ctx)
 	if err != nil {
 		return nil, err
 	}
-	secret, err := k8s.GetSecret(ctx, project, name)
+	secret, err := k8s.GetManagedSecret(ctx, project, name)
 	if err != nil {
 		err = authz.KubeError(err, h.scope(project), secretName(name), needViewer)
 		if connect.CodeOf(err) == connect.CodePermissionDenied {
