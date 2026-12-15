@@ -120,6 +120,9 @@ make coverage       # Generate HTML coverage report
 # Go: single test by name
 go test -v -run TestNewHandler_Success ./console/oidc
 
+# Go envtest (config/, controller/): without KUBEBUILDER_ASSETS these skip
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -v -run TestScheduledGrant ./controller
+
 # UI unit: by file or test name
 cd frontend && npm test -- SecretPage
 cd frontend && npm test -- -t "displays error message"
@@ -135,7 +138,10 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
 ### Package Structure
 
 - `cmd/` - Main entrypoint, calls into cli package
-- `cli/` - Cobra CLI setup with Cobra flags for listen addr, TLS, OIDC, RBAC, logging config
+- `cli/` - Cobra CLI setup with Cobra flags for listen addr, TLS, OIDC, RBAC, logging config, and the `controller` subcommand
+- `controller/` - The `secrets-manager controller` subcommand (controller-runtime): binds organization and project creators owner, keeps per-secret Roles, applies default sharing, materializes ScheduledGrants and expires RoleBindings. See `docs/controller.md`
+- `api/` - Kubernetes API types (`secrets.holos.run/v1alpha1` ScheduledGrant); `make manifests` regenerates the CRDs
+- `config/` - Kustomize bases: CRDs, holos ClusterRoles, admission policies, the console and controller deployment (`config/deploy`), and alerts (`config/monitoring`); envtest tests in `config/*_test.go`
 - `console/` - Core server package
   - `console.go` - HTTP server setup, TLS, route registration, embedded UI serving
   - `version.go` - Version info with embedded version files and ldflags

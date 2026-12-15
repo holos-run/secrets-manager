@@ -1,0 +1,84 @@
+# The controller
+
+`secrets-manager controller` keeps the Kubernetes RBAC of organizations,
+projects and Secrets. It runs from the same binary and image as the console,
+as its own Deployment of two replicas that elect a leader
+(`config/deploy/controller`). The code is in `controller/`, one small
+reconciler type for each job; `cli/controller.go` holds its flags.
+
+RoleBindings are the source of truth for every grant in force. The controller
+writes the ones no person writes themselves, and every one it writes carries
+`holos.run/granted-by` (the person who asked, or the controller's own user) and
+`holos.run/source` (a ScheduledGrant's UID, `creator`, `default-sharing` or,
+later, `migration`). Only the controller may write those two annotations
+(`holos-secrets-manager-rolebinding-provenance`).
+
+## Reconcilers
+
+| Type | Watches | Does |
+|------|---------|------|
+| `NamespaceOwnerReconciler` | organization and project Namespaces | Binds the person in `holos.run/creator` to `holos-org-owner` or `holos-project-owner` (`<role>-creator`), then sets `holos.run/owner-bound`, so it binds them once. A creator who is not a person (does not start with the subject prefix, such as a ServiceAccount) is marked but not bound. |
+| `SecretRoleReconciler` | holos Secrets (metadata only), their Roles, RoleBindings | Keeps `holos-secret-<hash>-viewer` (get) and `-editor` (get, update, patch) for each holos Secret of a project; `<hash>` is the first 128 bits of the SHA-256 of the Secret's name in hex, and the name is in the Role's `holos.run/secret` annotation. Sets the Secret as owner, `blockOwnerDeletion: false`, of the Roles and of every RoleBinding to them. Deletes the RoleBindings to them owned by another Secret UID, or with no Secret owner and created before the Secret, so a recreated Secret never inherits old grants. |
+| `DefaultSharingReconciler` | holos Secrets, their Roles | Applies the project's `default-share-users` and `default-share-roles` once per Secret UID, recorded in `holos.run/default-sharing` on the viewer Role. Users bind `oidc:<email>`, roles bind Group `oidc:<role>`; viewer binds the viewer Role, editor and owner the editor Role. Expired grants are skipped; grants with `exp` carry `holos.run/expires`; grants that start in the future are skipped with a warning Event. |
+| `ScheduledGrantReconciler` | ScheduledGrants | At `notBefore`, checks with one SubjectAccessReview per verb, resource and name of each rule of the live role that the requester (`holos.run/creator` and `holos.run/creator-groups`) still holds it, then writes `scheduledgrant-<name>` with `holos.run/expires`. Denied, a missing or invalid requester, a name conflict and expiry are final. Requeues at the next boundary. Writes the binding at most once, so deleting it revokes the grant. |
+| `ExpiryReconciler` | RoleBindings with `holos.run/expires` | Deletes a RoleBinding of a holos role in an organization or project Namespace once its RFC 3339 `holos.run/expires` has passed. `OverdueBindings` exports `secrets_manager_overdue_bindings`, the count still there past it; `config/monitoring` alerts on it and on the controller being absent. |
+
+Times come from a `clock.PassiveClock`, so the tests drive the boundaries
+with a fake clock.
+
+## Authorization modes
+
+The controller reads the mode from the `holos.run/authorization-mode`
+annotation of the policy param, `secrets-manager/secrets-manager-policy`, and
+reconciles everything again when the param changes.
+
+- `annotations` (the default, also when the param is missing or the mode
+  unknown): the reconcilers write and delete nothing.
+- `shadow`: everything but default sharing, which the console still writes to
+  the share annotations of a new Secret; the reconciler only marks the Secret
+  as handled, so moving to `kubernetes` does not apply the defaults again to
+  older Secrets. An install that moves from `annotations` straight to
+  `kubernetes` applies the project defaults to every existing Secret.
+- `kubernetes`: everything.
+
+## Cache and RBAC
+
+The cache holds organization and project Namespaces (by label), holos Secrets
+as metadata only (by the managed-by label), the per-secret Roles (by the
+managed-by label the controller sets), every RoleBinding and ScheduledGrant,
+and the policy param alone. An informer cannot select Namespaces by label, so
+RoleBindings and ScheduledGrants are cached cluster-wide and the reconcilers
+act only in organization and project Namespaces; the controller fence
+(`holos-secrets-manager-controller-rbac`) refuses any write elsewhere. The cache
+refuses a read of a type it has no informer for, so no code path can start an
+informer of Secrets with their data.
+
+RBAC cannot grant list and watch of metadata only: the controller's
+`list`/`watch secrets` would return data too, in every Namespace. It holds no
+`get` on Secrets. It may `get` the holos ClusterRoles it binds, by name, to
+re-check a ScheduledGrant against the live role.
+
+All informers list at start, so the controller reconciles every object when it
+starts or takes the lease, and again at controller-runtime's sync period.
+
+## Running and testing
+
+```bash
+go run ./cmd controller --help
+KUBECONFIG=~/.kube/config go run ./cmd controller --leader-elect=false
+```
+
+Run it with the same `--namespace-prefix`, `--organization-prefix`,
+`--project-prefix` and `--metadata-domain` as the console, and the
+`--subject-prefix` and `--controller-user` of the policy param.
+
+The tests in `controller/` start envtest, install `config/crd`, `config/rbac`,
+`config/deploy` and `config/policy`, and run each reconciler against the API
+server as the impersonated controller ServiceAccount, reading from the
+controller's own cache. `TestRun` runs the whole controller with leader
+election. There is no garbage collector in envtest, so the objects of a deleted
+owner stay, as they may for a while in a cluster.
+
+```bash
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race ./controller
+```
