@@ -49,6 +49,10 @@ const (
 	// ReasonConflict: a RoleBinding of the name the controller writes is
 	// there and is not this ScheduledGrant's. It is final.
 	ReasonConflict = "Conflict"
+	// ReasonRevoked: the RoleBinding the controller wrote was deleted before
+	// expires. It is final: the controller writes a RoleBinding at most
+	// once, so deleting it revokes the grant.
+	ReasonRevoked = "Revoked"
 )
 
 // roleNotFoundRetry is how long the reconciler waits to look for a missing
@@ -71,7 +75,9 @@ const roleNotFoundRetry = time.Minute
 // ScheduledGrant's UID in its source annotation, and expires in its expires
 // annotation, so the ExpiryReconciler deletes it at expires even if the
 // ScheduledGrant is deleted first. The reconciler writes the RoleBinding at
-// most once: an owner who deletes it has revoked the grant.
+// most once, and the status is the record of that: an owner who deletes the
+// RoleBinding has revoked the grant, and the Granted condition becomes False
+// with the final reason Revoked.
 //
 // It writes RoleBindings only in the shadow and kubernetes modes. It deletes
 // the RoleBinding of a grant at expires in every mode, also when the policy
@@ -155,7 +161,7 @@ func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1a
 	now := r.Clock.Now()
 	if c := meta.FindStatusCondition(status.Conditions, ConditionGranted); c != nil {
 		switch c.Reason {
-		case ReasonDenied, ReasonInvalidRequester, ReasonConflict, ReasonExpired:
+		case ReasonDenied, ReasonInvalidRequester, ReasonConflict, ReasonExpired, ReasonRevoked:
 			return ctrl.Result{}, nil
 		}
 	}
@@ -198,6 +204,19 @@ func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1a
 		r.Recorder.Eventf(sg, rb, corev1.EventTypeNormal, ReasonGranted, "Grant",
 			"wrote RoleBinding %s of %s %s to %s %s", rb.Name, sg.Spec.RoleRef.Kind, sg.Spec.RoleRef.Name,
 			sg.Spec.Subject.Kind, sg.Spec.Subject.Name)
+
+	default:
+		gone, err := r.bindingGone(ctx, sg.Namespace, status.RoleBinding)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if gone {
+			message := fmt.Sprintf("RoleBinding %s was deleted, which revokes the grant", status.RoleBinding.Name)
+			status.RoleBinding = nil
+			r.setCondition(status, sg, now, metav1.ConditionFalse, ReasonRevoked, message)
+			r.Recorder.Eventf(sg, nil, corev1.EventTypeNormal, ReasonRevoked, "Grant", "%s", message)
+			return ctrl.Result{}, nil
+		}
 	}
 
 	r.setCondition(status, sg, now, metav1.ConditionTrue, ReasonGranted,
@@ -378,6 +397,26 @@ func (r *ScheduledGrantReconciler) check(ctx context.Context, namespace string, 
 		}
 	}
 	return "", nil
+}
+
+// bindingGone reports whether the RoleBinding the status records is gone:
+// deleted, being deleted, or replaced by another of the same name. It reads
+// the cache, and the API server if the cache does not hold the RoleBinding,
+// which it may not yet just after the controller wrote it.
+func (r *ScheduledGrantReconciler) bindingGone(ctx context.Context, namespace string, ref *secretsv1alpha1.RoleBindingReference) (bool, error) {
+	key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
+	var rb rbacv1.RoleBinding
+	err := r.Client.Get(ctx, key, &rb)
+	if apierrors.IsNotFound(err) {
+		err = r.APIReader.Get(ctx, key, &rb)
+	}
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return (ref.UID != "" && rb.UID != ref.UID) || !rb.DeletionTimestamp.IsZero(), nil
 }
 
 // deleteBinding deletes the RoleBinding the status records, if it is still

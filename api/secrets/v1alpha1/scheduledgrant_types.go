@@ -71,13 +71,19 @@ type ScheduledGrantStatus struct {
 	Requester *authenticationv1.UserInfo `json:"requester,omitempty"`
 
 	// RoleBinding is the RoleBinding the controller wrote at notBefore. It is
-	// empty before notBefore, and after the controller deleted the
-	// RoleBinding at expires.
+	// empty before notBefore, after the controller deleted the RoleBinding at
+	// expires, and once the RoleBinding was found deleted before expires.
 	//
 	// +optional
 	RoleBinding *RoleBindingReference `json:"roleBinding,omitempty"`
 
 	// Conditions are the latest observations of the ScheduledGrant's state.
+	// The Granted condition is True while the RoleBinding is in force. It is
+	// False with reason Pending before notBefore, and with a final reason
+	// once the grant is over: Expired at expires, Revoked once the
+	// RoleBinding was deleted before expires, Denied if at notBefore the
+	// requester no longer held the role, and InvalidRequester or Conflict if
+	// the controller could not write it.
 	//
 	// +optional
 	// +listType=map
@@ -97,6 +103,11 @@ type ScheduledGrantStatus struct {
 // Grants in force are always RoleBindings; a ScheduledGrant is only a grant
 // waiting for its time. Its spec cannot be changed once it is created: delete
 // it and create another.
+//
+// The status is the record that the controller writes the RoleBinding at most
+// once. Deleting the RoleBinding revokes the grant: the controller reports it
+// Revoked and never writes it again. Deleting the ScheduledGrant before
+// notBefore cancels it.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

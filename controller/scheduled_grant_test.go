@@ -203,6 +203,26 @@ func TestScheduledGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("reports a deleted RoleBinding revoked and does not write it again", func(t *testing.T) {
+		f := newFixture(t)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, nil)
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionTrue, ReasonGranted)
+		rb, err := binding(sg)
+		must(t, err)
+		must(t, as(t, alice).Delete(ctx, rb))
+		gone(t, rb)
+
+		for range 2 {
+			reconcile(t, sg, now.Add(time.Minute))
+			requireCondition(t, sg, metav1.ConditionFalse, ReasonRevoked)
+			requireNoBinding(t, sg)
+		}
+		if sg.Status.RoleBinding != nil {
+			t.Errorf("want no RoleBinding in the status, got %+v", sg.Status.RoleBinding)
+		}
+	})
+
 	t.Run("does not write the RoleBinding of a cancelled grant", func(t *testing.T) {
 		for name, cancel := range map[string]func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant){
 			"deleted": func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant) {

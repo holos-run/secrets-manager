@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -249,8 +250,20 @@ func (r *ScheduledGrantReconciler) SetupWithManager(mgr manager.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("scheduledgrant").
 		For(&secretsv1alpha1.ScheduledGrant{}).
+		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(grantOfBinding)).
 		Watches(&corev1.ConfigMap{}, r.onParam(mgr, &secretsv1alpha1.ScheduledGrantList{})).
 		Complete(r)
+}
+
+// grantOfBinding maps a RoleBinding named for a ScheduledGrant to it, so a
+// deleted RoleBinding is reported Revoked. The RoleBinding of a grant whose
+// name is too long is named by a hash, and is reported at the next sync.
+func grantOfBinding(_ context.Context, obj client.Object) []reconcile.Request {
+	name, ok := strings.CutPrefix(obj.GetName(), scheduledGrantBindingPrefix)
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}}}
 }
 
 // SetupWithManager adds the reconciler to the manager.
