@@ -2,7 +2,10 @@ package authz
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"connectrpc.com/connect"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -39,6 +42,28 @@ func (a *Authorizer) Mode() Mode {
 		return ModeAnnotations
 	}
 	return a.Modes.Mode()
+}
+
+// errModeChanging refuses a request that changes grants in the flip window.
+var errModeChanging = errors.New("the authorization mode is changing to kubernetes: " +
+	"sharing, and creating an organization, a project or a secret shared with others, " +
+	"wait until this console runs in the kubernetes mode; try again in a few minutes")
+
+// GrantWrites returns a FailedPrecondition error if a request that read
+// mode would write grants that are lost (GrantsLost): while the marker says
+// kubernetes and the console runs below it, as between the marker's move
+// and the console's rollout. The handlers ask it before they change a grant
+// in the annotations and shadow modes: a save of sharing, and a create whose
+// grants only the share annotations would carry. Reads, data edits,
+// deletes and the default sharing of a project, which the controller
+// applies from its annotation in the kubernetes mode too, never ask it.
+// mode is the mode the request read, so a request that read a lower mode
+// before the console moved up is refused rather than lost.
+func (a *Authorizer) GrantWrites(mode Mode) error {
+	if a == nil || !GrantsLost(mode, a.Modes.Marker()) {
+		return nil
+	}
+	return connect.NewError(connect.CodeFailedPrecondition, errModeChanging)
 }
 
 // Clientset returns the client of the person who made the request, or a

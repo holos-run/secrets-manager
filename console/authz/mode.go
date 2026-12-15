@@ -95,7 +95,29 @@ var (
 		Name: "secrets_manager_authorization_mode_last_read_timestamp_seconds",
 		Help: "Unix time the console last read the authorization mode marker. Not set in the annotations mode, which reads no marker.",
 	})
+
+	modeChanging = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: ModeChangingMetric,
+		Help: "1 while the authorization mode marker says kubernetes and the console runs in a lower mode, " +
+			"in which it refuses the requests that change grants; 0 otherwise.",
+	})
 )
+
+// ModeChangingMetric is the name of the gauge that is 1 while the console
+// refuses the requests that change grants, because the marker says
+// kubernetes and the console runs in a lower mode.
+const ModeChangingMetric = "secrets_manager_authorization_mode_changing"
+
+// GrantsLost reports whether grants a request writes in mode, the mode it
+// read, are lost while the marker says marker. Below the kubernetes mode the
+// console writes grants to the share annotations, and the controller
+// converts them into RoleBindings only while the marker says annotations or
+// shadow: once it says kubernetes, the RoleBindings are what is in force
+// and the annotations are no longer read, so a grant written to them would
+// never be given and a revoke never take effect.
+func GrantsLost(mode, marker Mode) bool {
+	return mode != ModeKubernetes && marker == ModeKubernetes
+}
 
 // RecordMode sets secrets_manager_authorization_mode to 1 for mode and 0
 // for the other modes. Modes records each mode it takes; the console records
@@ -115,8 +137,19 @@ func RecordMode(mode Mode) {
 // mode.
 type Modes struct {
 	ceiling Mode
-	marker  *Marker
-	current atomic.Value // Mode
+	source  *Marker
+	current atomic.Pointer[modeState]
+}
+
+// modeState is the mode the console runs in and the marker it last read.
+type modeState struct {
+	mode, marker Mode
+}
+
+// changing reports whether the console refuses the requests that change
+// grants in this state.
+func (s modeState) changing() bool {
+	return GrantsLost(s.mode, s.marker)
 }
 
 // NewModes reads the marker and returns the console's mode. With the
@@ -125,9 +158,9 @@ type Modes struct {
 // console is never deployed in the kubernetes mode ahead of its install, and
 // refuses any ceiling above annotations if the marker cannot be read.
 func NewModes(ctx context.Context, ceiling Mode, marker *Marker) (*Modes, error) {
-	m := &Modes{ceiling: ceiling, marker: marker}
+	m := &Modes{ceiling: ceiling, source: marker}
 	if ceiling == ModeAnnotations {
-		m.set(ModeAnnotations)
+		m.set(ctx, modeState{mode: ModeAnnotations, marker: ModeAnnotations})
 		return m, nil
 	}
 	got, err := marker.Read(ctx)
@@ -138,54 +171,102 @@ func NewModes(ctx context.Context, ceiling Mode, marker *Marker) (*Modes, error)
 	if ceiling == ModeKubernetes && got != ModeKubernetes {
 		return nil, fmt.Errorf("--authorization-mode=kubernetes needs the authorization mode of %s to be kubernetes, not %s", marker.Param, got)
 	}
-	m.set(Lesser(ceiling, got))
+	m.set(ctx, modeState{mode: Lesser(ceiling, got), marker: got})
 	return m, nil
 }
 
-// set sets the current mode and records it.
-func (m *Modes) set(mode Mode) {
-	m.current.Store(mode)
-	RecordMode(mode)
+// set sets the current state and records it. It logs when the console
+// starts or stops refusing the requests that change grants.
+func (m *Modes) set(ctx context.Context, next modeState) {
+	prev := m.current.Swap(&next)
+	RecordMode(next.mode)
+	changing := next.changing()
+	if changing {
+		modeChanging.Set(1)
+	} else {
+		modeChanging.Set(0)
+	}
+	if prev == nil && !changing || prev != nil && prev.changing() == changing {
+		return
+	}
+	attrs := []any{
+		slog.String("mode", string(next.mode)),
+		slog.String("ceiling", string(m.ceiling)),
+		slog.String("marker", string(next.marker)),
+	}
+	if changing {
+		slog.WarnContext(ctx, "the authorization mode marker says kubernetes and this console runs below it: "+
+			"refusing the requests that change grants until it runs in the kubernetes mode", attrs...)
+		return
+	}
+	slog.InfoContext(ctx, "the console runs in the mode of the marker again: accepting the requests that change grants", attrs...)
 }
 
 // StaticModes returns a Modes fixed at mode, which reads no marker. The tests
 // of the handlers use it.
 func StaticModes(mode Mode) *Modes {
+	return StaticModesWithMarker(mode, mode)
+}
+
+// StaticModesWithMarker returns a Modes fixed at mode, as if the marker said
+// marker, which reads no marker. The tests of the handlers use it.
+func StaticModesWithMarker(mode, marker Mode) *Modes {
 	m := &Modes{ceiling: mode}
-	m.current.Store(mode)
+	m.current.Store(&modeState{mode: mode, marker: marker})
 	return m
 }
 
 // Mode returns the current mode.
 func (m *Modes) Mode() Mode {
+	return m.state().mode
+}
+
+// Marker returns the mode of the marker as last read, and the annotations
+// mode if the console reads no marker.
+func (m *Modes) Marker() Mode {
+	return m.state().marker
+}
+
+// Changing reports whether the marker says kubernetes and the console runs
+// in a lower mode: it then refuses the requests that change grants
+// (Authorizer.GrantWrites).
+func (m *Modes) Changing() bool {
+	return m.state().changing()
+}
+
+func (m *Modes) state() modeState {
 	if m == nil {
-		return ModeAnnotations
+		return modeState{mode: ModeAnnotations, marker: ModeAnnotations}
 	}
-	mode, _ := m.current.Load().(Mode)
-	if mode == "" {
-		return ModeAnnotations
+	s := m.current.Load()
+	if s == nil {
+		return modeState{mode: ModeAnnotations, marker: ModeAnnotations}
 	}
-	return mode
+	return *s
 }
 
 // Refresh reads the marker again and sets the mode to the lesser of the
 // ceiling and the marker. If the marker cannot be read the mode stays as it
 // was, and Refresh returns the error.
 func (m *Modes) Refresh(ctx context.Context) error {
-	if m.marker == nil || m.ceiling == ModeAnnotations {
+	if m.source == nil || m.ceiling == ModeAnnotations {
 		return nil
 	}
-	got, err := m.marker.Read(ctx)
+	got, err := m.source.Read(ctx)
 	if err != nil {
 		return err
 	}
 	markerReadTime.SetToCurrentTime()
-	next := Lesser(m.ceiling, got)
-	if prev := m.Mode(); prev != next {
-		m.set(next)
+	prev := m.state()
+	next := modeState{mode: Lesser(m.ceiling, got), marker: got}
+	if prev == next {
+		return nil
+	}
+	m.set(ctx, next)
+	if prev.mode != next.mode {
 		slog.InfoContext(ctx, "authorization mode changed",
-			slog.String("from", string(prev)),
-			slog.String("to", string(next)),
+			slog.String("from", string(prev.mode)),
+			slog.String("to", string(next.mode)),
 			slog.String("ceiling", string(m.ceiling)),
 			slog.String("marker", string(got)),
 		)
@@ -197,7 +278,7 @@ func (m *Modes) Refresh(ctx context.Context) error {
 // down takes effect within an interval. A failed read is logged, and the mode
 // stays as it was until a read succeeds.
 func (m *Modes) Run(ctx context.Context, interval time.Duration) {
-	if m.marker == nil || m.ceiling == ModeAnnotations {
+	if m.source == nil || m.ceiling == ModeAnnotations {
 		return
 	}
 	ticker := time.NewTicker(interval)

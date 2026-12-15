@@ -195,6 +195,11 @@ func (h *Handler) CreateOrganization(
 	if mode == authz.ModeKubernetes {
 		return h.createOrganizationAsPerson(ctx, claims, req.Msg)
 	}
+	// The creator owns a new organization by its share annotations, which the
+	// controller no longer converts in the flip window: refuse the create.
+	if err := h.authz.GrantWrites(mode); err != nil {
+		return nil, err
+	}
 
 	// Implicit grant: all authenticated principals can create orgs unless disabled.
 	// Explicit grants via --org-creator-users/--org-creator-roles always apply.
@@ -381,6 +386,9 @@ func (h *Handler) UpdateOrganizationSharing(
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
 		return h.updateOrganizationSharingAsPerson(ctx, claims, req.Msg)
+	}
+	if err := h.authz.GrantWrites(mode); err != nil {
+		return nil, err
 	}
 
 	ns, err := h.k8s.GetOrganization(ctx, req.Msg.Name)

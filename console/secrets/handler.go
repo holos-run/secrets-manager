@@ -261,22 +261,32 @@ func (h *Handler) CreateSecret(
 	shareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	shareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
 
-	// Merge project-level default sharing grants (if the resolver supports it).
-	// Request-supplied grants override defaults for the same principal via DeduplicateGrants
-	// (highest role wins, so explicit grants at a higher role shadow lower defaults).
+	// Project-level default sharing grants (if the resolver supports it).
+	var defaultUsers, defaultRoles []AnnotationGrant
 	if ds, ok := h.projectResolver.(DefaultShareResolver); ok {
-		defaultUsers, defaultRoles, err := ds.GetDefaultGrants(ctx, project)
+		var err error
+		defaultUsers, defaultRoles, err = ds.GetDefaultGrants(ctx, project)
 		if err != nil {
 			slog.WarnContext(ctx, "failed to resolve default grants, proceeding without them",
 				slog.String("project", project),
 				slog.Any("error", err),
 			)
-		} else {
-			// Concatenate: request grants first so they win over defaults for the same principal.
-			shareUsers = DeduplicateGrants(append(shareUsers, defaultUsers...))
-			shareRoles = DeduplicateGrants(append(shareRoles, defaultRoles...))
 		}
 	}
+
+	// In the flip window the share annotations no longer become
+	// RoleBindings: refuse a create with a grant only they would carry.
+	if err := h.authz.GrantWrites(mode); err != nil &&
+		grantsOnlyAnnotationsCarry(claims.Email, shareUsers, shareRoles, defaultUsers, defaultRoles, time.Now()) {
+		return nil, err
+	}
+
+	// Merge the default grants. Request-supplied grants override defaults
+	// for the same principal via DeduplicateGrants (highest role wins, so
+	// explicit grants at a higher role shadow lower defaults). Concatenate:
+	// request grants first so they win over defaults for the same principal.
+	shareUsers = DeduplicateGrants(append(shareUsers, defaultUsers...))
+	shareRoles = DeduplicateGrants(append(shareRoles, defaultRoles...))
 
 	// Only the caller's project role authorizes creating a Secret. The
 	// grants the request names, and the project's default grants, are the
@@ -434,6 +444,9 @@ func (h *Handler) UpdateSharing(
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
 		return h.updateSharingAsPerson(ctx, claims, req.Msg)
+	}
+	if err := h.authz.GrantWrites(mode); err != nil {
+		return nil, err
 	}
 
 	// Get existing secret to check RBAC

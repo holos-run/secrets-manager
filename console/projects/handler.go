@@ -197,6 +197,11 @@ func (h *Handler) CreateProject(
 	if mode == authz.ModeKubernetes {
 		return h.createProjectAsPerson(ctx, claims, req.Msg)
 	}
+	// The creator owns a new project by its share annotations, which the
+	// controller no longer converts in the flip window: refuse the create.
+	if err := h.authz.GrantWrites(mode); err != nil {
+		return nil, err
+	}
 
 	// Check create access: user must be owner on at least one existing project
 	// or have owner grant on the organization
@@ -403,6 +408,9 @@ func (h *Handler) UpdateProjectSharing(
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
 		return h.updateProjectSharingAsPerson(ctx, claims, req.Msg)
+	}
+	if err := h.authz.GrantWrites(mode); err != nil {
+		return nil, err
 	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)

@@ -116,3 +116,27 @@ func (g *grantWriter) planOne(kind string, sg *consolev1.ShareGrant, defaults []
 func (g *grantWriter) write(ctx context.Context, timeout time.Duration) bool {
 	return g.w.Write(ctx, g.changes, timeout)
 }
+
+// grantsOnlyAnnotationsCarry reports whether a new Secret's grants, in
+// the annotations or shadow mode, hold one that only its share annotations
+// would carry, which the kubernetes mode would write as a RoleBinding: a
+// grant that has not expired, other than the creator's own user grant,
+// which their project role holds more than, and other than a grant
+// identical to a default grant of the project, which the controller applies
+// to a new Secret in the kubernetes mode. In the flip window such a grant
+// would be lost (authz.GrantsLost).
+func grantsOnlyAnnotationsCarry(creator string, users, roles, defaultUsers, defaultRoles []AnnotationGrant, now time.Time) bool {
+	carries := func(grants, defaults []AnnotationGrant, user bool) bool {
+		for _, g := range grants {
+			switch {
+			case g.Exp != nil && *g.Exp <= now.Unix():
+			case user && strings.EqualFold(g.Principal, creator):
+			case containsGrant(defaults, g):
+			default:
+				return true
+			}
+		}
+		return false
+	}
+	return carries(users, defaultUsers, true) || carries(roles, defaultRoles, false)
+}

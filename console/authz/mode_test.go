@@ -298,3 +298,94 @@ func TestModeMetrics(t *testing.T) {
 	RecordMode(ModeAnnotations)
 	wantMode(t, ModeAnnotations)
 }
+
+// TestGrantsLost asserts the rule of the flip window: grants written to the
+// share annotations are lost while the marker says kubernetes and the
+// request runs in a mode that writes them.
+func TestGrantsLost(t *testing.T) {
+	tests := []struct {
+		mode, marker Mode
+		want         bool
+	}{
+		{ModeAnnotations, ModeAnnotations, false},
+		{ModeAnnotations, ModeShadow, false},
+		{ModeAnnotations, ModeKubernetes, true},
+		{ModeShadow, ModeShadow, false},
+		{ModeShadow, ModeKubernetes, true},
+		{ModeKubernetes, ModeKubernetes, false},
+		{ModeKubernetes, ModeShadow, false},
+	}
+	for _, tt := range tests {
+		if got := GrantsLost(tt.mode, tt.marker); got != tt.want {
+			t.Errorf("GrantsLost(%s, %s) = %v, want %v", tt.mode, tt.marker, got, tt.want)
+		}
+	}
+}
+
+// TestModesChanging asserts that a console below a kubernetes marker says
+// so, in Changing and its gauge, and stops when the marker comes down.
+func TestModesChanging(t *testing.T) {
+	ctx := context.Background()
+	wantChanging := func(t *testing.T, modes *Modes, want bool) {
+		t.Helper()
+		if got := modes.Changing(); got != want {
+			t.Errorf("Changing() = %v, want %v", got, want)
+		}
+		v := 0.0
+		if want {
+			v = 1
+		}
+		if got := testutil.ToFloat64(modeChanging); got != v {
+			t.Errorf("%s = %v, want %v", ModeChangingMetric, got, v)
+		}
+	}
+
+	m, cs := marker(param("kubernetes"))
+	modes, err := NewModes(ctx, ModeShadow, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := modes.Marker(); got != ModeKubernetes {
+		t.Errorf("Marker() = %s, want kubernetes", got)
+	}
+	wantChanging(t, modes, true)
+
+	for _, s := range []struct {
+		marker string
+		want   bool
+	}{
+		{"shadow", false},
+		{"kubernetes", true},
+		{"annotations", false},
+	} {
+		if _, err := cs.CoreV1().ConfigMaps(testParam.Namespace).Update(ctx, param(s.marker), metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := modes.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantChanging(t, modes, s.want)
+	}
+
+	t.Run("kubernetes ceiling", func(t *testing.T) {
+		m, _ := marker(param("kubernetes"))
+		modes, err := NewModes(ctx, ModeKubernetes, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantChanging(t, modes, false)
+	})
+
+	t.Run("static", func(t *testing.T) {
+		if StaticModes(ModeShadow).Changing() {
+			t.Error("StaticModes(shadow).Changing() = true")
+		}
+		if !StaticModesWithMarker(ModeShadow, ModeKubernetes).Changing() {
+			t.Error("StaticModesWithMarker(shadow, kubernetes).Changing() = false")
+		}
+		var nilModes *Modes
+		if nilModes.Changing() || nilModes.Marker() != ModeAnnotations {
+			t.Errorf("nil Modes: Changing() = %v, Marker() = %s", nilModes.Changing(), nilModes.Marker())
+		}
+	})
+}
