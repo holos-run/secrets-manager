@@ -275,6 +275,37 @@ func TestReconciler(t *testing.T) {
 		}
 	})
 
+	t.Run("applies the rest of a plan when an object fails", func(t *testing.T) {
+		orgNS := newNamespace(t, organizationNamespace(uniqueName("acme"), shares(t,
+			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
+		want := r.Convert(orgNS, nil, now)
+		bad := want.RoleBindings[0].DeepCopy()
+		bad.Name = "migration-not-a-holos-role"
+		bad.RoleRef.Name = "cluster-admin" // which the controller fence refuses
+		plan := r.Plan(want, nil, nil)
+		plan.RoleBindings = append([]BindingChange{{Change: Create, RoleBinding: bad}}, plan.RoleBindings...)
+		if err := r.apply(ctx, plan); err == nil {
+			t.Error("want the error of the binding that failed")
+		}
+		if got := grantsIn(t, orgNS.Name); len(got) != 1 {
+			t.Errorf("want alice's binding written all the same, got %v", got)
+		}
+
+		// A grant whose nbf no Kubernetes time can hold does not stop the
+		// others.
+		share(t, orgNS, []secrets.AnnotationGrant{
+			{Principal: "alice@example.com", Role: "owner"},
+			{Principal: "bob@example.com", Role: "viewer", Nbf: unix(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
+			{Principal: "carol@example.com", Role: "viewer", Nbf: unix(now)},
+		}, nil)
+		reconcile(t, orgNS.Name)
+		var grants secretsv1alpha1.ScheduledGrantList
+		must(t, admin.List(ctx, &grants, client.InNamespace(orgNS.Name)))
+		if len(grants.Items) != 1 || grants.Items[0].Spec.Subject.Name != carol {
+			t.Errorf("want carol's ScheduledGrant only, got %+v", grants.Items)
+		}
+	})
+
 	t.Run("reads the mode from the API server before it writes", func(t *testing.T) {
 		orgNS := newNamespace(t, organizationNamespace(uniqueName("acme"), shares(t,
 			[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))

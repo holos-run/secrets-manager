@@ -194,6 +194,21 @@ func TestConvert(t *testing.T) {
 			wantGrants: 2,
 			findings:   []string{"skipped carol@example.com viewer: never in force"},
 		},
+		"times outside the years 0000 to 9999": {
+			resourceType: "organization",
+			users: []secrets.AnnotationGrant{
+				{Principal: "alice@example.com", Role: "viewer", Nbf: unix(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
+				{Principal: "bob@example.com", Role: "viewer", Nbf: unix(time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)), Exp: unix(later)},
+				{Principal: "carol@example.com", Role: "viewer", Exp: unix(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
+				{Principal: "dave@example.com", Role: "viewer", Nbf: unix(earlier), Exp: unix(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC))},
+			},
+			wantGrants: 1,
+			findings: []string{
+				"skipped alice@example.com viewer: nbf",
+				"skipped bob@example.com viewer: nbf",
+				"skipped carol@example.com viewer: exp",
+			},
+		},
 		"unmappable principals and roles": {
 			resourceType: "organization",
 			users: []secrets.AnnotationGrant{

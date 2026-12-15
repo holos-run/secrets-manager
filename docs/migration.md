@@ -59,7 +59,8 @@ A per-secret object has the Secret as its owner, `blockOwnerDeletion: false`.
 
 Conversion reports each grant it could not carry over as it was:
 
-- **skipped**: expired, never in force, an empty principal or one with white
+- **skipped**: expired, never in force, a `nbf` or `exp` outside the years
+  0000 to 9999, which no Kubernetes time holds, an empty principal or one with white
   space or control characters, a name that is not a person's (it would start
   with `system:`), an unknown role, or an annotation that is not a JSON list.
 - **narrowed**: a Secret owner is an editor of the Secret: get, update and
@@ -99,7 +100,9 @@ again while the annotations ask for it.
 
 The reconciler works per Namespace, and runs again when the Namespace, one of
 its holos Secrets, or an object of the migration source in it changes, when
-the param changes, and at the next expiry of a grant. It reads the mode from
+the param changes, and at the next expiry of a grant. An object it fails to
+write or delete does not stop the others: it applies the whole plan, then
+returns every error, and is retried. It reads the mode from
 the cache, and again from the API server just before it writes; if they
 differ it writes nothing, and runs again when the cache sees the param
 change.

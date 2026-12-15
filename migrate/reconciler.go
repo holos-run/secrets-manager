@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -197,16 +198,19 @@ func (r *Reconciler) convert(ctx context.Context, ns *corev1.Namespace) (*Object
 
 // apply deletes, then creates and updates, the objects of a plan. A delete
 // names the UID of the object it read, so it never deletes another of the
-// name.
+// name. An object that fails does not stop the others: it returns the errors
+// of all that failed, and the reconcile is retried.
 func (r *Reconciler) apply(ctx context.Context, plan *Plan) error {
 	logger := log.FromContext(ctx)
+	var errs []error
 	for _, c := range plan.RoleBindings {
 		if c.Change != Delete {
 			continue
 		}
 		rb := c.RoleBinding
 		if err := r.Client.Delete(ctx, rb, client.Preconditions{UID: &rb.UID}); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
+			errs = append(errs, fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err))
+			continue
 		}
 		logger.Info("deleted a RoleBinding whose annotation grant is gone", "namespace", rb.Namespace, "rolebinding", rb.Name)
 	}
@@ -216,7 +220,8 @@ func (r *Reconciler) apply(ctx context.Context, plan *Plan) error {
 		}
 		sg := c.ScheduledGrant
 		if err := r.Client.Delete(ctx, sg, client.Preconditions{UID: &sg.UID}); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("deleting ScheduledGrant %s/%s: %w", sg.Namespace, sg.Name, err)
+			errs = append(errs, fmt.Errorf("deleting ScheduledGrant %s/%s: %w", sg.Namespace, sg.Name, err))
+			continue
 		}
 		logger.Info("deleted a ScheduledGrant whose annotation grant is gone", "namespace", sg.Namespace, "scheduledgrant", sg.Name)
 	}
@@ -233,7 +238,8 @@ func (r *Reconciler) apply(ctx context.Context, plan *Plan) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%s of RoleBinding %s/%s: %w", c.Change, rb.Namespace, rb.Name, err)
+			errs = append(errs, fmt.Errorf("%s of RoleBinding %s/%s: %w", c.Change, rb.Namespace, rb.Name, err))
+			continue
 		}
 		logger.Info("converted an annotation grant", "change", c.Change, "namespace", rb.Namespace, "rolebinding", rb.Name,
 			"role", rb.RoleRef.Name, "subject", rb.Subjects[0].Name)
@@ -243,24 +249,24 @@ func (r *Reconciler) apply(ctx context.Context, plan *Plan) error {
 		var err error
 		switch c.Change {
 		case Create:
-			groups, gerr := r.creatorGroups(ctx)
-			if gerr != nil {
-				return gerr
+			var groups string
+			if groups, err = r.creatorGroups(ctx); err == nil {
+				sg.Annotations[r.CreatorGroupsAnnotation()] = groups
+				err = r.Client.Create(ctx, sg)
 			}
-			sg.Annotations[r.CreatorGroupsAnnotation()] = groups
-			err = r.Client.Create(ctx, sg)
 		case Update:
 			err = r.Client.Update(ctx, sg)
 		default:
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%s of ScheduledGrant %s/%s: %w", c.Change, sg.Namespace, sg.Name, err)
+			errs = append(errs, fmt.Errorf("%s of ScheduledGrant %s/%s: %w", c.Change, sg.Namespace, sg.Name, err))
+			continue
 		}
 		logger.Info("converted an annotation grant", "change", c.Change, "namespace", sg.Namespace, "scheduledgrant", sg.Name,
 			"role", sg.Spec.RoleRef.Name, "subject", sg.Spec.Subject.Name)
 	}
-	return nil
+	return utilerrors.NewAggregate(errs)
 }
 
 // creatorGroups returns the groups of the controller's user as the admission

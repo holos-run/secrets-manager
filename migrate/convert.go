@@ -183,6 +183,12 @@ func (cv *conversion) grant(t target, key, kind string, g secrets.AnnotationGran
 		return
 	}
 	switch {
+	case !representable(g.Nbf):
+		finding(Skipped, "nbf %d is outside the years 0000 to 9999, which a Kubernetes time holds", *g.Nbf)
+		return
+	case !representable(g.Exp):
+		finding(Skipped, "exp %d is outside the years 0000 to 9999, which a Kubernetes time holds", *g.Exp)
+		return
 	case g.Exp != nil && *g.Exp <= cv.now.Unix():
 		finding(Skipped, "expired at %s", unixTime(*g.Exp).Format(time.RFC3339))
 		return
@@ -354,6 +360,19 @@ func roleOf(role string) (string, bool) {
 
 func clusterRole(name string) rbacv1.RoleRef {
 	return rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name}
+}
+
+// The first and last second an RFC 3339 time, as Kubernetes writes one,
+// holds: its year has four digits.
+var (
+	minUnix = time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	maxUnix = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
+)
+
+// representable reports whether a Unix time, if any, is one a Kubernetes
+// object can hold.
+func representable(sec *int64) bool {
+	return sec == nil || (*sec >= minUnix && *sec <= maxUnix)
 }
 
 func unixTime(sec int64) time.Time {
