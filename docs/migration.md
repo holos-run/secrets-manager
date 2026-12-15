@@ -229,6 +229,14 @@ organization, project and holos Secret from the RBAC in force, then sets the
 mode to shadow, where the conversion makes the RBAC follow the rebuilt
 annotations.
 
+Roll the console back with it: apply the console's shadow overlay,
+`config/deploy/console/shadow`, before `--reverse` lowers the mode, then set
+the console's `--authorization-mode` to `shadow`. The kubernetes overlay
+gives the console's ServiceAccount no access to Secrets, so a console that
+follows the marker down to the shadow mode while it still runs with that
+overlay fails every Secret and Namespace call
+([authorization-modes.md](authorization-modes.md#rolling-back)).
+
 It rebuilds from every RoleBinding of a holos role of the Namespace's type to
 a User or Group of a person, whatever its source: migration, creator, default
 sharing, a ScheduledGrant, or a person with kubectl, as RoleBindings are the

@@ -176,6 +176,7 @@ const markerInterval = 10 * time.Second
 func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*authz.Authorizer, error) {
 	ceiling := s.cfg.AuthorizationMode
 	if ceiling == "" || ceiling == authz.ModeAnnotations {
+		authz.RecordMode(authz.ModeAnnotations)
 		return nil, nil
 	}
 	if _, err := authz.ParseMode(string(ceiling)); err != nil {

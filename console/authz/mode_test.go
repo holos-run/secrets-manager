@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -242,4 +244,57 @@ func TestStaticModes(t *testing.T) {
 	if got := nilModes.Mode(); got != ModeAnnotations {
 		t.Errorf("nil Modes: Mode() = %s, want annotations", got)
 	}
+}
+
+// TestModeMetrics asserts that the mode gauge follows the mode, and that the
+// marker's last read time moves on each read that succeeds and on no other.
+func TestModeMetrics(t *testing.T) {
+	ctx := context.Background()
+	wantMode := func(t *testing.T, want Mode) {
+		t.Helper()
+		for _, m := range []Mode{ModeAnnotations, ModeShadow, ModeKubernetes} {
+			v := 0.0
+			if m == want {
+				v = 1
+			}
+			if got := testutil.ToFloat64(modeGauge.WithLabelValues(string(m))); got != v {
+				t.Errorf("secrets_manager_authorization_mode{mode=%q} = %v, want %v", m, got, v)
+			}
+		}
+	}
+
+	m, cs := marker(param("kubernetes"))
+	before := time.Now().Unix()
+	modes, err := NewModes(ctx, ModeKubernetes, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMode(t, ModeKubernetes)
+	read := testutil.ToFloat64(markerReadTime)
+	if read < float64(before) {
+		t.Errorf("last read %v, want at least %v", read, before)
+	}
+
+	if _, err := cs.CoreV1().ConfigMaps(testParam.Namespace).Update(ctx, param("shadow"), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := modes.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantMode(t, ModeShadow)
+
+	markerReadTime.Set(0)
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("unreachable")
+	})
+	if err := modes.Refresh(ctx); err == nil {
+		t.Fatal("Refresh succeeded on an error")
+	}
+	if got := testutil.ToFloat64(markerReadTime); got != 0 {
+		t.Errorf("a failed read set the last read time to %v", got)
+	}
+	wantMode(t, ModeShadow)
+
+	RecordMode(ModeAnnotations)
+	wantMode(t, ModeAnnotations)
 }

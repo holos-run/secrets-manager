@@ -44,6 +44,29 @@ interval, and one that goes up never takes the console past the flag. A read
 that fails keeps the current mode and logs a warning. Each request reads the
 mode once, so a change never applies halfway through one.
 
+Two gauges show the mode a console runs in:
+`secrets_manager_authorization_mode{mode}` is 1 for the current mode and 0
+for the others, and
+`secrets_manager_authorization_mode_last_read_timestamp_seconds` is the
+Unix time of the last read of the marker that succeeded (unset in the
+annotations mode, which reads none). A last read older than a few intervals
+means the console has kept its mode without seeing the marker.
+
+### Rolling back
+
+Each mode needs the console's ServiceAccount RBAC of its overlay,
+`config/deploy/console/<mode>`: the annotations and shadow overlays let the
+ServiceAccount read and write Namespaces and Secrets, and the kubernetes
+overlay only lists Namespaces. Lowering the marker alone takes a console
+deployed with the kubernetes overlay to the shadow or annotations mode
+within 10 seconds, where the annotations handlers call the API as the
+ServiceAccount, which may no longer do so: every Secret and Namespace call
+fails with `PermissionDenied`. To roll back, change the deploy overlay and
+the marker together: apply the overlay of the lower mode first, so the
+ServiceAccount has the rules before the handlers need them, then lower the
+marker and the console's `--authorization-mode`. A rollback from the
+kubernetes mode goes through `migrate --reverse` ([migration.md](migration.md)).
+
 The shadow and kubernetes modes also need:
 
 - `--kubernetes-backend-url`, the https URL of the holos-authenticator
@@ -197,6 +220,8 @@ exactly the rules of the annotations mode.
 | `secrets_manager_authz_shadow_checks_total` | `rpc` | decisions sent to RBAC |
 | `secrets_manager_authz_disagreements_total` | `rpc`, `direction`, `expected` | decisions RBAC would have made otherwise |
 | `secrets_manager_authz_shadow_errors_total` | `rpc` | decisions that could not be compared: no person's client, a failed review, or too many in flight |
+| `secrets_manager_authorization_mode` | `mode` | 1 for the mode the console runs in, 0 for the others (in every mode) |
+| `secrets_manager_authorization_mode_last_read_timestamp_seconds` | | the last read of the mode marker that succeeded |
 
 `direction` is `rbac_allows_more` (the annotations denied, RBAC would allow)
 or `rbac_allows_less` (the annotations allowed, RBAC would deny). Each

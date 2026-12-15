@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -83,6 +85,31 @@ func (m *Marker) Read(ctx context.Context) (Mode, error) {
 	return mode, nil
 }
 
+var (
+	modeGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "secrets_manager_authorization_mode",
+		Help: "The console's current authorization mode: 1 for the mode it runs in, 0 for the others.",
+	}, []string{"mode"})
+
+	markerReadTime = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "secrets_manager_authorization_mode_last_read_timestamp_seconds",
+		Help: "Unix time the console last read the authorization mode marker. Not set in the annotations mode, which reads no marker.",
+	})
+)
+
+// RecordMode sets secrets_manager_authorization_mode to 1 for mode and 0
+// for the other modes. Modes records each mode it takes; the console records
+// the annotations mode, in which it has no Modes, itself.
+func RecordMode(mode Mode) {
+	for _, m := range []Mode{ModeAnnotations, ModeShadow, ModeKubernetes} {
+		v := 0.0
+		if m == mode {
+			v = 1
+		}
+		modeGauge.WithLabelValues(string(m)).Set(v)
+	}
+}
+
 // Modes is the console's authorization mode: the lesser of its ceiling, the
 // --authorization-mode flag, and the marker. A nil *Modes is the annotations
 // mode.
@@ -100,18 +127,25 @@ type Modes struct {
 func NewModes(ctx context.Context, ceiling Mode, marker *Marker) (*Modes, error) {
 	m := &Modes{ceiling: ceiling, marker: marker}
 	if ceiling == ModeAnnotations {
-		m.current.Store(ModeAnnotations)
+		m.set(ModeAnnotations)
 		return m, nil
 	}
 	got, err := marker.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
+	markerReadTime.SetToCurrentTime()
 	if ceiling == ModeKubernetes && got != ModeKubernetes {
 		return nil, fmt.Errorf("--authorization-mode=kubernetes needs the authorization mode of %s to be kubernetes, not %s", marker.Param, got)
 	}
-	m.current.Store(Lesser(ceiling, got))
+	m.set(Lesser(ceiling, got))
 	return m, nil
+}
+
+// set sets the current mode and records it.
+func (m *Modes) set(mode Mode) {
+	m.current.Store(mode)
+	RecordMode(mode)
 }
 
 // StaticModes returns a Modes fixed at mode, which reads no marker. The tests
@@ -145,9 +179,10 @@ func (m *Modes) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	markerReadTime.SetToCurrentTime()
 	next := Lesser(m.ceiling, got)
 	if prev := m.Mode(); prev != next {
-		m.current.Store(next)
+		m.set(next)
 		slog.InfoContext(ctx, "authorization mode changed",
 			slog.String("from", string(prev)),
 			slog.String("to", string(next)),
