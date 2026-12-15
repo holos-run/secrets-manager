@@ -90,6 +90,39 @@ func TestNamespaceCreate(t *testing.T) {
 		requireDenied(t, as(t, alice).Create(ctx, projectNamespace(project, "", alice)), namespaceCreate, "create projects.secrets.holos.run in the organization")
 	})
 
+	for _, key := range []string{"share-users", "share-roles", "default-share-users", "default-share-roles", "owner-bound"} {
+		t.Run(key+" annotation denied at create for a person", func(t *testing.T) {
+			ns := organizationNamespace(uniqueName("org"), alice)
+			ns.Annotations[domain+"/"+key] = `[{"principal":"bob@example.com","role":"owner"}]`
+			requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "not "+domain+"/"+key)
+		})
+	}
+
+	t.Run("display name and description allowed at create", func(t *testing.T) {
+		ns := organizationNamespace(uniqueName("org"), alice)
+		ns.Annotations[domain+"/display-name"] = "ACME"
+		ns.Annotations[domain+"/description"] = "The ACME organization"
+		ns.Annotations["example.com/team"] = "platform"
+		requireAllowed(t, as(t, alice).Create(ctx, ns))
+	})
+
+	t.Run("ownerReference denied at create for a person", func(t *testing.T) {
+		ns := organizationNamespace(uniqueName("org"), alice)
+		ns.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: "v1",
+			Kind:       "ConfigMap",
+			Name:       "example",
+			UID:        "00000000-0000-0000-0000-000000000000",
+		}}
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "ownerReferences or metadata.finalizers")
+	})
+
+	t.Run("finalizer denied at create for a person", func(t *testing.T) {
+		ns := organizationNamespace(uniqueName("org"), alice)
+		ns.Finalizers = []string{"example.com/hold"}
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "ownerReferences or metadata.finalizers")
+	})
+
 	t.Run("console creates a project without a creator", func(t *testing.T) {
 		ns := projectNamespace(uniqueName("web"), "", "")
 		ns.Annotations = nil

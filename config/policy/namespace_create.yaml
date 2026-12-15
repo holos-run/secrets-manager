@@ -16,9 +16,19 @@
 # holos-secrets-manager-namespace-unmanaged checks with no param.
 #
 # An organization or project carries the creator annotation, equal to the
-# user who creates it; the controller binds that user owner. The console's
-# ServiceAccount is exempt: in the annotations and shadow modes it creates
-# Namespaces for people, without a creator annotation, after its own check.
+# user who creates it; the controller binds that user owner. A person sets no
+# other annotation in the metadata domain than the display name and the
+# description, as holos-secrets-manager-namespace-update allows them to
+# change, so no share, default sharing or controller marker annotation is
+# set at create where it could not be set by update; and no ownerReferences
+# or metadata.finalizers, which could have the garbage collector delete the
+# Namespace or hold it in deletion. The console's ServiceAccount is exempt:
+# in the annotations and shadow modes it creates Namespaces for people,
+# without a creator annotation, after its own check.
+#
+# A person here is any user but the console's ServiceAccount and the control
+# plane: system:masters, nodes, kube-system ServiceAccounts and the
+# controller manager, scheduler and API server.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -59,7 +69,31 @@ spec:
       expression: variables.resourceType == 'project'
     - name: organizationNamespace
       expression: params.data.namespacePrefix + params.data.organizationPrefix + variables.organization
+    - name: isControlPlane
+      expression: >-
+        request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
+        request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
+    - name: personAnnotations
+      expression: >-
+        [variables.domain + '/creator', variables.domain + '/display-name', variables.domain + '/description']
+    - name: reservedAnnotations
+      expression: >-
+        variables.annotations.filter(k, k.startsWith(variables.domain + '/') && !(k in variables.personAnnotations))
   validations:
+    - expression: variables.isControlPlane || size(variables.reservedAnnotations) == 0
+      messageExpression: >-
+        'a person may set only the creator, display name and description
+        annotations of the metadata domain on an organization or project
+        Namespace, not ' + variables.reservedAnnotations.join(', ')
+      reason: Forbidden
+    - expression: >-
+        variables.isControlPlane ||
+        (size(object.metadata.?ownerReferences.orValue([])) == 0 &&
+        size(object.metadata.?finalizers.orValue([])) == 0)
+      message: >-
+        a person may not set the ownerReferences or metadata.finalizers of an
+        organization or project Namespace
+      reason: Forbidden
     - expression: >-
         !(variables.isOrganization || variables.isProject) ||
         variables.annotations[?(variables.domain + '/creator')].orValue('') == request.userInfo.username
