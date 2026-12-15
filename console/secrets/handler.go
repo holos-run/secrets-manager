@@ -626,6 +626,7 @@ func (h *Handler) buildSecretMetadata(secret *corev1.Secret, shareUsers, shareRo
 		Accessible: accessible,
 		UserGrants: userGrants,
 		RoleGrants: roleGrants,
+		UserRole:   consolev1.Role(secretRole(claims, activeUsers, activeRoles, projUsers, projRoles)),
 	}
 	if desc := GetDescription(h.k8s.Resolver, secret); desc != "" {
 		md.Description = &desc
@@ -634,6 +635,15 @@ func (h *Handler) buildSecretMetadata(secret *corev1.Secret, shareUsers, shareRo
 		md.Url = &u
 	}
 	return md
+}
+
+// secretRole returns the person's role on a Secret by the share
+// annotations: the higher of their grants on the Secret and their project
+// role, which reaches every Secret of the project (a project owner shares
+// them). Organization grants do not cascade.
+func secretRole(claims *rpc.Claims, secretUsers, secretRoles, projUsers, projRoles map[string]string) rbac.Role {
+	return max(rbac.BestRoleFromGrants(claims.Email, claims.Roles, secretUsers, secretRoles),
+		rbac.BestRoleFromGrants(claims.Email, claims.Roles, projUsers, projRoles))
 }
 
 // annotationGrantsToProto converts []AnnotationGrant to []*consolev1.ShareGrant.

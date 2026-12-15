@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
@@ -3309,6 +3310,53 @@ func TestCreateSecret_RequestGrantsDoNotAuthorize(t *testing.T) {
 			}
 			if len(users) != 1 || users[0].Principal != "mallory@example.com" || users[0].Role != "owner" {
 				t.Errorf("share-users = %v, want the request's grant", users)
+			}
+		})
+	}
+}
+
+func TestSecretRole(t *testing.T) {
+	claims := &rpc.Claims{Email: "alice@example.com", Roles: []string{"dev"}}
+	tests := []struct {
+		name                     string
+		secretUsers, secretRoles map[string]string
+		projUsers, projRoles     map[string]string
+		want                     rbac.Role
+	}{
+		{name: "no grant", want: rbac.RoleUnspecified},
+		{
+			name:        "a grant on the Secret",
+			secretUsers: map[string]string{"alice@example.com": "editor"},
+			want:        rbac.RoleEditor,
+		},
+		{
+			name:        "a role grant on the Secret",
+			secretRoles: map[string]string{"dev": "owner"},
+			want:        rbac.RoleOwner,
+		},
+		{
+			name:        "the project role, when higher",
+			secretUsers: map[string]string{"alice@example.com": "viewer"},
+			projRoles:   map[string]string{"dev": "owner"},
+			want:        rbac.RoleOwner,
+		},
+		{
+			name:        "the Secret's grant, when higher",
+			secretUsers: map[string]string{"alice@example.com": "owner"},
+			projUsers:   map[string]string{"alice@example.com": "viewer"},
+			want:        rbac.RoleOwner,
+		},
+		{
+			name:      "another person's grant",
+			projUsers: map[string]string{"bob@example.com": "owner"},
+			want:      rbac.RoleUnspecified,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := secretRole(claims, tt.secretUsers, tt.secretRoles, tt.projUsers, tt.projRoles)
+			if got != tt.want {
+				t.Errorf("secretRole() = %v, want %v", got, tt.want)
 			}
 		})
 	}
