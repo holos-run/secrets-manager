@@ -23,7 +23,13 @@ configure an external OIDC provider.
 | [docs/user/](docs/user/) | User guide for platform engineers, published at <https://holos.run/docs/secrets-manager/> |
 | [docs/user/authentication.md](docs/user/authentication.md) | OIDC PKCE authentication with embedded Dex or external provider |
 | [docs/spa-authentication.md](docs/spa-authentication.md) | How the React SPA signs in and sends the ID token |
-| [docs/user/rbac.md](docs/user/rbac.md) | Project-level grants, per-secret sharing grants, and permission model |
+| [docs/user/rbac.md](docs/user/rbac.md) | Roles of organizations, projects and secrets in each authorization mode, sharing, and the audit log |
+| [docs/user/authorization-modes.md](docs/user/authorization-modes.md) | The authorization modes, what each needs installed, and every flag and setting |
+| [docs/user/moving-to-kubernetes-rbac.md](docs/user/moving-to-kubernetes-rbac.md) | The checklist to move an install to Kubernetes RBAC, and to roll it back |
+| [docs/user/releases/](docs/user/releases/) | Release notes, one page per tag |
+| [docs/authorization-modes.md](docs/authorization-modes.md) | How the console authorizes in each mode, for contributors |
+| [docs/controller.md](docs/controller.md) | The controller's reconcilers, for contributors |
+| [docs/migration.md](docs/migration.md) | The conversion of annotation grants and `migrate`, for contributors |
 | [docs/user/secrets.md](docs/user/secrets.md) | Secret data model, UI workflows, and consuming secrets in pods |
 | [docs/dev-server.md](docs/dev-server.md) | Two-server development setup (Go backend + Vite dev server) |
 | [docs/user/hostname-configuration.md](docs/user/hostname-configuration.md) | Hostname and port configuration, reverse proxy setup |

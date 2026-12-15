@@ -172,6 +172,14 @@ stays off the site. Keep contributor material, such as code paths and dev
 server steps, out of `docs/user/`. CI runs `go tool docsite check docs/user`,
 which exits 1 on a page the site would refuse.
 
+Release notes live in `docs/user/releases/`, one page per tag, `v0.22.0.md`
+the first; each page's `weight` is 1000 minus ten times the minor version,
+minus the patch version, so the newest sorts first. Add the next release's
+page as its changes merge. The operator's side of the authorization modes is
+`docs/user/authorization-modes.md`, with the table of every flag and param,
+and `docs/user/moving-to-kubernetes-rbac.md`, the checklist; keep them in
+step with the flags, the param and `config/` when those change.
+
 ### UI Architecture
 
 React 19 + TypeScript + Vite 8 app in the `frontend/` directory.

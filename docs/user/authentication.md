@@ -111,6 +111,7 @@ Your external OIDC provider must:
 1. Support PKCE with S256 challenge method
 2. Allow public clients (no client secret)
 3. Have `secrets-manager` registered as a client with redirect URI matching your deployment
+4. For the `shadow` and `kubernetes` [authorization modes](authorization-modes.md), put the `email` and `email_verified` claims in the ID token, and the person's roles in the claim `--roles-claim` names
 
 ### Example: Configuring Dex as External Provider
 
@@ -135,6 +136,8 @@ Why:
 - **Access tokens are opaque to the client.** OAuth 2.0 defines the access token as a credential whose format the client does not interpret ([RFC 6749, Section 1.4](https://datatracker.ietf.org/doc/html/rfc6749#section-1.4)). Its format and claims vary by provider: Dex issues JWT access tokens with the client ID as `aud`, while Keycloak issues access tokens with no `aud` (or `aud: account`) unless an audience mapper is configured.
 - **ID tokens are well defined.** OpenID Connect requires the ID token to be a signed JWT with specified claims, including `iss`, `sub`, `aud` (which must contain the client ID), and `exp`, plus `email` and `groups` when the corresponding scopes are requested ([OpenID Connect Core 1.0, Section 2](https://openid.net/specs/openid-connect-core-1_0.html#IDToken)).
 - **The server verifies an ID token.** It rejects any token whose `aud` does not contain `--client-id`. An access token from Keycloak fails this check, so sending it makes every RPC return `Unauthenticated`. See [SECURITY.md](../../SECURITY.md) for each validation step.
+
+In the `shadow` and `kubernetes` authorization modes the console also passes the ID token on to the Kubernetes API, through the holos-authenticator Backend that `--kubernetes-backend-url` names, which checks it again and calls the API as the person. The console refuses a token with less than 15 seconds left with `Unauthenticated`, so a call never starts with a token that may expire on its way; the console renews its tokens 60 seconds before they expire. In the `kubernetes` mode, with `--require-email-verified` (the default), it also refuses a token whose `email_verified` claim is not `true`.
 
 On token refresh, the console requests the `openid` scope so the provider returns a new ID token with the refreshed tokens. If a provider does not return an ID token on refresh, the console keeps the previous one, which is rejected once its `exp` passes.
 

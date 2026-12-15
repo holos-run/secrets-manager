@@ -9,6 +9,12 @@ mapping), `console/kubeclient` (the person's clients), `console/sharing`
 `kubernetes.go` and `shadow.go` files of `console/secrets`,
 `console/projects` and `console/organizations`.
 
+The operator's side, what each mode needs installed, every flag and param,
+and the checklist to move an install, is published from
+[docs/user/authorization-modes.md](user/authorization-modes.md) and
+[docs/user/moving-to-kubernetes-rbac.md](user/moving-to-kubernetes-rbac.md).
+The decision is [ADR 014](adrs/014-match-kubernetes-rbac.md).
+
 | Mode | Who decides | How the console calls the API |
 |------|-------------|-------------------------------|
 | `annotations` (default) | the share annotations, in the console | as its own ServiceAccount |
