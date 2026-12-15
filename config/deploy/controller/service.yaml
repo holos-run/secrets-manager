@@ -1,4 +1,4 @@
-# The metrics of both replicas, scraped by config/monitoring.
+# The metrics of both replicas, over HTTPS, scraped by config/monitoring.
 apiVersion: v1
 kind: Service
 metadata:
@@ -12,6 +12,6 @@ spec:
     app.kubernetes.io/name: secrets-manager
     app.kubernetes.io/component: controller
   ports:
-    - name: metrics
-      port: 8080
-      targetPort: metrics
+    - name: https
+      port: 8443
+      targetPort: https

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -37,7 +39,10 @@ import (
 type Options struct {
 	Config
 
-	// MetricsBindAddress serves the Prometheus metrics; "0" turns them off.
+	// MetricsBindAddress serves the Prometheus metrics over HTTPS, with a
+	// self-signed certificate, to clients whose bearer token the API server
+	// authenticates and authorizes for get on the /metrics non-resource URL;
+	// "0" turns them off.
 	MetricsBindAddress string
 	// HealthProbeBindAddress serves /healthz and /readyz; "0" turns them off.
 	HealthProbeBindAddress string
@@ -45,6 +50,13 @@ type Options struct {
 	// holder of a Lease in LeaderElectionNamespace.
 	LeaderElection          bool
 	LeaderElectionNamespace string
+}
+
+// disableHTTP2 serves metrics over HTTP/1.1 only, as kubebuilder does, to
+// stay clear of the HTTP/2 Stream Cancellation and Rapid Reset
+// vulnerabilities (CVE-2023-44487, CVE-2023-39325).
+func disableHTTP2(c *tls.Config) {
+	c.NextProtos = []string{"http/1.1"}
 }
 
 // NewScheme returns the scheme of every type the controller reads or writes.
@@ -108,9 +120,14 @@ func cachedObjects() []client.Object {
 // for each type the reconcilers read, and no reconcilers: Setup adds them.
 func NewManager(cfg *rest.Config, o Options) (manager.Manager, error) {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                        NewScheme(),
-		Cache:                         CacheOptions(&o.Config),
-		Metrics:                       metricsserver.Options{BindAddress: o.MetricsBindAddress},
+		Scheme: NewScheme(),
+		Cache:  CacheOptions(&o.Config),
+		Metrics: metricsserver.Options{
+			BindAddress:    o.MetricsBindAddress,
+			SecureServing:  true,
+			FilterProvider: filters.WithAuthenticationAndAuthorization,
+			TLSOpts:        []func(*tls.Config){disableHTTP2},
+		},
 		HealthProbeBindAddress:        o.HealthProbeBindAddress,
 		LeaderElection:                o.LeaderElection,
 		LeaderElectionID:              Name,

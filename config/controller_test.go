@@ -3,6 +3,7 @@ package config_test
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,6 +63,80 @@ func TestControllerDeployment(t *testing.T) {
 		return slices.Contains(r.APIGroups, "coordination.k8s.io") && slices.Contains(r.Resources, "leases")
 	}) {
 		t.Errorf("want Role %s to grant leases in %s", role.Name, d.Namespace)
+	}
+}
+
+// TestControllerMetrics checks the controller serves metrics over HTTPS on
+// the port its Service and the ServiceMonitor scrape with a bearer token, and
+// holds the RBAC to review each scrape's token, and that a ClusterRole grants
+// reading them.
+func TestControllerMetrics(t *testing.T) {
+	dir := filepath.Join("deploy", "controller")
+	d := readObjects[appsv1.Deployment](t, "Deployment", filepath.Join(dir, "deployment.yaml"))[0]
+	c := d.Spec.Template.Spec.Containers[0]
+	var port corev1.ContainerPort
+	for _, p := range c.Ports {
+		if slices.Contains(c.Args, "--metrics-bind-address=:"+strconv.Itoa(int(p.ContainerPort))) {
+			port = p
+		}
+	}
+	if port.Name == "" {
+		t.Fatalf("want a named container port for --metrics-bind-address in %v, got %+v", c.Args, c.Ports)
+	}
+
+	svc := readObjects[corev1.Service](t, "Service", filepath.Join(dir, "service.yaml"))[0]
+	var svcPort string
+	for _, p := range svc.Spec.Ports {
+		if p.TargetPort.String() == port.Name {
+			svcPort = p.Name
+		}
+	}
+	if svcPort == "" {
+		t.Fatalf("want a Service port to target %s, got %+v", port.Name, svc.Spec.Ports)
+	}
+
+	monitors := readObjects[unstructured.Unstructured](t, "ServiceMonitor", filepath.Join("monitoring", "service_monitor.yaml"))
+	if len(monitors) != 1 {
+		t.Fatalf("want one ServiceMonitor, got %d", len(monitors))
+	}
+	endpoints, _, _ := unstructured.NestedSlice(monitors[0].Object, "spec", "endpoints")
+	if len(endpoints) != 1 {
+		t.Fatalf("want one endpoint, got %d", len(endpoints))
+	}
+	ep := endpoints[0].(map[string]any)
+	for field, want := range map[string]any{
+		"port":            svcPort,
+		"scheme":          "https",
+		"bearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+	} {
+		if got := ep[field]; got != want {
+			t.Errorf("ServiceMonitor endpoint %s: got %v, want %v", field, got, want)
+		}
+	}
+	if skip, _, _ := unstructured.NestedBool(ep, "tlsConfig", "insecureSkipVerify"); !skip {
+		t.Errorf("want the ServiceMonitor to skip verifying the self-signed certificate, got %v", ep["tlsConfig"])
+	}
+
+	grants := func(rules []rbacv1.PolicyRule, group, resource, verb string) bool {
+		return slices.ContainsFunc(rules, func(r rbacv1.PolicyRule) bool {
+			return slices.Contains(r.APIGroups, group) && slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, verb)
+		})
+	}
+	role := readObjects[rbacv1.ClusterRole](t, "ClusterRole", filepath.Join(dir, "cluster_role.yaml"))[0]
+	for _, review := range [][2]string{
+		{"authentication.k8s.io", "tokenreviews"},
+		{"authorization.k8s.io", "subjectaccessreviews"},
+	} {
+		if !grants(role.Rules, review[0], review[1], "create") {
+			t.Errorf("want ClusterRole %s to grant create %s.%s", role.Name, review[1], review[0])
+		}
+	}
+
+	readers := readObjects[rbacv1.ClusterRole](t, "ClusterRole", filepath.Join(dir, "metrics_reader_role.yaml"))
+	if len(readers) != 1 || !slices.ContainsFunc(readers[0].Rules, func(r rbacv1.PolicyRule) bool {
+		return slices.Contains(r.NonResourceURLs, "/metrics") && slices.Contains(r.Verbs, "get")
+	}) {
+		t.Errorf("want a ClusterRole that grants get /metrics, got %+v", readers)
 	}
 }
 

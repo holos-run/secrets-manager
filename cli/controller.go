@@ -79,7 +79,7 @@ policy param.`,
 	flags.StringVar(&controllerUser, "controller-user", controller.DefaultControllerUser, "User name of the controller's ServiceAccount, the controllerServiceAccount of the policy param")
 	flags.StringVar(&paramNamespace, "policy-namespace", controller.DefaultParam.Namespace, "Namespace of the policy param ConfigMap")
 	flags.StringVar(&paramName, "policy-param", controller.DefaultParam.Name, "Name of the policy param ConfigMap, which carries the authorization mode")
-	flags.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address to serve Prometheus metrics on; 0 disables them")
+	flags.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address to serve Prometheus metrics on over HTTPS, to clients authorized for get /metrics; 0 disables them")
 	flags.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address to serve /healthz and /readyz on; 0 disables them")
 	flags.BoolVar(&leaderElect, "leader-elect", true, "Run the reconcilers in one replica at a time, by leader election")
 	flags.StringVar(&leaderElectionNamespace, "leader-election-namespace", controller.DefaultParam.Namespace, "Namespace of the leader election Lease")

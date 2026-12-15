@@ -51,8 +51,14 @@ rules:
   # and groups of its creator annotations, still holds each permission the
   # role grants: one SubjectAccessReview for each permission. People hold no
   # bind, so the check is not a review of bind.
+  #
+  # The metrics endpoint also reviews each scrape: a TokenReview of the
+  # bearer token and a SubjectAccessReview of get on /metrics.
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
     verbs: ["create"]
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]

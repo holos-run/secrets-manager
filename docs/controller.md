@@ -103,6 +103,16 @@ RBAC cannot grant list and watch of metadata only: the controller's
 `get` on Secrets. It may `get` the holos ClusterRoles it binds, by name, to
 re-check a ScheduledGrant against the live role.
 
+Each replica serves its metrics on `:8443` over HTTPS, with a self-signed
+certificate, through controller-runtime's authentication and authorization
+filter: a scrape needs a bearer token the API server authenticates (a
+TokenReview) and authorizes for `get` on the `/metrics` non-resource URL (a
+SubjectAccessReview), so the controller's ClusterRole may create both. Bind
+`secrets-manager-controller-metrics-reader` to the ServiceAccount of the
+Prometheus that scrapes it; `config/monitoring` scrapes with that token and
+skips verifying the self-signed certificate. A cert-manager certificate is the
+production choice.
+
 All informers list at start, so the controller reconciles every object when it
 starts or takes the lease, and again at controller-runtime's sync period.
 

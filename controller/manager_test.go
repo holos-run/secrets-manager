@@ -2,9 +2,14 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http"
 	"testing"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -120,5 +125,91 @@ func TestRun(t *testing.T) {
 	})
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(rb), rb); !apierrors.IsNotFound(err) {
 		t.Errorf("want the RoleBinding deleted at expires, got %v", err)
+	}
+}
+
+// TestMetrics runs the manager as the controller's ServiceAccount and checks
+// it serves metrics over HTTPS only to a client the API server authenticates
+// and authorizes for get /metrics, with the RBAC of the deploy base.
+func TestMetrics(t *testing.T) {
+	requireEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	addr := l.Addr().String()
+	must(t, l.Close())
+	m, err := NewManager(controllerConfig(), Options{
+		Config:                 testConfig,
+		MetricsBindAddress:     addr,
+		HealthProbeBindAddress: "0",
+	})
+	must(t, err)
+	done := make(chan error, 1)
+	go func() { done <- m.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("running the manager: %v", err)
+		}
+	})
+
+	// token returns a token of a new ServiceAccount, bound to the
+	// metrics-reader ClusterRole if reader.
+	token := func(t *testing.T, reader bool) string {
+		t.Helper()
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: uniqueName("scraper-")}}
+		must(t, admin.Create(ctx, sa))
+		if reader {
+			must(t, admin.Create(ctx, &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: sa.Name},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "secrets-manager-controller-metrics-reader"},
+				Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: sa.Namespace, Name: sa.Name}},
+			}))
+		}
+		tr := &authenticationv1.TokenRequest{}
+		must(t, admin.SubResource("token").Create(ctx, sa, tr))
+		return tr.Status.Token
+	}
+
+	// The metrics server serves a self-signed certificate.
+	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	scrape := func(ctx context.Context, token string) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+"/metrics", nil)
+		if err != nil {
+			return 0, err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil
+	}
+
+	for name, tc := range map[string]struct {
+		token string
+		want  int
+	}{
+		"no token":         {"", http.StatusUnauthorized},
+		"a token":          {token(t, false), http.StatusForbidden},
+		"a reader's token": {token(t, true), http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Wait for the server, and for the binding to reach the
+			// authorizer's cache.
+			var got int
+			err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+				code, err := scrape(ctx, tc.token)
+				got = code
+				return err == nil && code == tc.want, nil
+			})
+			if err != nil {
+				t.Errorf("want status %d, got %d", tc.want, got)
+			}
+		})
 	}
 }

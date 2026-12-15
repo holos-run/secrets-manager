@@ -1,7 +1,8 @@
 # The controller runs as its own Deployment, from the same image as the
 # console, with the controller subcommand. Two replicas elect a leader with a
 # Lease in this Namespace; only the leader reconciles, and the other takes
-# over when it goes. Both serve metrics from their caches.
+# over when it goes. Both serve metrics from their caches, over HTTPS with a
+# self-signed certificate, to clients that may get /metrics.
 #
 # Run it with the same --namespace-prefix, --organization-prefix,
 # --project-prefix and --metadata-domain as the console, equal to the policy
@@ -46,11 +47,11 @@ spec:
             - controller
             - --leader-elect
             - --leader-election-namespace=secrets-manager
-            - --metrics-bind-address=:8080
+            - --metrics-bind-address=:8443
             - --health-probe-bind-address=:8081
           ports:
-            - name: metrics
-              containerPort: 8080
+            - name: https
+              containerPort: 8443
             - name: probes
               containerPort: 8081
           livenessProbe:
