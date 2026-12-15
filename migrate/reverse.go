@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
@@ -97,7 +98,7 @@ type grantKey struct {
 // kept for the console to show. A principal holds one grant of an
 // annotation: of two, the higher role is kept, then the one that starts
 // first and ends last.
-func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObjectMetadata, bindings []rbacv1.RoleBinding, grants []secretsv1alpha1.ScheduledGrant, now time.Time) *Reversal {
+func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObjectMetadata, roleBindings []rbacv1.RoleBinding, grants []secretsv1alpha1.ScheduledGrant, now time.Time) *Reversal {
 	rv := &Reversal{Namespace: ns.Name}
 	t := c.ResourceType(ns)
 	if t == "" {
@@ -114,8 +115,8 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 				continue
 			}
 			holosSecrets = append(holosSecrets, s)
-			secretOfRole[controller.SecretRoleName(s.Name, controller.SecretViewer)] = s
-			secretOfRole[controller.SecretRoleName(s.Name, controller.SecretEditor)] = s
+			secretOfRole[bindings.SecretRoleName(s.Name, bindings.SecretViewer)] = s
+			secretOfRole[bindings.SecretRoleName(s.Name, bindings.SecretEditor)] = s
 		}
 	}
 
@@ -150,8 +151,8 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 		}
 	}
 
-	for i := range bindings {
-		rb := &bindings[i]
+	for i := range roleBindings {
+		rb := &roleBindings[i]
 		if rb.Namespace != ns.Name || !rb.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -318,7 +319,7 @@ func (c *Converter) roleOf(t string, ref rbacv1.RoleRef, secretOfRole map[string
 		if !ok {
 			return "", "", "a per-secret Role of no holos Secret of a project"
 		}
-		if strings.HasSuffix(ref.Name, "-"+controller.SecretViewer) {
+		if strings.HasSuffix(ref.Name, "-"+bindings.SecretViewer) {
 			return s.Name, "viewer", ""
 		}
 		return s.Name, "editor", ""
@@ -412,7 +413,7 @@ func holosRoleRef(ref rbacv1.RoleRef) bool {
 		return slices.Contains(controller.HolosClusterRoles(), ref.Name)
 	case "Role":
 		return strings.HasPrefix(ref.Name, "holos-secret-") &&
-			(strings.HasSuffix(ref.Name, "-"+controller.SecretViewer) || strings.HasSuffix(ref.Name, "-"+controller.SecretEditor))
+			(strings.HasSuffix(ref.Name, "-"+bindings.SecretViewer) || strings.HasSuffix(ref.Name, "-"+bindings.SecretEditor))
 	}
 	return false
 }

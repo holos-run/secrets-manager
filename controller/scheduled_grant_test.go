@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 )
 
 func TestScheduledGrant(t *testing.T) {
@@ -171,7 +172,7 @@ func TestScheduledGrant(t *testing.T) {
 			t.Fatalf("reconcile roles: %v", err)
 		}
 		var role rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: SecretRoleName("db", SecretEditor)}, &role))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: bindings.SecretRoleName("db", bindings.SecretEditor)}, &role))
 		synced(t, &role)
 
 		sg := schedule(t, f.projectNamespace, "Role", role.Name, now.Add(-time.Minute), nil)
@@ -281,7 +282,7 @@ func TestScheduledGrant(t *testing.T) {
 				sg.Spec.RoleRef.Name = "holos-project-owner"
 			}},
 			"a per-secret Role in an organization": {f.orgNamespace, "holos-org-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
-				sg.Spec.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: SecretRoleName("db", SecretViewer)}
+				sg.Spec.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName("db", bindings.SecretViewer)}
 			}},
 			"a role that is not a holos role": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
 				sg.Spec.RoleRef.Name = "cluster-admin"

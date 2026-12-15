@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
 )
@@ -18,15 +19,15 @@ import (
 // liveOf returns the objects of a conversion as the API server holds them,
 // with ScheduledGrants not yet written.
 func liveOf(objs *Objects) ([]rbacv1.RoleBinding, []secretsv1alpha1.ScheduledGrant) {
-	var bindings []rbacv1.RoleBinding
+	var roleBindings []rbacv1.RoleBinding
 	for _, rb := range objs.RoleBindings {
-		bindings = append(bindings, *rb.DeepCopy())
+		roleBindings = append(roleBindings, *rb.DeepCopy())
 	}
 	var grants []secretsv1alpha1.ScheduledGrant
 	for _, sg := range objs.ScheduledGrants {
 		grants = append(grants, *sg.DeepCopy())
 	}
-	return bindings, grants
+	return roleBindings, grants
 }
 
 // newValue returns the new value of an annotation of an object of a
@@ -72,17 +73,17 @@ func TestReverse(t *testing.T) {
 	ns := namespace("holos-prj-api", "project", shares(t, projectUsers, []secrets.AnnotationGrant{{Principal: "dev", Role: "editor"}}))
 	db := secretMeta(ns.Name, "db", shares(t, secretUsers, nil))
 	secretList := []metav1.PartialObjectMetadata{db}
-	bindings, grants := liveOf(c.Convert(ns, secretList, now))
+	roleBindings, grants := liveOf(c.Convert(ns, secretList, now))
 
 	t.Run("gives back the annotations it converted", func(t *testing.T) {
-		rv := c.Reverse(ns, secretList, bindings, grants, now)
+		rv := c.Reverse(ns, secretList, roleBindings, grants, now)
 		if len(rv.Changes) != 0 {
 			t.Errorf("want no change, got %+v", rv.Changes)
 		}
 	})
 
 	t.Run("removes a grant revoked in RBAC", func(t *testing.T) {
-		kept := slices.DeleteFunc(slices.Clone(bindings), func(rb rbacv1.RoleBinding) bool {
+		kept := slices.DeleteFunc(slices.Clone(roleBindings), func(rb rbacv1.RoleBinding) bool {
 			return rb.Subjects[0].Name == "oidc:alice@example.com"
 		})
 		rv := c.Reverse(ns, secretList, kept, grants, now)
@@ -99,7 +100,7 @@ func TestReverse(t *testing.T) {
 	})
 
 	t.Run("adds the grants made in RBAC, of every source", func(t *testing.T) {
-		live := append(slices.Clone(bindings),
+		live := append(slices.Clone(roleBindings),
 			rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "frank", Annotations: map[string]string{
 					domain + "/expires": now.Add(2 * time.Hour).Format(time.RFC3339),
@@ -111,7 +112,7 @@ func TestReverse(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ops", Annotations: map[string]string{
 					domain + "/source": controller.SourceDefaultSharing,
 				}},
-				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: controller.SecretRoleName("db", controller.SecretViewer)},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName("db", bindings.SecretViewer)},
 				Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:ops"}},
 			},
 		)
@@ -162,7 +163,7 @@ func TestReverse(t *testing.T) {
 		forged.Name = "ivan"
 		forged.Annotations[domain+"/source"] = controller.SourceMigration
 		forged.Spec.Subject.Name = "oidc:ivan@example.com"
-		rv := c.Reverse(ns, secretList, bindings, append(slices.Clone(grants), person, forged), now)
+		rv := c.Reverse(ns, secretList, roleBindings, append(slices.Clone(grants), person, forged), now)
 		if len(rv.Changes) != 0 {
 			t.Errorf("want no change, got %+v", rv.Changes)
 		}
@@ -174,7 +175,7 @@ func TestReverse(t *testing.T) {
 	})
 
 	t.Run("keeps a Secret owner, and a lowered project role", func(t *testing.T) {
-		live := slices.Clone(bindings)
+		live := slices.Clone(roleBindings)
 		for i := range live {
 			if live[i].Subjects[0].Name == "oidc:alice@example.com" {
 				live[i] = *live[i].DeepCopy()
@@ -213,7 +214,7 @@ func TestReverse(t *testing.T) {
 			},
 			{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "orphan"},
-				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: controller.SecretRoleName("old", controller.SecretViewer)},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName("old", bindings.SecretViewer)},
 				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
 			},
 			{

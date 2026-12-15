@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/projects"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
@@ -92,7 +92,7 @@ func (r *DefaultSharingReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// written it for this Secret there is nothing to do; its change requeues
 	// the Secret.
 	var role rbacv1.Role
-	key := client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName(secret.Name, SecretViewer)}
+	key := client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName(secret.Name, bindings.SecretViewer)}
 	if err := r.Client.Get(ctx, key, &role); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -173,7 +173,7 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 		{rbacv1.GroupKind, secrets.DeduplicateGrants(roles)},
 	} {
 		for _, g := range set.grants {
-			tier := secretTier(g.Role)
+			tier := bindings.SecretTier(g.Role)
 			switch {
 			case tier == "":
 				r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidDefaultSharing", "DefaultSharing",
@@ -188,16 +188,16 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 			}
 
 			subject := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: set.kind, Name: r.SubjectPrefix + g.Principal}
-			role := SecretRoleName(secret.Name, tier)
+			role := bindings.SecretRoleName(secret.Name, tier)
 			rb := &rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: secret.Namespace,
-					Name:      secretBindingName(role, subject),
+					Name:      bindings.SecretBindingName(role, subject),
 					Annotations: map[string]string{
 						r.GrantedByAnnotation(): r.ControllerUser,
 						r.SourceAnnotation():    SourceDefaultSharing,
 					},
-					OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(secret, false)},
+					OwnerReferences: []metav1.OwnerReference{bindings.SecretOwnerReference(secret.Name, secret.UID, false)},
 				},
 				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
 				Subjects: []rbacv1.Subject{subject},
@@ -216,18 +216,6 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 		}
 	}
 	return nil
-}
-
-// secretTier returns the per-secret Role tier of a console role name.
-func secretTier(role string) string {
-	switch strings.ToLower(role) {
-	case "viewer":
-		return SecretViewer
-	case "editor", "owner":
-		return SecretEditor
-	default:
-		return ""
-	}
 }
 
 // DefaultSharingSinceReconciler stamps each project Namespace, once, with the

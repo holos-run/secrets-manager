@@ -13,6 +13,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/secrets"
 )
 
@@ -47,7 +48,7 @@ func TestDefaultSharing(t *testing.T) {
 			t.Fatalf("reconcile roles: %v", err)
 		}
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: SecretRoleName(secret.GetName(), SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: bindings.SecretRoleName(secret.GetName(), bindings.SecretViewer)}, &viewer))
 		synced(t, &viewer)
 		if _, err := r.Reconcile(ctx, request(secret)); err != nil {
 			t.Fatalf("reconcile default sharing: %v", err)
@@ -85,7 +86,7 @@ func TestDefaultSharing(t *testing.T) {
 	requireMarked := func(t *testing.T, secret client.Object) {
 		t.Helper()
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: SecretRoleName(secret.GetName(), SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: bindings.SecretRoleName(secret.GetName(), bindings.SecretViewer)}, &viewer))
 		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.GetUID()) {
 			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
 		}
@@ -93,7 +94,7 @@ func TestDefaultSharing(t *testing.T) {
 
 	requireBinding := func(t *testing.T, secret *metav1.PartialObjectMetadata, tier, kind, name string) *rbacv1.RoleBinding {
 		t.Helper()
-		role := SecretRoleName(secret.Name, tier)
+		role := bindings.SecretRoleName(secret.Name, tier)
 		for _, rb := range bindingsTo(t, secret.Namespace, "Role", role) {
 			if !hasSubject(&rb, kind, name) {
 				continue
@@ -115,8 +116,8 @@ func TestDefaultSharing(t *testing.T) {
 
 	requireUnbound := func(t *testing.T, secret *metav1.PartialObjectMetadata, name string) {
 		t.Helper()
-		for _, tier := range []string{SecretViewer, SecretEditor} {
-			for _, rb := range bindingsTo(t, secret.Namespace, "Role", SecretRoleName(secret.Name, tier)) {
+		for _, tier := range []string{bindings.SecretViewer, bindings.SecretEditor} {
+			for _, rb := range bindingsTo(t, secret.Namespace, "Role", bindings.SecretRoleName(secret.Name, tier)) {
 				for _, s := range rb.Subjects {
 					if s.Name == name {
 						t.Errorf("want %s not bound, got %s", name, rb.Name)
@@ -139,17 +140,17 @@ func TestDefaultSharing(t *testing.T) {
 			[]secrets.AnnotationGrant{{Principal: "dev-team", Role: "editor"}})
 		secret := newSharedSecret(t, f.projectNamespace)
 
-		requireBinding(t, secret, SecretViewer, rbacv1.UserKind, "oidc:carol@example.com")
-		dave := requireBinding(t, secret, SecretEditor, rbacv1.UserKind, "oidc:dave@example.com")
+		requireBinding(t, secret, bindings.SecretViewer, rbacv1.UserKind, "oidc:carol@example.com")
+		dave := requireBinding(t, secret, bindings.SecretEditor, rbacv1.UserKind, "oidc:dave@example.com")
 		if want := time.Unix(future, 0).UTC().Format(time.RFC3339); dave.Annotations[domain+"/expires"] != want {
 			t.Errorf("expires: got %q, want %q", dave.Annotations[domain+"/expires"], want)
 		}
-		requireBinding(t, secret, SecretEditor, rbacv1.GroupKind, "oidc:dev-team")
+		requireBinding(t, secret, bindings.SecretEditor, rbacv1.GroupKind, "oidc:dev-team")
 		requireUnbound(t, secret, "oidc:erin@example.com")
 		requireUnbound(t, secret, "oidc:frank@example.com")
 
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &viewer))
 		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.UID) {
 			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
 		}
@@ -159,11 +160,11 @@ func TestDefaultSharing(t *testing.T) {
 		f := newFixture(t)
 		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
 		secret := newSharedSecret(t, f.projectNamespace)
-		rb := requireBinding(t, secret, SecretViewer, rbacv1.UserKind, "oidc:carol@example.com")
+		rb := requireBinding(t, secret, bindings.SecretViewer, rbacv1.UserKind, "oidc:carol@example.com")
 		must(t, as(t, alice).Delete(ctx, rb))
 
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &viewer))
 		synced(t, &viewer)
 		if _, err := r.Reconcile(ctx, request(secret)); err != nil {
 			t.Fatalf("reconcile: %v", err)
@@ -183,7 +184,7 @@ func TestDefaultSharing(t *testing.T) {
 			t.Fatalf("reconcile roles: %v", err)
 		}
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &viewer))
 		synced(t, &viewer)
 
 		// The default grant of an earlier Secret of the same name, which the
@@ -194,8 +195,8 @@ func TestDefaultSharing(t *testing.T) {
 		stale := &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace:       secret.Namespace,
-				Name:            secretBindingName(viewer.Name, subject),
-				OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(earlier, false)},
+				Name:            bindings.SecretBindingName(viewer.Name, subject),
+				OwnerReferences: []metav1.OwnerReference{bindings.SecretOwnerReference(earlier.Name, earlier.UID, false)},
 			},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: viewer.Name},
 			Subjects: []rbacv1.Subject{subject},
@@ -216,7 +217,7 @@ func TestDefaultSharing(t *testing.T) {
 		if _, err := r.Reconcile(ctx, request(secret)); err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
-		requireBinding(t, secret, SecretViewer, rbacv1.UserKind, carol)
+		requireBinding(t, secret, bindings.SecretViewer, rbacv1.UserKind, carol)
 		must(t, admin.Get(ctx, client.ObjectKeyFromObject(&viewer), &viewer))
 		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.UID) {
 			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
@@ -240,7 +241,7 @@ func TestDefaultSharing(t *testing.T) {
 		stamp(t, f.projectNamespace, now.Add(-time.Minute))
 		secret := labelled(t, f.projectNamespace)
 		reconcileSharing(t, secret)
-		requireBinding(t, secretMetadataOf(secret), SecretViewer, rbacv1.UserKind, carol)
+		requireBinding(t, secretMetadataOf(secret), bindings.SecretViewer, rbacv1.UserKind, carol)
 		requireMarked(t, secret)
 	})
 
@@ -251,14 +252,14 @@ func TestDefaultSharing(t *testing.T) {
 		reconcileSharing(t, secret)
 		requireUnbound(t, secret, carol)
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &viewer))
 		if got := viewer.Annotations[domain+"/default-sharing"]; got != "" {
 			t.Fatalf("want the viewer Role not marked before the project is stamped, got %q", got)
 		}
 
 		stamp(t, f.projectNamespace, now.Add(-time.Minute))
 		reconcileSharing(t, secret)
-		requireBinding(t, secret, SecretViewer, rbacv1.UserKind, carol)
+		requireBinding(t, secret, bindings.SecretViewer, rbacv1.UserKind, carol)
 		requireMarked(t, secret)
 	})
 
@@ -270,7 +271,7 @@ func TestDefaultSharing(t *testing.T) {
 		requireUnbound(t, secret, "oidc:carol@example.com")
 
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &viewer))
 		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.UID) {
 			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
 		}

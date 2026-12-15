@@ -11,11 +11,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
@@ -65,7 +65,7 @@ func (r *SecretRoleReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.ownBindings(ctx, secret); err != nil {
 		return ctrl.Result{}, err
 	}
-	for _, tier := range []string{SecretViewer, SecretEditor} {
+	for _, tier := range []string{bindings.SecretViewer, bindings.SecretEditor} {
 		if err := r.ensureRole(ctx, secret, tier); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -117,16 +117,16 @@ func (r *SecretRoleReconciler) ensureRole(ctx context.Context, secret *metav1.Pa
 // Secret, as the SecretRoleReconciler writes it.
 func (c *Config) SecretRole(secret *metav1.PartialObjectMetadata, tier string) *rbacv1.Role {
 	verbs := []string{"get"}
-	if tier == SecretEditor {
+	if tier == bindings.SecretEditor {
 		verbs = []string{"get", "update", "patch"}
 	}
 	return &rbacv1.Role{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:       secret.Namespace,
-			Name:            SecretRoleName(secret.Name, tier),
+			Name:            bindings.SecretRoleName(secret.Name, tier),
 			Labels:          map[string]string{c.Resolver.ManagedByLabel(): c.Resolver.ManagedByValue()},
 			Annotations:     map[string]string{c.SecretAnnotation(): secret.Name},
-			OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(secret, true)},
+			OwnerReferences: []metav1.OwnerReference{bindings.SecretOwnerReference(secret.Name, secret.UID, true)},
 		},
 		Rules: []rbacv1.PolicyRule{{
 			APIGroups:     []string{""},
@@ -142,15 +142,15 @@ func (c *Config) SecretRole(secret *metav1.PartialObjectMetadata, tier string) *
 func (r *SecretRoleReconciler) ownBindings(ctx context.Context, secret *metav1.PartialObjectMetadata) error {
 	logger := log.FromContext(ctx)
 	roles := map[string]bool{
-		SecretRoleName(secret.Name, SecretViewer): true,
-		SecretRoleName(secret.Name, SecretEditor): true,
+		bindings.SecretRoleName(secret.Name, bindings.SecretViewer): true,
+		bindings.SecretRoleName(secret.Name, bindings.SecretEditor): true,
 	}
-	var bindings rbacv1.RoleBindingList
-	if err := r.Client.List(ctx, &bindings, client.InNamespace(secret.Namespace)); err != nil {
+	var list rbacv1.RoleBindingList
+	if err := r.Client.List(ctx, &list, client.InNamespace(secret.Namespace)); err != nil {
 		return err
 	}
-	for i := range bindings.Items {
-		rb := &bindings.Items[i]
+	for i := range list.Items {
+		rb := &list.Items[i]
 		if rb.RoleRef.APIGroup != rbacv1.GroupName || rb.RoleRef.Kind != "Role" ||
 			!roles[rb.RoleRef.Name] || !rb.DeletionTimestamp.IsZero() {
 			continue
@@ -169,7 +169,7 @@ func (r *SecretRoleReconciler) ownBindings(ctx context.Context, secret *metav1.P
 				"deleted: written for an earlier Secret %s", secret.Name)
 		default:
 			patch := client.MergeFromWithOptions(rb.DeepCopy(), client.MergeFromWithOptimisticLock{})
-			rb.OwnerReferences = append(rb.OwnerReferences, SecretOwnerReference(secret, false))
+			rb.OwnerReferences = append(rb.OwnerReferences, bindings.SecretOwnerReference(secret.Name, secret.UID, false))
 			if err := r.Client.Patch(ctx, rb, patch); err != nil {
 				return fmt.Errorf("setting the owner of RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
 			}
@@ -204,23 +204,6 @@ func SecretMetadata() *metav1.PartialObjectMetadata {
 	m := &metav1.PartialObjectMetadata{}
 	m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 	return m
-}
-
-// SecretOwnerReference returns an ownerReference to a Secret. It never blocks
-// the Secret's deletion: blocking needs update on the Secret's finalizers,
-// which the controller does not hold, and a Secret must be deletable.
-func SecretOwnerReference(secret *metav1.PartialObjectMetadata, controller bool) metav1.OwnerReference {
-	ref := metav1.OwnerReference{
-		APIVersion:         "v1",
-		Kind:               "Secret",
-		Name:               secret.Name,
-		UID:                secret.UID,
-		BlockOwnerDeletion: ptr.To(false),
-	}
-	if controller {
-		ref.Controller = ptr.To(true)
-	}
-	return ref
 }
 
 // secretOwner returns the ownerReference to the Secret of a name, or nil.

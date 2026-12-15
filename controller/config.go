@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -11,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
@@ -171,7 +171,7 @@ func (c *Config) namespaceType(ctx context.Context, r client.Reader, name string
 // groups of people, of the authenticator, which the admission policies let
 // people name.
 func (c *Config) IsPerson(user string) bool {
-	return strings.HasPrefix(user, c.SubjectPrefix) && !strings.HasPrefix(user, "system:")
+	return bindings.IsPerson(c.SubjectPrefix, user)
 }
 
 // holosClusterRoles are the ClusterRoles the controller binds, as the
@@ -195,7 +195,7 @@ func isHolosRole(ref rbacv1.RoleRef) bool {
 	case "ClusterRole":
 		return slices.Contains(holosClusterRoles, ref.Name)
 	case "Role":
-		return secretRoleNamePattern.MatchString(ref.Name)
+		return bindings.SecretRoleNamePattern.MatchString(ref.Name)
 	}
 	return false
 }

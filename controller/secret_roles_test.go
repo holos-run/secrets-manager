@@ -11,18 +11,20 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/holos-run/secrets-manager/console/bindings"
 )
 
 func TestSecretRoleName(t *testing.T) {
 	for _, name := range []string{"db", "a.b.c", "x" + string(make([]byte, 252))} {
-		for _, tier := range []string{SecretViewer, SecretEditor} {
-			got := SecretRoleName(name, tier)
-			if !secretRoleNamePattern.MatchString(got) {
-				t.Errorf("SecretRoleName(%q, %q) = %q does not match %s", name, tier, got, secretRoleNamePattern)
+		for _, tier := range []string{bindings.SecretViewer, bindings.SecretEditor} {
+			got := bindings.SecretRoleName(name, tier)
+			if !bindings.SecretRoleNamePattern.MatchString(got) {
+				t.Errorf("bindings.SecretRoleName(%q, %q) = %q does not match %s", name, tier, got, bindings.SecretRoleNamePattern)
 			}
 		}
 	}
-	if SecretRoleName("db", SecretViewer) == SecretRoleName("db2", SecretViewer) {
+	if bindings.SecretRoleName("db", bindings.SecretViewer) == bindings.SecretRoleName("db2", bindings.SecretViewer) {
 		t.Error("two Secrets share a Role name")
 	}
 }
@@ -42,7 +44,7 @@ func TestSecretRoles(t *testing.T) {
 	requireRole := func(t *testing.T, secret *metav1.PartialObjectMetadata, tier string, verbs ...string) *rbacv1.Role {
 		t.Helper()
 		var role rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName(secret.Name, tier)}, &role))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName(secret.Name, tier)}, &role))
 		want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{secret.Name}, Verbs: verbs}}
 		if !slices.EqualFunc(role.Rules, want, func(a, b rbacv1.PolicyRule) bool {
 			return slices.Equal(a.APIGroups, b.APIGroups) && slices.Equal(a.Resources, b.Resources) &&
@@ -77,12 +79,12 @@ func TestSecretRoles(t *testing.T) {
 		f := newFixture(t)
 		secret := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, secret)
-		requireRole(t, secret, SecretViewer, "get")
-		requireRole(t, secret, SecretEditor, "get", "update", "patch")
+		requireRole(t, secret, bindings.SecretViewer, "get")
+		requireRole(t, secret, bindings.SecretEditor, "get", "update", "patch")
 
 		// The Roles grant what they say: carol bound to the viewer Role may
 		// get the Secret.
-		share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), carol)
+		share(t, f.projectNamespace, bindings.SecretRoleName("db", bindings.SecretViewer), carol)
 		var s corev1.Secret
 		must(t, as(t, carol).Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: "db"}, &s))
 	})
@@ -91,13 +93,13 @@ func TestSecretRoles(t *testing.T) {
 		f := newFixture(t)
 		secret := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, secret)
-		role := requireRole(t, secret, SecretViewer, "get")
+		role := requireRole(t, secret, bindings.SecretViewer, "get")
 		role.OwnerReferences = nil
 		role.Rules[0].Verbs = []string{"get", "update"}
 		must(t, admin.Update(ctx, role))
 		synced(t, role)
 		reconcile(t, secret)
-		requireRole(t, secret, SecretViewer, "get")
+		requireRole(t, secret, bindings.SecretViewer, "get")
 	})
 
 	t.Run("owns the RoleBindings to its Roles", func(t *testing.T) {
@@ -105,7 +107,7 @@ func TestSecretRoles(t *testing.T) {
 		secret := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, secret)
 		nextSecond(secret)
-		rb := share(t, f.projectNamespace, SecretRoleName("db", SecretEditor), carol)
+		rb := share(t, f.projectNamespace, bindings.SecretRoleName("db", bindings.SecretEditor), carol)
 		reconcile(t, secret)
 
 		must(t, admin.Get(ctx, client.ObjectKeyFromObject(rb), rb))
@@ -120,13 +122,13 @@ func TestSecretRoles(t *testing.T) {
 		old := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, old)
 		nextSecond(old)
-		owned := share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), carol)
+		owned := share(t, f.projectNamespace, bindings.SecretRoleName("db", bindings.SecretViewer), carol)
 		reconcile(t, old)
 
 		must(t, as(t, alice).Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "db"}}))
 		gone(t, old)
 		// A binding written while there is no Secret, before the new one.
-		orphan := share(t, f.projectNamespace, SecretRoleName("db", SecretEditor), bob)
+		orphan := share(t, f.projectNamespace, bindings.SecretRoleName("db", bindings.SecretEditor), bob)
 		nextSecond(orphan)
 
 		// There is no garbage collector in envtest: the old Roles and the
@@ -136,11 +138,11 @@ func TestSecretRoles(t *testing.T) {
 		// A binding of the same second as the Secret may be older than it,
 		// so only one of a later second is a share of this Secret.
 		nextSecond(secret)
-		later := share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), bob)
+		later := share(t, f.projectNamespace, bindings.SecretRoleName("db", bindings.SecretViewer), bob)
 		reconcile(t, secret)
 
-		requireRole(t, secret, SecretViewer, "get")
-		requireRole(t, secret, SecretEditor, "get", "update", "patch")
+		requireRole(t, secret, bindings.SecretViewer, "get")
+		requireRole(t, secret, bindings.SecretEditor, "get", "update", "patch")
 		for _, rb := range []*rbacv1.RoleBinding{owned, orphan} {
 			err := admin.Get(ctx, client.ObjectKeyFromObject(rb), &rbacv1.RoleBinding{})
 			if !apierrors.IsNotFound(err) {
@@ -161,7 +163,7 @@ func TestSecretRoles(t *testing.T) {
 			name := uniqueName("db")
 			orphan := &rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: uniqueName("share-")},
-				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: SecretRoleName(name, SecretViewer)},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName(name, bindings.SecretViewer)},
 				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: bob}},
 			}
 			must(t, admin.Create(ctx, orphan))
@@ -185,7 +187,7 @@ func TestSecretRoles(t *testing.T) {
 		old := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, old)
 		nextSecond(old)
-		owned := share(t, f.projectNamespace, SecretRoleName("db", SecretViewer), carol)
+		owned := share(t, f.projectNamespace, bindings.SecretRoleName("db", bindings.SecretViewer), carol)
 		reconcile(t, old)
 		must(t, admin.Get(ctx, client.ObjectKeyFromObject(owned), owned))
 		synced(t, owned)
@@ -198,16 +200,16 @@ func TestSecretRoles(t *testing.T) {
 		if _, err := refused.Reconcile(ctx, request(secret)); err == nil {
 			t.Fatal("want an error when the binding of the earlier Secret cannot be deleted")
 		}
-		for _, tier := range []string{SecretViewer, SecretEditor} {
+		for _, tier := range []string{bindings.SecretViewer, bindings.SecretEditor} {
 			var role rbacv1.Role
-			must(t, admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: SecretRoleName("db", tier)}, &role))
+			must(t, admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: bindings.SecretRoleName("db", tier)}, &role))
 			if owner := secretOwner(role.OwnerReferences, "db"); owner == nil || owner.UID != old.UID {
 				t.Errorf("want %s owned by the earlier Secret while its bindings remain, got %+v", role.Name, role.OwnerReferences)
 			}
 		}
 
 		reconcile(t, secret)
-		requireRole(t, secret, SecretViewer, "get")
+		requireRole(t, secret, bindings.SecretViewer, "get")
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(owned), &rbacv1.RoleBinding{}); !apierrors.IsNotFound(err) {
 			t.Errorf("want the binding of the earlier Secret deleted, got %v", err)
 		}
@@ -218,10 +220,10 @@ func TestSecretRoles(t *testing.T) {
 		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "plain"}}
 		must(t, as(t, alice).Create(ctx, s))
 		reconcile(t, s)
-		if got := bindingsTo(t, f.projectNamespace, "Role", SecretRoleName("plain", SecretViewer)); len(got) != 0 {
+		if got := bindingsTo(t, f.projectNamespace, "Role", bindings.SecretRoleName("plain", bindings.SecretViewer)); len(got) != 0 {
 			t.Errorf("want no bindings, got %v", got)
 		}
-		err := admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: SecretRoleName("plain", SecretViewer)}, &rbacv1.Role{})
+		err := admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: bindings.SecretRoleName("plain", bindings.SecretViewer)}, &rbacv1.Role{})
 		if !apierrors.IsNotFound(err) {
 			t.Errorf("want no Role, got %v", err)
 		}
@@ -239,7 +241,7 @@ func TestSecretRoles(t *testing.T) {
 		m.ObjectMeta = secret.ObjectMeta
 		synced(t, m)
 		reconcile(t, secret)
-		err := admin.Get(ctx, client.ObjectKey{Namespace: f.orgNamespace, Name: SecretRoleName("db", SecretViewer)}, &rbacv1.Role{})
+		err := admin.Get(ctx, client.ObjectKey{Namespace: f.orgNamespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &rbacv1.Role{})
 		if !apierrors.IsNotFound(err) {
 			t.Errorf("want no Role, got %v", err)
 		}
@@ -250,7 +252,7 @@ func TestSecretRoles(t *testing.T) {
 		f := newFixture(t)
 		secret := newSecret(t, alice, f.projectNamespace, "db")
 		reconcile(t, secret)
-		err := admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: SecretRoleName("db", SecretViewer)}, &rbacv1.Role{})
+		err := admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &rbacv1.Role{})
 		if !apierrors.IsNotFound(err) {
 			t.Errorf("want no Role, got %v", err)
 		}

@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 )
 
 // TestRun runs the whole controller, as its ServiceAccount, with leader
@@ -89,9 +90,9 @@ func TestRun(t *testing.T) {
 		}}
 		return as(t, alice).Create(ctx, s) == nil, nil
 	})
-	for _, tier := range []string{SecretViewer, SecretEditor} {
+	for _, tier := range []string{bindings.SecretViewer, bindings.SecretEditor} {
 		eventually(t, "the "+tier+" Role", exists(&rbacv1.Role{
-			ObjectMeta: metav1.ObjectMeta{Namespace: project.Name, Name: SecretRoleName("db", tier)},
+			ObjectMeta: metav1.ObjectMeta{Namespace: project.Name, Name: bindings.SecretRoleName("db", tier)},
 		}))
 	}
 
@@ -108,7 +109,7 @@ func TestRun(t *testing.T) {
 		},
 		Spec: secretsv1alpha1.ScheduledGrantSpec{
 			Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol},
-			RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: SecretRoleName("db", SecretViewer)},
+			RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName("db", bindings.SecretViewer)},
 			NotBefore: metav1.NewTime(time.Now()),
 			Expires:   &expires,
 		},

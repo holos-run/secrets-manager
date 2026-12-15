@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
@@ -227,7 +228,7 @@ func (r *SecretRoleReconciler) SetupWithManager(mgr manager.Manager) error {
 // secretOfBinding maps a RoleBinding of a per-secret Role to its Secret.
 func (r *SecretRoleReconciler) secretOfBinding(ctx context.Context, obj client.Object) []reconcile.Request {
 	rb, ok := obj.(*rbacv1.RoleBinding)
-	if !ok || rb.RoleRef.Kind != "Role" || !secretRoleNamePattern.MatchString(rb.RoleRef.Name) {
+	if !ok || rb.RoleRef.Kind != "Role" || !bindings.SecretRoleNamePattern.MatchString(rb.RoleRef.Name) {
 		return nil
 	}
 	var role rbacv1.Role
