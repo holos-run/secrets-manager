@@ -1,0 +1,534 @@
+package migrate
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/resolver"
+	"github.com/holos-run/secrets-manager/console/secrets"
+	"github.com/holos-run/secrets-manager/controller"
+)
+
+// Removed is the action of an annotation grant Reverse removes: no
+// RoleBinding or ScheduledGrant carries it, so it was revoked after the move
+// to RBAC, or never converted.
+const Removed Action = "removed"
+
+// AnnotationChange is a change of the share annotations of a Namespace or a
+// Secret.
+type AnnotationChange struct {
+	// Kind is Namespace or Secret.
+	Kind            string
+	Namespace       string
+	Name            string
+	ResourceVersion string
+	// Keys are the annotations that change, by key.
+	Keys []KeyChange
+}
+
+// Object returns the kind and name of the object, as a Finding names it.
+func (c *AnnotationChange) Object() string {
+	if c.Kind == "Namespace" {
+		return "Namespace " + c.Name
+	}
+	return "Secret " + c.Namespace + "/" + c.Name
+}
+
+// KeyChange is the change of one annotation.
+type KeyChange struct {
+	Key string
+	// Old is the value before, if Had.
+	Old string
+	Had bool
+	New string
+}
+
+// Reversal is what Reverse rebuilds of the annotations of a Namespace and
+// its Secrets.
+type Reversal struct {
+	Namespace string
+	Changes   []AnnotationChange
+	Findings  []Finding
+}
+
+// grantKey names a principal in one share annotation of one object.
+type grantKey struct {
+	secret, annotation, principal string
+}
+
+// Reverse rebuilds the share annotations of an organization or project
+// Namespace, and of the holos Secrets of a project, from the grants in force
+// in RBAC at now: every RoleBinding of a holos role of the Namespace's type
+// to a User or Group of a person, whatever its source, and every
+// ScheduledGrant not yet written, final or past its expiry. Grants a person
+// made in the kubernetes mode survive a rollback, and so does a ScheduledGrant
+// still to start, with its nbf. A grant in the annotations that RBAC no
+// longer holds is removed, so a rollback never grants again what was revoked
+// after the move.
+//
+// A grant of the annotations that RBAC holds as it is converted is kept as
+// it was written, with its case and its nbf: a Secret owner, narrowed to the
+// editor Role, stays an owner. An expired grant, which grants nothing, is
+// kept for the console to show. A principal holds one grant of an
+// annotation: of two, the higher role is kept, then the one that starts
+// first and ends last.
+func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObjectMetadata, bindings []rbacv1.RoleBinding, grants []secretsv1alpha1.ScheduledGrant, now time.Time) *Reversal {
+	rv := &Reversal{Namespace: ns.Name}
+	t := c.ResourceType(ns)
+	if t == "" {
+		return rv
+	}
+
+	secretOfRole := map[string]*metav1.PartialObjectMetadata{}
+	var holosSecrets []*metav1.PartialObjectMetadata
+	if t == resolver.ResourceTypeProject {
+		for i := range secretList {
+			s := &secretList[i]
+			if s.Namespace != ns.Name || !s.DeletionTimestamp.IsZero() ||
+				s.Labels[c.Resolver.ManagedByLabel()] != c.Resolver.ManagedByValue() {
+				continue
+			}
+			holosSecrets = append(holosSecrets, s)
+			secretOfRole[controller.SecretRoleName(s.Name, controller.SecretViewer)] = s
+			secretOfRole[controller.SecretRoleName(s.Name, controller.SecretEditor)] = s
+		}
+	}
+
+	rebuilt := map[grantKey]secrets.AnnotationGrant{}
+	add := func(object string, ref rbacv1.RoleRef, subjects []rbacv1.Subject, nbf *int64, exp *int64) {
+		secret, role, reason := c.roleOf(t, ref, secretOfRole)
+		if reason != "" {
+			rv.find(Finding{Object: object, Role: ref.Name, Action: Skipped, Reason: reason})
+			return
+		}
+		for _, s := range subjects {
+			annotation, principal, reason := c.principalOf(s)
+			if reason != "" {
+				rv.find(Finding{Object: object, Principal: s.Name, Role: ref.Name, Action: Skipped, Reason: reason})
+				continue
+			}
+			k := grantKey{secret: secret, annotation: annotation, principal: strings.ToLower(principal)}
+			g := secrets.AnnotationGrant{Principal: principal, Role: role, Nbf: nbf, Exp: exp}
+			prev, ok := rebuilt[k]
+			if !ok {
+				rebuilt[k] = g
+				continue
+			}
+			keep, drop := better(prev, g)
+			rebuilt[k] = keep
+			if !covers(keep, drop) {
+				rv.find(Finding{Object: object, Principal: principal, Role: drop.Role, Action: Narrowed,
+					Reason: fmt.Sprintf("an annotation holds one grant of a principal, and %s is kept", keep.Role)})
+			}
+		}
+	}
+
+	for i := range bindings {
+		rb := &bindings[i]
+		if rb.Namespace != ns.Name || !rb.DeletionTimestamp.IsZero() || !holosRoleRef(rb.RoleRef) {
+			continue
+		}
+		object := "RoleBinding " + rb.Namespace + "/" + rb.Name
+		var exp *int64
+		if value, ok := rb.Annotations[c.ExpiresAnnotation()]; ok {
+			e, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				rv.find(Finding{Object: object, Role: rb.RoleRef.Name, Action: Skipped,
+					Reason: fmt.Sprintf("the %s annotation is not an RFC 3339 time: %v", c.ExpiresAnnotation(), err)})
+				continue
+			}
+			if !e.After(now) {
+				rv.find(Finding{Object: object, Role: rb.RoleRef.Name, Action: Skipped, Reason: "expired at " + value})
+				continue
+			}
+			exp = ptrTo(e.Unix())
+		}
+		add(object, rb.RoleRef, rb.Subjects, nil, exp)
+	}
+	for i := range grants {
+		sg := &grants[i]
+		if sg.Namespace != ns.Name || !sg.DeletionTimestamp.IsZero() || sg.Status.RoleBinding != nil || final(sg) {
+			continue
+		}
+		object := "ScheduledGrant " + sg.Namespace + "/" + sg.Name
+		var exp *int64
+		if sg.Spec.Expires != nil {
+			if !sg.Spec.Expires.After(now) {
+				rv.find(Finding{Object: object, Role: sg.Spec.RoleRef.Name, Action: Skipped,
+					Reason: "expired at " + sg.Spec.Expires.UTC().Format(time.RFC3339)})
+				continue
+			}
+			exp = ptrTo(sg.Spec.Expires.Unix())
+		}
+		add(object, sg.Spec.RoleRef, []rbacv1.Subject{sg.Spec.Subject}, ptrTo(sg.Spec.NotBefore.Unix()), exp)
+	}
+
+	objects := []AnnotationChange{{Kind: "Namespace", Name: ns.Name, ResourceVersion: ns.ResourceVersion}}
+	annotations := []map[string]string{ns.Annotations}
+	for _, s := range holosSecrets {
+		objects = append(objects, AnnotationChange{Kind: "Secret", Namespace: s.Namespace, Name: s.Name, ResourceVersion: s.ResourceVersion})
+		annotations = append(annotations, s.Annotations)
+	}
+	for i := range objects {
+		obj := &objects[i]
+		secret := ""
+		if obj.Kind == "Secret" {
+			secret = obj.Name
+		}
+		for _, key := range []string{c.Resolver.ShareUsersAnnotation(), c.Resolver.ShareRolesAnnotation()} {
+			var want []secrets.AnnotationGrant
+			for k, g := range rebuilt {
+				if k.secret == secret && k.annotation == key {
+					want = append(want, g)
+				}
+			}
+			if kc, ok := rv.rebuild(obj.Object(), key, annotations[i], want, secret != "", now); ok {
+				obj.Keys = append(obj.Keys, kc)
+			}
+		}
+		if len(obj.Keys) > 0 {
+			rv.Changes = append(rv.Changes, *obj)
+		}
+	}
+	return rv
+}
+
+// rebuild returns the change of one share annotation to the grants want, and
+// whether it changes.
+func (rv *Reversal) rebuild(object, key string, annotations map[string]string, want []secrets.AnnotationGrant, secret bool, now time.Time) (KeyChange, bool) {
+	old, had := annotations[key]
+	current, err := parseGrants(annotations, key)
+	if err != nil {
+		rv.find(Finding{Object: object, Annotation: key, Action: Removed,
+			Reason: fmt.Sprintf("the annotation is not a JSON list of grants, and is written again: %v", err)})
+		current = nil
+	}
+
+	matched := map[string]bool{}
+	var out []secrets.AnnotationGrant
+	for _, e := range current {
+		folded := strings.ToLower(e.Principal)
+		i := slices.IndexFunc(want, func(g secrets.AnnotationGrant) bool { return strings.ToLower(g.Principal) == folded })
+		switch {
+		case matched[folded]:
+			// A second grant of the principal, which the console would not
+			// write.
+		case i >= 0 && equivalent(e, want[i], secret, now):
+			out = append(out, e)
+			matched[folded] = true
+		case i >= 0:
+			rv.find(Finding{Object: object, Annotation: key, Principal: e.Principal, Role: e.Role, Action: Changed,
+				Reason: fmt.Sprintf("RBAC holds %s", describe(want[i]))})
+		case e.Exp != nil && *e.Exp <= now.Unix():
+			// An expired grant grants nothing: keep it for the console.
+			out = append(out, e)
+		default:
+			rv.find(Finding{Object: object, Annotation: key, Principal: e.Principal, Role: e.Role, Action: Removed,
+				Reason: "no RoleBinding or ScheduledGrant holds it: it was revoked, or never converted"})
+		}
+	}
+	var added []secrets.AnnotationGrant
+	for _, g := range want {
+		if !matched[strings.ToLower(g.Principal)] {
+			added = append(added, g)
+		}
+	}
+	slices.SortFunc(added, func(a, b secrets.AnnotationGrant) int {
+		return cmp.Compare(strings.ToLower(a.Principal), strings.ToLower(b.Principal))
+	})
+	out = append(out, added...)
+
+	if len(out) == 0 && !had {
+		return KeyChange{}, false
+	}
+	if out == nil {
+		out = []secrets.AnnotationGrant{}
+	}
+	b, _ := json.Marshal(out)
+	if err == nil && had {
+		if c, _ := json.Marshal(nonNil(current)); string(c) == string(b) {
+			return KeyChange{}, false
+		}
+	}
+	return KeyChange{Key: key, Old: old, Had: had, New: string(b)}, true
+}
+
+// equivalent reports whether the annotation grant e is what conversion makes
+// of the rebuilt grant g: the same role, or on a Secret an owner of the
+// editor Role; the same expiry; and the same start, or one that has passed.
+func equivalent(e, g secrets.AnnotationGrant, secret bool, now time.Time) bool {
+	role := strings.ToLower(e.Role)
+	narrowedOwner := secret && g.Role == "editor" && role == "owner"
+	if role != g.Role && !narrowedOwner {
+		return false
+	}
+	if !sameUnix(e.Exp, g.Exp) {
+		return false
+	}
+	return sameUnix(e.Nbf, g.Nbf) || (g.Nbf == nil && e.Nbf != nil && *e.Nbf <= now.Unix())
+}
+
+// roleOf returns the Secret, "" for the Namespace itself, and the console
+// role of a holos role in a Namespace of type t, or why it has none.
+func (c *Converter) roleOf(t string, ref rbacv1.RoleRef, secretOfRole map[string]*metav1.PartialObjectMetadata) (string, string, string) {
+	if ref.Kind == "Role" {
+		s, ok := secretOfRole[ref.Name]
+		if !ok {
+			return "", "", "a per-secret Role of no holos Secret of a project"
+		}
+		if strings.HasSuffix(ref.Name, "-"+controller.SecretViewer) {
+			return s.Name, "viewer", ""
+		}
+		return s.Name, "editor", ""
+	}
+	prefix := "holos-project-"
+	if t == resolver.ResourceTypeOrganization {
+		prefix = "holos-org-"
+	}
+	role, ok := strings.CutPrefix(ref.Name, prefix)
+	if !ok {
+		return "", "", fmt.Sprintf("%s is not a role of a Namespace of type %s", ref.Name, t)
+	}
+	return "", role, ""
+}
+
+// principalOf returns the share annotation and the principal of a subject,
+// or why it has none.
+func (c *Converter) principalOf(s rbacv1.Subject) (string, string, string) {
+	principal, ok := strings.CutPrefix(s.Name, c.SubjectPrefix)
+	switch {
+	case s.APIGroup != rbacv1.GroupName || (s.Kind != rbacv1.UserKind && s.Kind != rbacv1.GroupKind):
+		return "", "", fmt.Sprintf("%s is not a User or Group, which the annotations cannot name", s.Kind)
+	case !ok || !c.IsPerson(s.Name) || principal == "":
+		return "", "", fmt.Sprintf("not a person, whose name starts with %q and not with system:", c.SubjectPrefix)
+	case s.Kind == rbacv1.UserKind:
+		return c.Resolver.ShareUsersAnnotation(), principal, ""
+	default:
+		return c.Resolver.ShareRolesAnnotation(), principal, ""
+	}
+}
+
+func (rv *Reversal) find(f Finding) {
+	rv.Findings = append(rv.Findings, f)
+}
+
+// better returns, of two grants of a principal, the one to keep and the one
+// to drop: the higher role, then the one that starts first, then the one
+// that ends last.
+func better(a, b secrets.AnnotationGrant) (secrets.AnnotationGrant, secrets.AnnotationGrant) {
+	rank := map[string]int{"viewer": 1, "editor": 2, "owner": 3}
+	if rank[a.Role] != rank[b.Role] {
+		if rank[a.Role] > rank[b.Role] {
+			return a, b
+		}
+		return b, a
+	}
+	if !sameUnix(a.Nbf, b.Nbf) {
+		if a.Nbf == nil || (b.Nbf != nil && *a.Nbf < *b.Nbf) {
+			return a, b
+		}
+		return b, a
+	}
+	if a.Exp == nil || (b.Exp != nil && *a.Exp >= *b.Exp) {
+		return a, b
+	}
+	return b, a
+}
+
+// final reports whether a ScheduledGrant has ended for good without a
+// RoleBinding.
+func final(sg *secretsv1alpha1.ScheduledGrant) bool {
+	c := meta.FindStatusCondition(sg.Status.Conditions, controller.ConditionGranted)
+	if c == nil {
+		return false
+	}
+	switch c.Reason {
+	case controller.ReasonPending, controller.ReasonRoleNotFound, controller.ReasonGranted:
+		return false
+	}
+	return true
+}
+
+// holosRoleRef reports whether a roleRef names a holos ClusterRole or a
+// per-secret Role.
+func holosRoleRef(ref rbacv1.RoleRef) bool {
+	if ref.APIGroup != rbacv1.GroupName {
+		return false
+	}
+	switch ref.Kind {
+	case "ClusterRole":
+		return slices.Contains(controller.HolosClusterRoles(), ref.Name)
+	case "Role":
+		return strings.HasPrefix(ref.Name, "holos-secret-") &&
+			(strings.HasSuffix(ref.Name, "-"+controller.SecretViewer) || strings.HasSuffix(ref.Name, "-"+controller.SecretEditor))
+	}
+	return false
+}
+
+// covers reports whether grant a grants for all the time grant b does.
+func covers(a, b secrets.AnnotationGrant) bool {
+	starts := a.Nbf == nil || (b.Nbf != nil && *a.Nbf <= *b.Nbf)
+	ends := a.Exp == nil || (b.Exp != nil && *a.Exp >= *b.Exp)
+	return starts && ends
+}
+
+// describe returns the role and times of a grant.
+func describe(g secrets.AnnotationGrant) string {
+	s := g.Role
+	if g.Nbf != nil {
+		s += " from " + unixTime(*g.Nbf).Format(time.RFC3339)
+	}
+	if g.Exp != nil {
+		s += " until " + unixTime(*g.Exp).Format(time.RFC3339)
+	}
+	return s
+}
+
+func sameUnix(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
+func nonNil(g []secrets.AnnotationGrant) []secrets.AnnotationGrant {
+	if g == nil {
+		return []secrets.AnnotationGrant{}
+	}
+	return g
+}
+
+// PlanReverse reads every organization and project Namespace of the install
+// and returns what Reverse rebuilds of each, at now. It reads Secrets as
+// metadata only.
+func PlanReverse(ctx context.Context, r client.Reader, in *Install, now time.Time) ([]*Reversal, error) {
+	states, err := readNamespaces(ctx, r, in)
+	if err != nil {
+		return nil, err
+	}
+	c := &Converter{Config: in.Config}
+	out := make([]*Reversal, 0, len(states))
+	for _, s := range states {
+		out = append(out, c.Reverse(s.namespace, s.secrets, s.bindings, s.grants, now))
+	}
+	return out, nil
+}
+
+// WriteReverse writes the annotation changes and findings of reversals to w,
+// as comments and JSON values.
+func WriteReverse(w io.Writer, in *Install, reversals []*Reversal, now time.Time, apply bool) error {
+	p := &printer{w: w}
+	if apply {
+		p.comment("secrets-manager migrate --reverse at %s", now.UTC().Format(time.RFC3339))
+	} else {
+		p.comment("secrets-manager migrate --reverse --dry-run at %s", now.UTC().Format(time.RFC3339))
+	}
+	p.comment("The authorization mode is %s. The share annotations are rebuilt from the RoleBindings", in.Mode)
+	p.comment("and ScheduledGrants in force, then the mode is set to shadow.")
+	var findings []Finding
+	n := 0
+	for _, rv := range reversals {
+		findings = append(findings, rv.Findings...)
+		for _, c := range rv.Changes {
+			for _, k := range c.Keys {
+				n++
+				p.document()
+				p.comment("update %s %s", c.Object(), k.Key)
+				if k.Had {
+					p.printf("old: %s\n", quoteJSON(k.Old))
+				} else {
+					p.printf("old: null\n")
+				}
+				p.printf("new: %s\n", quoteJSON(k.New))
+			}
+		}
+	}
+	p.document()
+	p.comment("Annotations to update: %d", n)
+	p.findings("Grants removed, narrowed or skipped", findings)
+	return p.err
+}
+
+// quoteJSON returns s as a YAML double-quoted string.
+func quoteJSON(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// ErrNotKubernetes is the error of a reverse of an install that is not in
+// the kubernetes mode.
+var ErrNotKubernetes = errors.New("the authorization mode is not kubernetes")
+
+// ApplyReverse writes the annotation changes of reversals as the console,
+// with a JSON merge patch of each object's annotations at the resource
+// version it was read at, then sets the authorization mode of the param to
+// shadow as the operator. It changes the mode only if every patch was
+// written and the mode is still kubernetes. Patches of Secrets go through the
+// metadata API, so their responses carry no Secret data.
+//
+// The console's ServiceAccount is the only user the admission policies let
+// write the share annotations, so console impersonates it; the operator
+// writes the param, which only cluster administrators and holders of
+// holos-policy-param-writer may.
+func ApplyReverse(ctx context.Context, console, operator client.Client, in *Install, reversals []*Reversal) error {
+	for _, rv := range reversals {
+		for _, c := range rv.Changes {
+			annotations := map[string]string{}
+			for _, k := range c.Keys {
+				annotations[k.Key] = k.New
+			}
+			patch, err := json.Marshal(map[string]any{
+				"metadata": map[string]any{"resourceVersion": c.ResourceVersion, "annotations": annotations},
+			})
+			if err != nil {
+				return err
+			}
+			var obj client.Object
+			if c.Kind == "Namespace" {
+				obj = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: c.Name}}
+			} else {
+				m := controller.SecretMetadata()
+				m.Namespace, m.Name = c.Namespace, c.Name
+				obj = m
+			}
+			if err := console.Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch)); err != nil {
+				if apierrors.IsForbidden(err) {
+					return fmt.Errorf("writing the share annotations of %s as %s, which needs patch on namespaces and secrets, "+
+						"the rules of config/deploy/console/shadow: %w", c.Object(), in.ConsoleUser, err)
+				}
+				return fmt.Errorf("writing the share annotations of %s: %w", c.Object(), err)
+			}
+		}
+	}
+
+	var cm corev1.ConfigMap
+	if err := operator.Get(ctx, in.Param, &cm); err != nil {
+		return fmt.Errorf("reading the policy param %s: %w", in.Param, err)
+	}
+	if mode := cm.Annotations[in.ModeAnnotation()]; mode != string(controller.ModeKubernetes) {
+		return fmt.Errorf("%w: it is %q now; the annotations are written, the mode is left as it is", ErrNotKubernetes, mode)
+	}
+	cm.Annotations[in.ModeAnnotation()] = string(controller.ModeShadow)
+	if err := operator.Update(ctx, &cm); err != nil {
+		return fmt.Errorf("setting the authorization mode of %s to shadow: %w", in.Param, err)
+	}
+	return nil
+}

@@ -1,3 +1,7 @@
+# The console decides access from the share annotations and acts as its own
+# ServiceAccount. patch lets migrate --reverse write the share annotations as
+# the console, impersonated, through the metadata API, without reading Secret
+# data; it grants no more than update.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -8,7 +12,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list", "create", "update", "delete"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "create", "update", "delete"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]

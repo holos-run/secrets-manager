@@ -1,0 +1,242 @@
+package migrate
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/secrets"
+	"github.com/holos-run/secrets-manager/controller"
+)
+
+// liveOf returns the objects of a conversion as the API server holds them,
+// with ScheduledGrants not yet written.
+func liveOf(objs *Objects) ([]rbacv1.RoleBinding, []secretsv1alpha1.ScheduledGrant) {
+	var bindings []rbacv1.RoleBinding
+	for _, rb := range objs.RoleBindings {
+		bindings = append(bindings, *rb.DeepCopy())
+	}
+	var grants []secretsv1alpha1.ScheduledGrant
+	for _, sg := range objs.ScheduledGrants {
+		grants = append(grants, *sg.DeepCopy())
+	}
+	return bindings, grants
+}
+
+// newValue returns the new value of an annotation of an object of a
+// reversal, and whether it changes.
+func newValue(t *testing.T, rv *Reversal, object, key string) ([]secrets.AnnotationGrant, bool) {
+	t.Helper()
+	for _, c := range rv.Changes {
+		if c.Object() != object {
+			continue
+		}
+		for _, k := range c.Keys {
+			if k.Key == key {
+				var grants []secrets.AnnotationGrant
+				if err := json.Unmarshal([]byte(k.New), &grants); err != nil {
+					t.Fatal(err)
+				}
+				return grants, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func hasFinding(rv *Reversal, action Action, contains string) bool {
+	return slices.ContainsFunc(rv.Findings, func(f Finding) bool {
+		return f.Action == action && strings.Contains(f.String(), contains)
+	})
+}
+
+func TestReverse(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	c := &Converter{Config: testConfig}
+	users := domain + "/share-users"
+	roles := domain + "/share-roles"
+
+	projectUsers := []secrets.AnnotationGrant{
+		{Principal: "Alice@Example.com", Role: "owner"},
+		{Principal: "bob@example.com", Role: "viewer", Nbf: unix(now.Add(-time.Hour)), Exp: unix(now.Add(time.Hour))},
+		{Principal: "carol@example.com", Role: "editor", Nbf: unix(now.Add(time.Hour))},
+		{Principal: "dave@example.com", Role: "viewer", Exp: unix(now.Add(-time.Hour))},
+	}
+	secretUsers := []secrets.AnnotationGrant{{Principal: "erin@example.com", Role: "owner"}}
+	ns := namespace("holos-prj-api", "project", shares(t, projectUsers, []secrets.AnnotationGrant{{Principal: "dev", Role: "editor"}}))
+	db := secretMeta(ns.Name, "db", shares(t, secretUsers, nil))
+	secretList := []metav1.PartialObjectMetadata{db}
+	bindings, grants := liveOf(c.Convert(ns, secretList, now))
+
+	t.Run("gives back the annotations it converted", func(t *testing.T) {
+		rv := c.Reverse(ns, secretList, bindings, grants, now)
+		if len(rv.Changes) != 0 {
+			t.Errorf("want no change, got %+v", rv.Changes)
+		}
+	})
+
+	t.Run("removes a grant revoked in RBAC", func(t *testing.T) {
+		kept := slices.DeleteFunc(slices.Clone(bindings), func(rb rbacv1.RoleBinding) bool {
+			return rb.Subjects[0].Name == "oidc:alice@example.com"
+		})
+		rv := c.Reverse(ns, secretList, kept, grants, now)
+		got, ok := newValue(t, rv, "Namespace holos-prj-api", users)
+		if !ok || slices.ContainsFunc(got, func(g secrets.AnnotationGrant) bool { return g.Principal == "Alice@Example.com" }) {
+			t.Errorf("want alice removed, got %v", got)
+		}
+		if !hasFinding(rv, Removed, "Alice@Example.com owner") {
+			t.Errorf("want alice's grant reported removed, got %v", rv.Findings)
+		}
+		if !slices.ContainsFunc(got, func(g secrets.AnnotationGrant) bool { return g.Principal == "dave@example.com" }) {
+			t.Errorf("want the expired grant kept, got %v", got)
+		}
+	})
+
+	t.Run("adds the grants made in RBAC, of every source", func(t *testing.T) {
+		live := append(slices.Clone(bindings),
+			rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "frank", Annotations: map[string]string{
+					domain + "/expires": now.Add(2 * time.Hour).Format(time.RFC3339),
+				}},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+			rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ops", Annotations: map[string]string{
+					domain + "/source": controller.SourceDefaultSharing,
+				}},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: controller.SecretRoleName("db", controller.SecretViewer)},
+				Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:ops"}},
+			},
+		)
+		pending := append(slices.Clone(grants), secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "grace"},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:grace@example.com"},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-editor"},
+				NotBefore: metav1.NewTime(now.Add(3 * time.Hour)),
+			},
+		})
+		rv := c.Reverse(ns, secretList, live, pending, now)
+		got, _ := newValue(t, rv, "Namespace holos-prj-api", users)
+		want := []secrets.AnnotationGrant{
+			{Principal: "frank@example.com", Role: "viewer", Exp: unix(now.Add(2 * time.Hour))},
+			{Principal: "grace@example.com", Role: "editor", Nbf: unix(now.Add(3 * time.Hour))},
+		}
+		for _, w := range want {
+			if !slices.ContainsFunc(got, func(g secrets.AnnotationGrant) bool {
+				return g.Principal == w.Principal && g.Role == w.Role && sameUnix(g.Nbf, w.Nbf) && sameUnix(g.Exp, w.Exp)
+			}) {
+				t.Errorf("want %+v in %v", w, got)
+			}
+		}
+		got, _ = newValue(t, rv, "Secret holos-prj-api/db", roles)
+		if len(got) != 1 || got[0].Principal != "ops" || got[0].Role != "viewer" {
+			t.Errorf("want ops a viewer of db, got %v", got)
+		}
+	})
+
+	t.Run("keeps a Secret owner, and a lowered project role", func(t *testing.T) {
+		live := slices.Clone(bindings)
+		for i := range live {
+			if live[i].Subjects[0].Name == "oidc:alice@example.com" {
+				live[i] = *live[i].DeepCopy()
+				live[i].RoleRef.Name = "holos-project-editor"
+			}
+		}
+		rv := c.Reverse(ns, secretList, live, grants, now)
+		if _, ok := newValue(t, rv, "Secret holos-prj-api/db", users); ok {
+			t.Error("want erin kept an owner of db")
+		}
+		got, _ := newValue(t, rv, "Namespace holos-prj-api", users)
+		if !slices.ContainsFunc(got, func(g secrets.AnnotationGrant) bool { return g.Principal == "alice@example.com" && g.Role == "editor" }) {
+			t.Errorf("want alice an editor, got %v", got)
+		}
+		if !hasFinding(rv, Changed, "RBAC holds editor") {
+			t.Errorf("want the change reported, got %v", rv.Findings)
+		}
+	})
+
+	t.Run("skips what the annotations cannot hold", func(t *testing.T) {
+		live := []rbacv1.RoleBinding{
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "robot"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				Subjects: []rbacv1.Subject{
+					{Kind: rbacv1.ServiceAccountKind, Namespace: "default", Name: "robot"},
+					{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:authenticated"},
+				},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "gone", Annotations: map[string]string{
+					domain + "/expires": now.Add(-time.Minute).Format(time.RFC3339),
+				}},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "orphan"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: controller.SecretRoleName("old", controller.SecretViewer)},
+				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "org-role"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-owner"},
+				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+		}
+		revoked := secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "revoked"},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-owner"},
+				NotBefore: metav1.NewTime(now.Add(-time.Hour)),
+			},
+			Status: secretsv1alpha1.ScheduledGrantStatus{Conditions: []metav1.Condition{{
+				Type: controller.ConditionGranted, Status: metav1.ConditionFalse, Reason: controller.ReasonRevoked,
+			}}},
+		}
+		rv := c.Reverse(ns, secretList, live, []secretsv1alpha1.ScheduledGrant{revoked}, now)
+		got, _ := newValue(t, rv, "Namespace holos-prj-api", users)
+		if slices.ContainsFunc(got, func(g secrets.AnnotationGrant) bool { return g.Principal == "frank@example.com" }) {
+			t.Errorf("want frank given nothing, got %v", got)
+		}
+		for _, want := range []string{"ServiceAccount is not a User or Group", "system:authenticated", "expired at", "no holos Secret", "is not a role of a Namespace of type project"} {
+			if !hasFinding(rv, Skipped, want) {
+				t.Errorf("want a finding %q, got %v", want, rv.Findings)
+			}
+		}
+	})
+
+	t.Run("keeps the higher of two grants of a principal", func(t *testing.T) {
+		org := namespace("holos-org-acme", "organization", nil)
+		live := []rbacv1.RoleBinding{
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: org.Name, Name: "viewer"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-viewer"},
+				Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{Namespace: org.Name, Name: "editor", Annotations: map[string]string{
+					domain + "/expires": now.Add(time.Hour).Format(time.RFC3339),
+				}},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-org-editor"},
+				Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:frank@example.com"}},
+			},
+		}
+		rv := c.Reverse(org, nil, live, nil, now)
+		got, _ := newValue(t, rv, "Namespace holos-org-acme", users)
+		if len(got) != 1 || got[0].Role != "editor" {
+			t.Errorf("want frank an editor, got %v", got)
+		}
+		if !hasFinding(rv, Narrowed, "frank@example.com viewer") {
+			t.Errorf("want the viewer grant reported narrowed, got %v", rv.Findings)
+		}
+	})
+}
