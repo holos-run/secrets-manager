@@ -98,8 +98,8 @@ func TestDefaultSharing(t *testing.T) {
 			if !hasSubject(&rb, kind, name) {
 				continue
 			}
-			if got := rb.Annotations[domain+"/granted-by"]; got != alice {
-				t.Errorf("granted-by: got %q, want %q", got, alice)
+			if got := rb.Annotations[domain+"/granted-by"]; got != DefaultControllerUser {
+				t.Errorf("granted-by: got %q, want %q", got, DefaultControllerUser)
 			}
 			if got := rb.Annotations[domain+"/source"]; got != SourceDefaultSharing {
 				t.Errorf("source: got %q, want %q", got, SourceDefaultSharing)

@@ -26,6 +26,11 @@ import (
 // annotations of the project Namespace, which the project's owners write, the
 // same the console applies to a new Secret in the annotations mode.
 //
+// Each RoleBinding names the controller in its granted-by annotation, not
+// the Secret's creator, who may be an editor who granted nothing: the
+// project's owners chose the default sharing, and their change of the
+// default sharing annotations is in the audit log.
+//
 // A user grant binds the User of the subject prefix and the principal, and a
 // role grant the Group of the subject prefix and the principal, as the
 // authenticator names people and their groups. A viewer grant binds the
@@ -159,13 +164,6 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 			"default role sharing not applied to Secret %s: %v", secret.Name, err)
 	}
 
-	// The person whose create of the Secret applied the default sharing, if
-	// the Secret records one; else the controller.
-	grantedBy := secret.Annotations[r.CreatorAnnotation()]
-	if !r.isPerson(grantedBy) {
-		grantedBy = r.ControllerUser
-	}
-
 	now := r.Clock.Now()
 	for _, set := range []struct {
 		kind   string
@@ -196,7 +194,7 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 					Namespace: secret.Namespace,
 					Name:      secretBindingName(role, subject),
 					Annotations: map[string]string{
-						r.GrantedByAnnotation(): grantedBy,
+						r.GrantedByAnnotation(): r.ControllerUser,
 						r.SourceAnnotation():    SourceDefaultSharing,
 					},
 					OwnerReferences: []metav1.OwnerReference{secretOwnerReference(secret, false)},
