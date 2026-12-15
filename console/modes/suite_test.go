@@ -14,6 +14,7 @@ package modes_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -293,9 +295,13 @@ func consoleClient() kubernetes.Interface {
 }
 
 // guard records every request the console's ServiceAccount makes in the
-// kubernetes mode that is not a list of Namespaces, and fails it: in that
-// mode the ServiceAccount only finds organizations and projects, and never
-// touches a Secret or writes anything.
+// kubernetes mode that it must not, and fails it. In that mode the
+// ServiceAccount only lists Namespaces, to find organizations and projects,
+// and never touches a Secret or writes anything; and it lists them only as
+// the first call of a request, as a list RPC does, or after a review as the
+// person allowed them to delete a Namespace, as DeleteOrganization does
+// before it counts the organization's projects. Anything else would tell a
+// person what the API server would not.
 type guard struct {
 	mu      sync.Mutex
 	refused []string
@@ -303,7 +309,10 @@ type guard struct {
 
 func (g *guard) RoundTrip(next http.RoundTripper) http.RoundTripper {
 	return roundTripper(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces" {
+		calls := callsFromContext(r.Context())
+		listing := r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces"
+		if listing && (calls == nil || calls.mayList()) {
+			calls.record(false)
 			return next.RoundTrip(r)
 		}
 		g.mu.Lock()
@@ -320,6 +329,68 @@ func (g *guard) check(t *testing.T) {
 	for _, r := range g.refused {
 		t.Errorf("the console's ServiceAccount made %s in the kubernetes mode", r)
 	}
+}
+
+// calls is what one request has called as the person so far: whether it
+// made any call, and whether a review allowed the person to delete a
+// Namespace.
+type calls struct {
+	mu            sync.Mutex
+	made          bool
+	allowedDelete bool
+}
+
+type callsKey struct{}
+
+func callsFromContext(ctx context.Context) *calls {
+	c, _ := ctx.Value(callsKey{}).(*calls)
+	return c
+}
+
+func (c *calls) mayList() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.made || c.allowedDelete
+}
+
+func (c *calls) record(allowedDelete bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.made = true
+	c.allowedDelete = c.allowedDelete || allowedDelete
+}
+
+// recordPerson records the calls a person's client makes in its request's
+// calls, and whether a review it asked allowed deleting a Namespace.
+func recordPerson(next http.RoundTripper) http.RoundTripper {
+	return roundTripper(func(r *http.Request) (*http.Response, error) {
+		resp, err := next.RoundTrip(r)
+		calls := callsFromContext(r.Context())
+		if err != nil || calls == nil {
+			calls.record(false)
+			return resp, err
+		}
+		allowedDelete := false
+		if strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews") && resp.StatusCode == http.StatusCreated {
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				return nil, err
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			var review authorizationv1.SelfSubjectAccessReview
+			if err := json.Unmarshal(body, &review); err != nil {
+				return nil, fmt.Errorf("decoding a review: %w", err)
+			}
+			a := review.Spec.ResourceAttributes
+			allowedDelete = review.Status.Allowed && a != nil && a.Verb == "delete" && a.Resource == "namespaces"
+		}
+		calls.record(allowedDelete)
+		return resp, nil
+	})
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
@@ -340,7 +411,11 @@ func (people) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 	for _, role := range claims.Roles {
 		groups = append(groups, "oidc:"+strings.ToLower(role))
 	}
-	return kubernetes.NewForConfig(impersonating("oidc:"+strings.ToLower(claims.Email), groups...))
+	cfg := impersonating("oidc:"+strings.ToLower(claims.Email), groups...)
+	// JSON, so recordPerson can read the reviews.
+	cfg.ContentType = "application/json"
+	cfg.Wrap(recordPerson)
+	return kubernetes.NewForConfig(cfg)
 }
 
 // console is the console's three services in one mode.
@@ -386,9 +461,11 @@ func newConsoleWith(t *testing.T, mode authz.Mode, clients kubeclient.Factory) *
 	return c
 }
 
-// as returns the context of a request by a person.
+// as returns the context of a request by a person, which records the calls
+// the request makes for the guard: use it for one request.
 func as(email string, roles ...string) context.Context {
-	return rpc.ContextWithClaims(context.Background(), &rpc.Claims{
+	ctx := context.WithValue(context.Background(), callsKey{}, &calls{})
+	return rpc.ContextWithClaims(ctx, &rpc.Claims{
 		Sub:           "sub-" + email,
 		Email:         email,
 		EmailVerified: true,

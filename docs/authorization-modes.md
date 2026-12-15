@@ -90,7 +90,7 @@ organizations and projects, and reads the policy param.
 | `GetOrganization(Raw)`, `GetProject(Raw)` | get the Namespace | role badge by the same reviews |
 | `UpdateOrganization`, `UpdateProject` | update the Namespace | `holos-org-editor` may update an organization; only `holos-project-owner` updates a project Namespace |
 | `UpdateProjectDefaultSharing` | update the Namespace | the admission policy lets only holders of `update projects.secrets.holos.run`, project owners, change it |
-| `DeleteOrganization`, `DeleteProject` | delete the Namespace | an owner: `holos-org-owner` and `holos-project-owner` delete the Namespace they are bound in, and no other. An organization with projects is still refused, by the console (below). |
+| `DeleteOrganization`, `DeleteProject` | delete the Namespace | an owner: `holos-org-owner` and `holos-project-owner` delete the Namespace they are bound in, and no other. `DeleteOrganization` first asks a review of `delete namespaces/<ns>` as the person, and only if it is allowed has the ServiceAccount count the organization's projects: an organization with projects is still refused, by the console (below), and only those who may delete it learn whether it has any. |
 | `CreateOrganization`, `CreateProject` | — | `Unimplemented`: creating as the person is a later item |
 | `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
 | `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
@@ -236,7 +236,9 @@ because `holos-namespace-creator` is not bound to them.
 Backend is absent there: the person's client impersonates
 `oidc:<email>` with the groups `oidc:<role>`, as the Backend would. In the
 kubernetes mode a guard on the ServiceAccount's transport fails any request
-other than listing Namespaces. `TestDecisions` lists the requests whose
+other than listing Namespaces, and a list that is neither the first call of
+a request, as in the list RPCs, nor after a review as the person allowed
+them to delete a Namespace, as in `DeleteOrganization`. `TestDecisions` lists the requests whose
 outcome changes between the modes, and in the shadow mode checks the
 disagreement each one counts.
 

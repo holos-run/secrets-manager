@@ -158,12 +158,23 @@ func (h *Handler) updateOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 
 // deleteOrganizationAsPerson deletes an organization Namespace as the
 // person: an organization owner may, as holos-org-owner deletes the
-// Namespace it is bound in. It gets the Namespace as the person first, so
-// only those who may see the organization learn whether it has projects.
+// Namespace it is bound in. It asks whether the person may delete the
+// Namespace before the console's ServiceAccount counts the organization's
+// projects, so only those who may delete it learn whether it has any; then
+// it gets the Namespace as the person, so only a holos organization is
+// deleted, and deletes that object, by its UID.
 func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, name string) (*connect.Response[consolev1.DeleteOrganizationResponse], error) {
 	cs, k8s, err := h.asPerson(ctx)
 	if err != nil {
 		return nil, err
+	}
+	allowed, err := authz.Allowed(ctx, cs, authz.Namespace("delete", h.k8s.resolver.OrgNamespace(name)))
+	if err != nil {
+		return nil, authz.KubeError(err, organizationName(name), needOwner)
+	}
+	if !allowed {
+		audit(ctx, slog.LevelWarn, "organization delete denied", "organization_delete_denied", claims, name)
+		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("permission denied: requires %s", needOwner))
 	}
 	ns, err := k8s.GetOrganization(ctx, name)
 	if err != nil {
@@ -172,7 +183,8 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 	if err := h.checkNoProjects(ctx, name); err != nil {
 		return nil, err
 	}
-	if err := cs.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{}); err != nil {
+	opts := metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(ns.UID))}
+	if err := cs.CoreV1().Namespaces().Delete(ctx, ns.Name, opts); err != nil {
 		return nil, authz.KubeError(err, organizationName(name), needOwner)
 	}
 	audit(ctx, slog.LevelInfo, "organization deleted", "organization_delete", claims, name)

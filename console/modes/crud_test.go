@@ -293,10 +293,13 @@ func TestOrganizationsAsPerson(t *testing.T) {
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		// Whether an organization has projects is told only to its members.
-		_, err := c.organizations.DeleteOrganization(as(gina), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: f.org}))
-		wantCode(t, gina, err, connect.CodePermissionDenied, "requires organization owner")
-		_, err = c.organizations.DeleteOrganization(as(alice), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: f.org}))
+		// Whether an organization has projects is told only to those who
+		// may delete it.
+		for _, person := range []string{bob, carol, gina} {
+			_, err := c.organizations.DeleteOrganization(as(person), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: f.org}))
+			wantCode(t, person, err, connect.CodePermissionDenied, "requires organization owner")
+		}
+		_, err := c.organizations.DeleteOrganization(as(alice), connect.NewRequest(&consolev1.DeleteOrganizationRequest{Name: f.org}))
 		wantCode(t, alice, err, connect.CodeFailedPrecondition, "linked project")
 
 		empty := uniqueName("o")
