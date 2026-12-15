@@ -6,8 +6,10 @@ import { loginViaProfilePage } from './helpers'
  *
  * In the kubernetes authorization mode a create answers `pending` while the
  * controller has not yet bound the creator owner of a new organization or
- * project, or made the per-secret Roles a new secret's grants bind. The
- * dialogs send the same request again until it is no longer pending.
+ * project, or made the per-secret Roles a new secret's grants bind. While
+ * the dialog is open it reads the organization or project until the person
+ * is its owner, or sends a secret's create again by the secret's UID until
+ * its grants are written.
  *
  * Reaching that state for real takes a cluster in the kubernetes mode with
  * the holos-authenticator Backend and the controller stopped, which the E2E
@@ -19,6 +21,17 @@ import { loginViaProfilePage } from './helpers'
 
 type Handler = (body: Record<string, unknown>) => unknown
 
+/** A Connect error a handler answers with in place of a message. */
+class ConnectFailure {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly message: string,
+  ) {}
+}
+
+const permissionDenied = () => new ConnectFailure(403, 'permission_denied', 'permission denied: requires organization viewer')
+
 /** mockConsole answers the named console RPCs with JSON; others go to the server. */
 async function mockConsole(page: Page, handlers: Record<string, Handler>): Promise<void> {
   await page.route(/\/holos\.console\.v1\.\w+\/\w+$/, async (route: Route) => {
@@ -29,10 +42,19 @@ async function mockConsole(page: Page, handlers: Record<string, Handler>): Promi
       return
     }
     const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>
+    const answer = handler(body)
+    if (answer instanceof ConnectFailure) {
+      await route.fulfill({
+        status: answer.status,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: answer.code, message: answer.message }),
+      })
+      return
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify(handler(body)),
+      body: JSON.stringify(answer),
     })
   })
 }
@@ -55,16 +77,20 @@ test.describe('Create dialogs while the create is pending', () => {
     const org = { name: 'acme', displayName: 'Acme', userRole: 'ROLE_OWNER' }
     let created = false
     let creates = 0
+    let reads = 0
     await mockConsole(page, {
       ListOrganizations: () => ({ organizations: created ? [org] : [] }),
-      GetOrganization: () => ({ organization: org }),
+      GetOrganization: () => {
+        reads++
+        // Denied twice, as if the controller binds the owner before the third read.
+        if (reads < 3) return permissionDenied()
+        created = true
+        return { organization: org }
+      },
       ListProjects: () => ({ projects: [] }),
       CreateOrganization: () => {
         creates++
-        // Pending twice, as if the controller binds the owner on the third send.
-        if (creates < 3) return { name: 'acme', pending: true }
-        created = true
-        return { name: 'acme', organization: org }
+        return { name: 'acme', pending: true }
       },
     })
 
@@ -80,7 +106,9 @@ test.describe('Create dialogs while the create is pending', () => {
 
     // Settled: the dialog closes, without a 403 page, once the owner access is ready.
     await expect(dialog).toBeHidden({ timeout: 15000 })
-    expect(creates).toBe(3)
+    expect(reads).toBe(3)
+    // The create is sent once: polling it could make it again once deleted.
+    expect(creates).toBe(1)
     await expect(page.getByText(/permission denied|403/i)).toHaveCount(0)
   })
 
@@ -93,7 +121,7 @@ test.describe('Create dialogs while the create is pending', () => {
       organization: 'acme',
       userRole: 'ROLE_EDITOR',
     }
-    let creates = 0
+    const sent: Record<string, unknown>[] = []
     await mockConsole(page, {
       ListOrganizations: () => ({ organizations: [{ name: 'acme', displayName: 'Acme', userRole: 'ROLE_EDITOR' }] }),
       GetOrganization: () => ({ organization: { name: 'acme', displayName: 'Acme', userRole: 'ROLE_EDITOR' } }),
@@ -101,22 +129,25 @@ test.describe('Create dialogs while the create is pending', () => {
       GetProject: () => ({ project }),
       ListSecrets: () => ({ secrets: [] }),
       CreateSecret: (body) => {
-        creates++
+        sent.push(body)
         const grants = (body.userGrants ?? []) as { principal: string; role: string }[]
-        const shared = grants.find((g) => g.principal === 'dave@example.com') ?? {
-          principal: 'dave@example.com',
-          role: 'ROLE_VIEWER',
-        }
-        if (creates === 1) {
+        const grant = (principal: string) => grants.find((g) => g.principal === principal) ?? { principal, role: 'ROLE_VIEWER' }
+        if (sent.length === 1) {
           return {
+            name: 'api-key',
+            uid: 'uid-api-key',
             pending: true,
-            userGrantResults: [{ grant: shared, state: 'GRANT_STATE_PENDING', message: 'waiting for the secret’s roles' }],
+            userGrantResults: [
+              { grant: grant('dave@example.com'), state: 'GRANT_STATE_PENDING', message: 'waiting for the secret’s roles' },
+            ],
           }
         }
         return {
+          name: 'api-key',
+          uid: 'uid-api-key',
           userGrantResults: [
             {
-              grant: shared,
+              grant: grant('dave@example.com'),
               state: 'GRANT_STATE_FAILED',
               message: 'permission denied: requires project owner',
             },
@@ -136,7 +167,10 @@ test.describe('Create dialogs while the create is pending', () => {
     const notWritten = dialog.getByRole('list', { name: 'Grants not written' })
     await expect(notWritten).toContainText('dave@example.com')
     await expect(notWritten).toContainText('permission denied: requires project owner')
-    expect(creates).toBe(2)
+    // Sent again by the secret's UID, without its data, so it is never made again.
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toMatchObject({ name: 'api-key', retryUid: 'uid-api-key' })
+    expect(sent[1].data).toBeUndefined()
     await dialog.getByRole('button', { name: 'Done' }).click()
     await expect(dialog).toBeHidden()
   })

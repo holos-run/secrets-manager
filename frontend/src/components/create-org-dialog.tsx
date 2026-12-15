@@ -12,7 +12,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { FinishingSetup } from '@/components/finishing-setup'
-import { useCreateOrganization } from '@/queries/organizations'
+import { useDialogSignal } from '@/hooks/use-dialog-signal'
+import { useCheckOrganizationOwner, useCreateOrganization } from '@/queries/organizations'
 import { untilSettled } from '@/lib/finish-setup'
 import { toSlug } from '@/lib/slug'
 import { toast } from 'sonner'
@@ -33,6 +34,8 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
   const [notice, setNotice] = useState<string | null>(null)
 
   const { mutateAsync, isPending } = useCreateOrganization()
+  const checkOwner = useCheckOrganizationOwner()
+  const dialogSignal = useDialogSignal(open)
 
   const handleDisplayNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value
@@ -56,15 +59,15 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
     e.preventDefault()
     setError(null)
     setNotice(null)
-    const request = { name, displayName, description }
+    const signal = dialogSignal()
     try {
-      let response = await mutateAsync(request)
+      const response = await mutateAsync({ name, displayName, description })
+      if (signal.aborted) return
       if (response.pending) {
         // Created, but the controller has not made the creator its owner
-        // yet: send the request again until it has.
+        // yet: read it until they are, while the dialog is open.
         setFinishing(true)
-        const result = await untilSettled(response, () => mutateAsync(request), (r) => r.pending)
-        response = result.response
+        const result = await untilSettled(() => checkOwner(response.name, signal), (owner) => owner, signal)
         if (!result.settled) {
           setNotice('The organization was created, but setup is taking longer than expected. It will be listed once your owner access is ready.')
           return
@@ -78,6 +81,7 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
       toast.success('Organization created')
       onOpenChange(false)
     } catch (err) {
+      if (signal.aborted) return
       const message = err instanceof Error ? err.message : 'Failed to create organization'
       setError(message)
       toast.error(message)

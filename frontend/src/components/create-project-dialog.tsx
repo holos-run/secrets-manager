@@ -22,7 +22,8 @@ import {
 } from '@/components/ui/select'
 import { useListOrganizations } from '@/queries/organizations'
 import { FinishingSetup } from '@/components/finishing-setup'
-import { useCreateProject } from '@/queries/projects'
+import { useDialogSignal } from '@/hooks/use-dialog-signal'
+import { useCheckProjectOwner, useCreateProject } from '@/queries/projects'
 import { untilSettled } from '@/lib/finish-setup'
 import { toSlug } from '@/lib/slug'
 import { toast } from 'sonner'
@@ -53,6 +54,8 @@ export function CreateProjectDialog({
   const organizations = orgsData?.organizations ?? []
 
   const { mutateAsync, isPending } = useCreateProject()
+  const checkOwner = useCheckProjectOwner()
+  const dialogSignal = useDialogSignal(open)
   const navigate = useNavigate()
 
   const handleDisplayNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -77,16 +80,16 @@ export function CreateProjectDialog({
     e.preventDefault()
     setError(null)
     setNotice(null)
-    const request = { name, displayName, description, organization }
+    const signal = dialogSignal()
     try {
-      let response = await mutateAsync(request)
+      const response = await mutateAsync({ name, displayName, description, organization })
+      if (signal.aborted) return
       if (response.pending) {
         // Created, but the controller has not made the creator its owner
-        // yet, so its page would answer 403: send the request again until
-        // it has.
+        // yet, so its page would answer 403: read it until they are, while
+        // the dialog is open.
         setFinishing(true)
-        const result = await untilSettled(response, () => mutateAsync(request), (r) => r.pending)
-        response = result.response
+        const result = await untilSettled(() => checkOwner(response.name, signal), (owner) => owner, signal)
         if (!result.settled) {
           setNotice('The project was created, but setup is taking longer than expected. It will be listed once your owner access is ready.')
           return
@@ -104,6 +107,7 @@ export function CreateProjectDialog({
         params: { projectName: response.name },
       })
     } catch (err) {
+      if (signal.aborted) return
       const message = err instanceof Error ? err.message : 'Failed to create project'
       setError(message)
       toast.error(message)

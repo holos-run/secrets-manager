@@ -16,9 +16,10 @@ import { FinishingSetup } from '@/components/finishing-setup'
 import { SecretDataGrid } from '@/components/secret-data-grid'
 import { SharingPanel, type Grant } from '@/components/sharing-panel'
 import { Role } from '@/gen/holos/console/v1/rbac_pb'
-import { GrantState, type GrantResult } from '@/gen/holos/console/v1/secrets_pb'
+import { GrantState, type CreateSecretResponse, type GrantResult } from '@/gen/holos/console/v1/secrets_pb'
+import { useDialogSignal } from '@/hooks/use-dialog-signal'
 import { untilSettled } from '@/lib/finish-setup'
-import { useCreateSecret } from '@/queries/secrets'
+import { useCreateSecret, useRetryCreateSecret } from '@/queries/secrets'
 
 interface CreateSecretDialogProps {
   open: boolean
@@ -43,11 +44,23 @@ function initialGrants(creatorEmail: string, defaults: Grant[]): Grant[] {
   return grants
 }
 
+type GrantResults = Pick<CreateSecretResponse, 'userGrantResults' | 'roleGrantResults'>
+
+function grantResults(response: GrantResults): GrantResult[] {
+  return [...(response.userGrantResults ?? []), ...(response.roleGrantResults ?? [])]
+}
+
 /** The grants of a create that are not in force: failed, or still pending. */
-function unwrittenGrants(response: { userGrantResults?: GrantResult[]; roleGrantResults?: GrantResult[] }): GrantResult[] {
-  return [...(response.userGrantResults ?? []), ...(response.roleGrantResults ?? [])].filter(
+function unwrittenGrants(response: GrantResults): GrantResult[] {
+  return grantResults(response).filter(
     (result) => result.state === GrantState.FAILED || result.state === GrantState.PENDING,
   )
+}
+
+/** The secret a create made while its grants were pending. */
+interface Created {
+  name: string
+  uid: string
 }
 
 function roleLabel(role: Role | undefined): string {
@@ -64,6 +77,8 @@ export function CreateSecretDialog({
   defaultRoleGrants = [],
 }: CreateSecretDialogProps) {
   const createMutation = useCreateSecret(projectName)
+  const retryCreate = useRetryCreateSecret(projectName)
+  const dialogSignal = useDialogSignal(open)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [url, setUrl] = useState('')
@@ -75,29 +90,40 @@ export function CreateSecretDialog({
   // unwritten holds, once the secret is created, the grants that are not in
   // force: refused, or still waiting for the secret's roles.
   const [unwritten, setUnwritten] = useState<GrantResult[] | null>(null)
+  // created is the secret a create made while its grants were pending: the
+  // dialog sends the create again by its UID, which never creates it again.
+  const [created, setCreated] = useState<Created | null>(null)
 
-  const handleCreate = async () => {
-    if (!name.trim()) {
-      setError('Secret name is required')
-      return
-    }
+  const grants = () => ({
+    userGrants: userGrants.filter((grant) => grant.principal.trim()),
+    roleGrants: roleGrants.filter((grant) => grant.principal.trim()),
+  })
+
+  /**
+   * send makes a create, or sends again the create of the secret it made,
+   * and, while its grants are pending and the dialog is open, sends it again
+   * by the secret's UID until they are written. Then it shows the grants not
+   * written, or closes the dialog.
+   */
+  const send = async (create: () => Promise<CreateSecretResponse>) => {
     setError(null)
     setUnwritten(null)
-    const request = {
-      name: name.trim(),
-      data,
-      userGrants: userGrants.filter((grant) => grant.principal.trim()),
-      roleGrants: roleGrants.filter((grant) => grant.principal.trim()),
-      description: description.trim() || undefined,
-      url: url.trim() || undefined,
-    }
+    const signal = dialogSignal()
     try {
-      let response = await createMutation.mutateAsync(request)
+      let response = await create()
+      if (signal.aborted) return
       if (response.pending) {
         // The secret is created; its grants wait for the roles the
-        // controller makes. Sending the same request again writes them.
+        // controller makes.
+        const secret = { name: response.name, uid: response.uid }
+        setCreated(secret)
         setFinishing(true)
-        response = (await untilSettled(response, () => createMutation.mutateAsync(request), (r) => r.pending)).response
+        const result = await untilSettled(
+          () => retryCreate({ ...grants(), name: secret.name, retryUid: secret.uid }, signal),
+          (r) => !r.pending,
+          signal,
+        )
+        response = result.response ?? response
       }
       const problems = unwrittenGrants(response)
       if (problems.length > 0) {
@@ -108,12 +134,33 @@ export function CreateSecretDialog({
       toast.success('Secret created')
       onOpenChange(false)
     } catch (caught) {
+      if (signal.aborted) return
       const message = caught instanceof Error ? caught.message : String(caught)
       setError(message)
       toast.error(message)
     } finally {
       setFinishing(false)
     }
+  }
+
+  const handleCreate = () => {
+    if (!name.trim()) {
+      setError('Secret name is required')
+      return
+    }
+    return send(() => createMutation.mutateAsync({
+      ...grants(),
+      name: name.trim(),
+      data,
+      description: description.trim() || undefined,
+      url: url.trim() || undefined,
+    }))
+  }
+
+  const handleTryAgain = () => {
+    if (!created) return
+    const signal = dialogSignal()
+    return send(() => retryCreate({ ...grants(), name: created.name, retryUid: created.uid }, signal))
   }
 
   const anyPending = unwritten?.some((result) => result.state === GrantState.PENDING) ?? false
@@ -202,7 +249,7 @@ export function CreateSecretDialog({
           {unwritten ? (
             <>
               {anyPending && (
-                <Button variant="ghost" onClick={() => void handleCreate()} disabled={createMutation.isPending || finishing}>
+                <Button variant="ghost" onClick={() => void handleTryAgain()} disabled={finishing}>
                   Try again
                 </Button>
               )}

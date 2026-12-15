@@ -9,31 +9,54 @@ describe('untilSettled', () => {
   })
   afterEach(() => Object.assign(finishSetup, saved))
 
-  it('does not send again a response that is not pending', async () => {
-    const send = vi.fn()
-    const result = await untilSettled({ pending: false }, send, (r) => r.pending)
-    expect(result).toEqual({ response: { pending: false }, settled: true })
-    expect(send).not.toHaveBeenCalled()
-  })
+  const settled = (r: { pending: boolean }) => !r.pending
 
-  it('sends again until the response is not pending', async () => {
-    const send = vi.fn()
-      .mockResolvedValueOnce({ pending: true, n: 2 })
-      .mockResolvedValueOnce({ pending: false, n: 3 })
-    const result = await untilSettled({ pending: true, n: 1 }, send, (r) => r.pending)
-    expect(result).toEqual({ response: { pending: false, n: 3 }, settled: true })
-    expect(send).toHaveBeenCalledTimes(2)
+  it('polls until the answer is settled', async () => {
+    const poll = vi.fn()
+      .mockResolvedValueOnce({ pending: true, n: 1 })
+      .mockResolvedValueOnce({ pending: false, n: 2 })
+    const result = await untilSettled(poll, settled, new AbortController().signal)
+    expect(result).toEqual({ response: { pending: false, n: 2 }, settled: true })
+    expect(poll).toHaveBeenCalledTimes(2)
   })
 
   it('gives up after the attempts', async () => {
-    const send = vi.fn().mockResolvedValue({ pending: true })
-    const result = await untilSettled({ pending: true }, send, (r) => r.pending)
-    expect(result.settled).toBe(false)
-    expect(send).toHaveBeenCalledTimes(3)
+    const poll = vi.fn().mockResolvedValue({ pending: true })
+    const result = await untilSettled(poll, settled, new AbortController().signal)
+    expect(result).toEqual({ response: { pending: true }, settled: false })
+    expect(poll).toHaveBeenCalledTimes(3)
   })
 
-  it('passes on an error of a send', async () => {
-    const send = vi.fn().mockRejectedValue(new Error('unavailable'))
-    await expect(untilSettled({ pending: true }, send, (r) => r.pending)).rejects.toThrow('unavailable')
+  it('passes on an error of a poll', async () => {
+    const poll = vi.fn().mockRejectedValue(new Error('unavailable'))
+    await expect(untilSettled(poll, settled, new AbortController().signal)).rejects.toThrow('unavailable')
+  })
+
+  it('does not poll once aborted', async () => {
+    const poll = vi.fn()
+    const controller = new AbortController()
+    controller.abort()
+    await expect(untilSettled(poll, settled, controller.signal)).rejects.toThrow()
+    expect(poll).not.toHaveBeenCalled()
+  })
+
+  it('stops while it waits to poll again when aborted', async () => {
+    finishSetup.intervalMs = 60_000
+    const poll = vi.fn()
+    const controller = new AbortController()
+    const result = untilSettled(poll, settled, controller.signal)
+    controller.abort()
+    await expect(result).rejects.toThrow()
+    expect(poll).not.toHaveBeenCalled()
+  })
+
+  it('does not settle with an answer that came after the abort', async () => {
+    const controller = new AbortController()
+    const poll = vi.fn().mockImplementation(async () => {
+      controller.abort()
+      return { pending: false }
+    })
+    await expect(untilSettled(poll, settled, controller.signal)).rejects.toThrow()
+    expect(poll).toHaveBeenCalledTimes(1)
   })
 })

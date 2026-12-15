@@ -6,19 +6,24 @@ import type { Mock } from 'vitest'
 
 vi.mock('@connectrpc/connect-query', async (importOriginal) => ({
   ...await importOriginal<typeof import('@connectrpc/connect-query')>(),
+  callUnaryMethod: vi.fn(),
   useMutation: vi.fn(() => ({})),
   useQuery: vi.fn(() => ({})),
+  useTransport: vi.fn(() => ({})),
 }))
 
 vi.mock('@/lib/auth', () => ({
   useAuth: vi.fn(),
 }))
 
-import { useMutation, useQuery } from '@connectrpc/connect-query'
+import { Code, ConnectError } from '@connectrpc/connect'
+import { callUnaryMethod, useMutation, useQuery } from '@connectrpc/connect-query'
+import { Role } from '@/gen/holos/console/v1/rbac_pb.js'
 import { ProjectService } from '@/gen/holos/console/v1/projects_pb.js'
 import { useAuth } from '@/lib/auth'
 import { keys } from './keys'
 import {
+  useCheckProjectOwner,
   useCreateProject,
   useDeleteProject,
   useGetProject,
@@ -124,5 +129,28 @@ describe('project mutations', () => {
 
     expect(invalidateSpy.mock.calls.map(([filters]) => filters.queryKey)).toEqual(invalidates)
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['connect-query'] })
+  })
+})
+
+describe('useCheckProjectOwner', () => {
+  it('reads the project with the signal and is true for its owner, listing it again', async () => {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    ;(callUnaryMethod as Mock).mockResolvedValue({ project: { name: 'new-project', userRole: Role.OWNER } })
+    const { result } = renderHook(() => useCheckProjectOwner(), { wrapper: makeWrapper(queryClient) })
+    const signal = new AbortController().signal
+
+    await expect(result.current('new-project', signal)).resolves.toBe(true)
+    expect(callUnaryMethod).toHaveBeenCalledWith(
+      expect.anything(), ProjectService.method.getProject, { name: 'new-project' }, { signal },
+    )
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.projects.lists().key })
+  })
+
+  it('is false while the person may not read it', async () => {
+    const queryClient = new QueryClient()
+    ;(callUnaryMethod as Mock).mockRejectedValue(new ConnectError('permission denied', Code.PermissionDenied))
+    const { result } = renderHook(() => useCheckProjectOwner(), { wrapper: makeWrapper(queryClient) })
+    await expect(result.current('new-project', new AbortController().signal)).resolves.toBe(false)
   })
 })

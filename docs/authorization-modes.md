@@ -209,9 +209,16 @@ request again with `retry_uid` set to the `uid` of the response. That
 creates nothing: it writes the grants on the Secret if it still has that UID
 and the person created it, and answers `NotFound` otherwise. The other modes
 refuse `retry_uid` with `FailedPrecondition`.
-The SPA's create dialogs send a
-pending create again once a second, up to 20 times, showing "Finishing
-setup", and list each grant not written.
+
+The SPA's create dialogs never send a create again on their own. While a
+create is pending they show "Finishing setup" and poll once a second, up to
+20 times: an organization or project with `GetOrganization` or
+`GetProject`, until it answers the person's role as owner (a
+`PermissionDenied` means not yet), and a Secret's grants with the create
+sent again by `retry_uid`. They then list each grant not written, with a
+"Try again" that sends it again by `retry_uid` too. They stop polling when
+the dialog closes or unmounts, and then neither navigate, call back nor
+toast, so nothing is sent for what the person may delete next.
 
 In the annotations and shadow modes the console creates as its
 ServiceAccount, as before, and answers with the creator as owner at once,
