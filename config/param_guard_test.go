@@ -20,7 +20,7 @@ func TestParamGuard(t *testing.T) {
 	// operator of the secrets manager might, but is not the installer.
 	const erin = "oidc:erin@example.com"
 	editor := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: "configmap-editor"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: uniqueName("configmap-editor")},
 		Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{""},
 			Resources: []string{"configmaps"},
@@ -28,11 +28,11 @@ func TestParamGuard(t *testing.T) {
 		}},
 	}
 	requireAllowed(t, admin.Create(ctx, editor))
-	requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: "configmap-editor"},
+	grant(t, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: uniqueName("configmap-editor")},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: editor.Name},
 		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: erin}},
-	}))
+	})
 
 	get := func(t *testing.T) *corev1.ConfigMap {
 		t.Helper()
@@ -74,17 +74,17 @@ func TestParamGuard(t *testing.T) {
 
 	t.Run("installer allowed", func(t *testing.T) {
 		const frank = "oidc:frank@example.com"
-		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: "installer"},
+		grant(t, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: uniqueName("installer")},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: editor.Name},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: frank}},
-		}))
-		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: "param-writer"},
+		})
+		grant(t, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: uniqueName("param-writer")},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-policy-param-writer"},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: frank}},
-		}))
-		poll(t, func() bool { return as(t, frank).Update(ctx, get(t), client.DryRunAll) == nil })
+		})
+		requireAllowed(t, as(t, frank).Update(ctx, get(t), client.DryRunAll))
 		requireAllowed(t, as(t, frank).Delete(ctx, get(t), client.DryRunAll))
 	})
 }

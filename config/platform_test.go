@@ -145,11 +145,11 @@ func TestPlatformServiceAccounts(t *testing.T) {
 	requireAllowed(t, admin.Create(ctx, platformRole))
 	users := []string{platformUser, nearMissUser, automationUser, grace}
 	for _, user := range users {
-		requireAllowed(t, admin.Create(ctx, &rbacv1.ClusterRoleBinding{
+		grant(t, &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: uniqueName("platform")},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: platformRole.Name},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
-		}))
+		})
 	}
 
 	// probe changes the share annotations of a project, which only the
