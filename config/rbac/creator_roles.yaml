@@ -37,10 +37,12 @@ rules:
 ---
 # holos-unmanaged-namespace-creator carries
 # create unmanagednamespaces.secrets.holos.run, the virtual permission the
-# Namespace admission policy requires to create a Namespace that is not an
-# organization or project. Cluster administrators hold it through their
-# wildcard rules; bind it to automation that creates other Namespaces and is
-# not a cluster administrator.
+# Namespace admission policy requires of any user but a ServiceAccount or the
+# control plane to create a Namespace that is not an organization or project.
+# Cluster administrators hold it through their wildcard rules; bind it to the
+# people and other users, such as those of client certificates, who create
+# other Namespaces and are not cluster administrators. ServiceAccounts need
+# only create namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

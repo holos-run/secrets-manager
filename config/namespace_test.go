@@ -38,6 +38,27 @@ func TestNamespaceCreate(t *testing.T) {
 		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
 	})
 
+	// The check holds for every user but ServiceAccounts and the control
+	// plane, whatever their name, so it needs no subject prefix of its own.
+	for _, tc := range []struct {
+		user    string
+		allowed bool
+	}{
+		{user: automationUser, allowed: true},
+		{user: dave},
+		{user: robot},
+	} {
+		t.Run("unlabelled namespace for "+tc.user, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("automation")}}
+			err := as(t, tc.user).Create(ctx, ns)
+			if tc.allowed {
+				requireAllowed(t, err)
+			} else {
+				requireDenied(t, err, namespaceUnmanaged, "needs create unmanagednamespaces")
+			}
+		})
+	}
+
 	t.Run("unlabelled namespace allowed with create unmanagednamespaces", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unmanaged")}}
 		requireAllowed(t, admin.Create(ctx, ns))

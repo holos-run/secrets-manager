@@ -26,9 +26,23 @@
 # in the annotations and shadow modes it creates Namespaces for people,
 # without a creator annotation, after its own check.
 #
-# A person here is any user but the console's ServiceAccount and the control
-# plane: system:masters, nodes, kube-system ServiceAccounts and the
-# controller manager, scheduler and API server.
+# The platform ServiceAccounts of the param, such as Argo CD's application
+# controller syncing organizations and projects from git, are exempt in part,
+# and only when they create a Namespace the param's platformNamespaces names,
+# as holos-secrets-manager-namespace-update exempts them: they may set the
+# share and default sharing annotations, ownerReferences and
+# metadata.finalizers, and may leave out the creator annotation, so the
+# controller binds no owner. A creator annotation they set must still name
+# them, so the controller's bind is never used to make another user owner,
+# and the controller markers, the names, and the checks of create
+# organizations and create projects hold for them as for a person: which
+# organizations and projects a platform creates is RBAC's to decide. Any
+# other Namespace they create is checked as a person's.
+#
+# A person here is any user but the console's ServiceAccount, a platform
+# ServiceAccount creating a Namespace the param names, and the control plane:
+# system:masters, nodes, kube-system ServiceAccounts and the controller
+# manager, scheduler and API server.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -73,21 +87,47 @@ spec:
       expression: >-
         request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
         request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
-    - name: personAnnotations
+    # platformServiceAccounts and platformNamespaces parse the param's
+    # lists: ServiceAccount user names, system:serviceaccount:<namespace>:<name>,
+    # and Namespace names, separated by commas or white space. A test keeps
+    # them the same in every policy that reads them.
+    - name: platformServiceAccounts
       expression: >-
-        [variables.domain + '/creator', variables.domain + '/display-name', variables.domain + '/description']
+        params.data.?platformServiceAccounts.orValue('')
+        .replace(',', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+        .split(' ').filter(s, s.startsWith('system:serviceaccount:') && s.split(':').size() == 4)
+    - name: platformNamespaces
+      expression: >-
+        params.data.?platformNamespaces.orValue('')
+        .replace(',', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+        .split(' ').filter(s, s != '')
+    # isPlatform: a platform ServiceAccount of the param, in a Namespace the
+    # param names. Anywhere else the platform is checked as a person.
+    - name: isPlatform
+      expression: >-
+        request.userInfo.username in variables.platformServiceAccounts &&
+        object.metadata.name in variables.platformNamespaces
+    - name: allowedAnnotations
+      expression: >-
+        [variables.domain + '/creator', variables.domain + '/display-name', variables.domain + '/description'] +
+        (variables.isPlatform ?
+        [variables.domain + '/share-users', variables.domain + '/share-roles',
+        variables.domain + '/default-share-users', variables.domain + '/default-share-roles'] : [])
     - name: reservedAnnotations
       expression: >-
-        variables.annotations.filter(k, k.startsWith(variables.domain + '/') && !(k in variables.personAnnotations))
+        variables.annotations.filter(k, k.startsWith(variables.domain + '/') && !(k in variables.allowedAnnotations))
   validations:
     - expression: variables.isControlPlane || size(variables.reservedAnnotations) == 0
       messageExpression: >-
+        (variables.isPlatform ?
+        'a platform ServiceAccount may set only the creator, display name,
+        description, share and default sharing annotations' :
         'a person may set only the creator, display name and description
-        annotations of the metadata domain on an organization or project
+        annotations') + ' of the metadata domain on an organization or project
         Namespace, not ' + variables.reservedAnnotations.join(', ')
       reason: Forbidden
     - expression: >-
-        variables.isControlPlane ||
+        variables.isControlPlane || variables.isPlatform ||
         (size(object.metadata.?ownerReferences.orValue([])) == 0 &&
         size(object.metadata.?finalizers.orValue([])) == 0)
       message: >-
@@ -96,10 +136,12 @@ spec:
       reason: Forbidden
     - expression: >-
         !(variables.isOrganization || variables.isProject) ||
-        variables.annotations[?(variables.domain + '/creator')].orValue('') == request.userInfo.username
+        variables.annotations[?(variables.domain + '/creator')].orValue('') == request.userInfo.username ||
+        (variables.isPlatform && !(variables.domain + '/creator' in variables.annotations))
       message: >-
         an organization or project Namespace must carry the creator
-        annotation, equal to the user creating it
+        annotation, equal to the user creating it; a platform ServiceAccount
+        of the param may leave it out of a Namespace the param names
       reason: Forbidden
     - expression: >-
         !variables.isOrganization ||

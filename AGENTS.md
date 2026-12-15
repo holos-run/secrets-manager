@@ -224,6 +224,8 @@ In the annotations and shadow modes, a three-tier access control model is evalua
 
 Grant annotations: `holos.run/share-users`, `holos.run/share-roles`
 
+The admission policies (`config/policy`) let only the console's ServiceAccount write the share annotations, with one exception: the ServiceAccounts the param's `platformServiceAccounts` names, for a platform such as Argo CD syncing organizations and projects from git, in the organization and project Namespaces its `platformNamespaces` names (each a list of exact names separated by commas or white space; empty by default, which exempts no one). There, and nowhere else, they may write the share and default sharing annotations of the Namespace, create it with no creator annotation, set its owners and finalizers and change its labels and annotations outside the metadata domain, and set the owners and finalizers of its Secrets; every other rule, and every rule in any other Namespace, holds for them as for a person. Everyone who can act as a named ServiceAccount is a grant authority over the named Namespaces (`docs/authorization-modes.md`, Platform ServiceAccounts). `holos-secrets-manager-namespace-unmanaged` applies to every user but ServiceAccounts and the control plane.
+
 The `--metadata-domain` flag (default `"holos.run"`) configures the domain part
 of all console-managed Kubernetes label and annotation keys and the value of
 the standard `app.kubernetes.io/managed-by` label.
