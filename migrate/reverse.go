@@ -479,6 +479,12 @@ func WriteReverse(w io.Writer, in *Install, reversals []*Reversal, now time.Time
 	}
 	p.comment("The authorization mode is %s. The share annotations are rebuilt from the RoleBindings", in.Mode)
 	p.comment("and ScheduledGrants in force, then the mode is set to shadow.")
+	p.changes(reversals)
+	return p.err
+}
+
+// changes writes the annotation changes of reversals, then their findings.
+func (p *printer) changes(reversals []*Reversal) {
 	var findings []Finding
 	n := 0
 	for _, rv := range reversals {
@@ -500,7 +506,6 @@ func WriteReverse(w io.Writer, in *Install, reversals []*Reversal, now time.Time
 	p.document()
 	p.comment("Annotations to update: %d", n)
 	p.findings("Grants removed, narrowed, skipped or kept as ScheduledGrants", findings)
-	return p.err
 }
 
 // quoteJSON returns s as a YAML double-quoted string.
@@ -513,18 +518,80 @@ func quoteJSON(s string) string {
 // the kubernetes mode.
 var ErrNotKubernetes = errors.New("the authorization mode is not kubernetes")
 
+// maxReversePasses bounds the passes ApplyReverse makes to write annotations
+// that match RBAC.
+const maxReversePasses = 5
+
 // ApplyReverse writes the annotation changes of reversals as the console,
-// with a JSON merge patch of each object's annotations at the resource
-// version it was read at, then sets the authorization mode of the param to
-// shadow as the operator. It changes the mode only if every patch was
-// written and the mode is still kubernetes. Patches of Secrets go through the
-// metadata API, so their responses carry no Secret data.
+// then reads RBAC again with r and writes what changed since, until a pass
+// finds nothing to change, and only then sets the authorization mode of the
+// param to shadow as the operator. So a RoleBinding deleted while it writes,
+// which the reversals still hold, is not given back by the conversion. It
+// writes the changes of each pass after the first to w.
 //
+// It sets the mode only if it is still kubernetes, with an update at the
+// resource version of the param read before the last pass, so a change of
+// the param since fails it. It fails without changing the mode if RBAC still
+// changes after maxReversePasses passes. Writes to RBAC between the last pass
+// and the change of the mode are not seen: stop them first.
+//
+// Each object's annotations are written with a JSON merge patch at the
+// resource version they were read at, and Secrets through the metadata API,
+// so a concurrent change fails it and the responses carry no Secret data.
 // The console's ServiceAccount is the only user the admission policies let
-// write the share annotations, so console impersonates it; the operator
-// writes the param, which only cluster administrators and holders of
-// holos-policy-param-writer may.
-func ApplyReverse(ctx context.Context, console, operator client.Client, in *Install, reversals []*Reversal) error {
+// write the share annotations, so console impersonates it (ConsoleClient);
+// the operator writes the param, which only cluster administrators and
+// holders of holos-policy-param-writer may.
+func ApplyReverse(ctx context.Context, r client.Reader, console, operator client.Client, in *Install, reversals []*Reversal, now time.Time, w io.Writer) error {
+	for pass := 1; ; pass++ {
+		if err := writeAnnotations(ctx, console, in, reversals); err != nil {
+			return err
+		}
+
+		var cm corev1.ConfigMap
+		if err := operator.Get(ctx, in.Param, &cm); err != nil {
+			return fmt.Errorf("reading the policy param %s: %w", in.Param, err)
+		}
+		if mode := cm.Annotations[in.ModeAnnotation()]; mode != string(controller.ModeKubernetes) {
+			return fmt.Errorf("%w: it is %q now; the annotations are written, the mode is left as it is", ErrNotKubernetes, mode)
+		}
+		var err error
+		if reversals, err = PlanReverse(ctx, r, in, now); err != nil {
+			return err
+		}
+		if !changed(reversals) {
+			cm.Annotations[in.ModeAnnotation()] = string(controller.ModeShadow)
+			if err := operator.Update(ctx, &cm); err != nil {
+				return fmt.Errorf("setting the authorization mode of %s to shadow: %w", in.Param, err)
+			}
+			return nil
+		}
+		if pass == maxReversePasses {
+			return fmt.Errorf("RBAC changed during each of %d passes over the annotations, the mode is left as it is: "+
+				"stop writes to RoleBindings and ScheduledGrants, and run it again", maxReversePasses)
+		}
+		p := &printer{w: w}
+		p.document()
+		p.comment("RBAC changed while the annotations were written: pass %d", pass+1)
+		p.changes(reversals)
+		if p.err != nil {
+			return p.err
+		}
+	}
+}
+
+// changed reports whether any reversal changes an annotation.
+func changed(reversals []*Reversal) bool {
+	for _, rv := range reversals {
+		if len(rv.Changes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// writeAnnotations writes the annotation changes of reversals as console.
+func writeAnnotations(ctx context.Context, console client.Client, in *Install, reversals []*Reversal) error {
 	for _, rv := range reversals {
 		for _, c := range rv.Changes {
 			annotations := map[string]string{}
@@ -553,18 +620,6 @@ func ApplyReverse(ctx context.Context, console, operator client.Client, in *Inst
 				return fmt.Errorf("writing the share annotations of %s: %w", c.Object(), err)
 			}
 		}
-	}
-
-	var cm corev1.ConfigMap
-	if err := operator.Get(ctx, in.Param, &cm); err != nil {
-		return fmt.Errorf("reading the policy param %s: %w", in.Param, err)
-	}
-	if mode := cm.Annotations[in.ModeAnnotation()]; mode != string(controller.ModeKubernetes) {
-		return fmt.Errorf("%w: it is %q now; the annotations are written, the mode is left as it is", ErrNotKubernetes, mode)
-	}
-	cm.Annotations[in.ModeAnnotation()] = string(controller.ModeShadow)
-	if err := operator.Update(ctx, &cm); err != nil {
-		return fmt.Errorf("setting the authorization mode of %s to shadow: %w", in.Param, err)
 	}
 	return nil
 }

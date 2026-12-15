@@ -59,7 +59,9 @@ Run it as a cluster administrator: it writes the share annotations as the
 console's ServiceAccount, impersonated, as the admission policies let only it
 write them, so the console's ServiceAccount must hold patch on namespaces and
 secrets (apply config/deploy/console/shadow first); and it writes the policy
-param as you, which needs system:masters or holos-policy-param-writer. With
+param as you, which needs system:masters or holos-policy-param-writer. After
+writing it reads RBAC again and writes what changed, until a pass changes
+nothing, and only then sets the mode; stop writes to RBAC first. With
 --dry-run it prints the annotation changes and writes nothing.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -97,13 +99,11 @@ param as you, which needs system:masters or holos-policy-param-writer. With
 			if err := migrate.WriteReverse(out, in, reversals, now, !dryRun); err != nil || dryRun {
 				return err
 			}
-			consoleConfig := rest.CopyConfig(cfg)
-			consoleConfig.Impersonate = rest.ImpersonationConfig{UserName: in.ConsoleUser}
-			console, err := client.New(consoleConfig, client.Options{Scheme: controller.NewScheme()})
+			console, err := migrate.ConsoleClient(cfg, in)
 			if err != nil {
 				return err
 			}
-			if err := migrate.ApplyReverse(ctx, console, c, in, reversals); err != nil {
+			if err := migrate.ApplyReverse(ctx, c, console, c, in, reversals, now, out); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(out, "# Wrote the share annotations, and set the authorization mode of %s to shadow.\n", in.Param)

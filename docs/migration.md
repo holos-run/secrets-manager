@@ -256,11 +256,24 @@ holds as an editor. An expired grant, which grants nothing, is kept for the
 console to show. Any other grant of the annotations is removed and reported:
 RBAC no longer holds it.
 
-It refuses unless the mode is kubernetes, and sets the mode to shadow only
-after every annotation is written, and only if the mode is still kubernetes.
-It writes each object with a JSON merge patch at the resource version it
-read, Secrets through the metadata API, so a concurrent change fails it; run
-it again. Stop the console's writes first.
+It refuses unless the mode is kubernetes. It writes each object with a JSON
+merge patch at the resource version it read, Secrets through the metadata
+API, so a concurrent change fails it; run it again. RBAC read once may be
+stale by the time the annotations are written: a RoleBinding deleted with
+kubectl during the run would still be in them, and the conversion would
+write it again. So after writing it reads RBAC again and writes what
+changed, pass after pass, until a pass finds nothing to change, and prints
+the changes of each further pass. Only then does it set the mode to shadow,
+with an update at the resource version of the param it read before that
+last pass, so the update fails if the param changed since, and only if the
+mode is still kubernetes. If RBAC still changes after five passes it fails
+and leaves the mode as it is.
+
+A write to RBAC between the last pass and the change of the mode is still
+not seen, so stop writes first: the console's, and anyone's to RoleBindings
+and ScheduledGrants in organization and project Namespaces. After the
+rollback, run `migrate --dry-run` and check that the plan deletes nothing it
+should keep and creates nothing revoked.
 
 Bindings of other sources stay after the rollback, and the conversion writes
 a migration binding beside each, as the rebuilt annotations ask: a grant

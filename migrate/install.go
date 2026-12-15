@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/holos-run/secrets-manager/console/resolver"
@@ -62,4 +63,13 @@ func ReadInstall(ctx context.Context, r client.Reader, param types.NamespacedNam
 	}
 	in.Mode = mode
 	return in, nil
+}
+
+// ConsoleClient returns a client of cfg that impersonates the console's
+// ServiceAccount, the only user the admission policies let write the share
+// annotations. The caller needs impersonate on it.
+func ConsoleClient(cfg *rest.Config, in *Install) (client.Client, error) {
+	cfg = rest.CopyConfig(cfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: in.ConsoleUser}
+	return client.New(cfg, client.Options{Scheme: controller.NewScheme()})
 }
