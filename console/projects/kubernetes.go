@@ -212,11 +212,11 @@ func (h *Handler) deleteProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 // The controller then binds the creator holos-project-owner. The console
 // waits for the person to hold the owner tier, up to the Authorizer's
 // CreateTimeout, and answers with the project pending if they do not. A
-// request sent again by the creator, for the same organization, finds the
-// Namespace they created and answers the same way, in place of
-// AlreadyExists: the console's ServiceAccount lists the Namespace, which the
-// person cannot read until they are bound, and compares its creator
-// annotation to the person.
+// request sent again by the creator, for the same organization, display name
+// and description, finds the Namespace they created and answers the same
+// way, in place of AlreadyExists: the console's ServiceAccount lists the
+// Namespace, which the person cannot read until they are bound, and compares
+// its creator annotation to the person.
 func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.CreateProjectRequest) (*connect.Response[consolev1.CreateProjectResponse], error) {
 	if msg.Organization == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("organization is required"))
@@ -238,8 +238,9 @@ func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 	ns := h.k8s.projectNamespace(msg.Name, msg.DisplayName, msg.Description, msg.Organization)
 	ns.Annotations[h.k8s.Resolver.CreatorAnnotation()] = user
 	created, err := cs.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		created, err = h.ownProject(ctx, msg.Name, msg.Organization, user, err)
+	retried := apierrors.IsAlreadyExists(err)
+	if retried {
+		created, err = h.ownProject(ctx, msg.Name, ns, err)
 	}
 	if err != nil {
 		err = authz.KubeError(err, scope, projectName(msg.Name), needOrgOwner)
@@ -256,13 +257,17 @@ func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 		slog.WarnContext(ctx, "waiting for the owner role of a new project",
 			slog.String("project", msg.Name), slog.Any("error", err))
 	}
+	logMsg, action := "project created", "project_create"
+	if retried {
+		logMsg, action = "project create retried", "project_create_retried"
+	}
 	role := rbac.RoleUnspecified
 	if owner {
 		role = rbac.RoleOwner
-		h.audit(ctx, slog.LevelInfo, "project created", "project_create", claims, msg.Name, msg.Organization)
 	} else {
-		h.audit(ctx, slog.LevelInfo, "project created, owner role pending", "project_create_pending", claims, msg.Name, msg.Organization)
+		logMsg, action = logMsg+", owner role pending", action+"_pending"
 	}
+	h.audit(ctx, slog.LevelInfo, logMsg, action, claims, msg.Name, msg.Organization)
 	return connect.NewResponse(&consolev1.CreateProjectResponse{
 		Name:    msg.Name,
 		Project: h.buildProject(created, nil, nil, role),
@@ -270,18 +275,25 @@ func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 	}), nil
 }
 
-// ownProject returns the project Namespace of a name if user created it in
-// org and it is not being deleted, and exists, the AlreadyExists error of the
-// person's create, otherwise.
-func (h *Handler) ownProject(ctx context.Context, name, org, user string, exists error) (*corev1.Namespace, error) {
+// ownProject returns the project Namespace of a name if it is the one want,
+// the Namespace of the person's create, would have been: its creator,
+// organization, display name and description are want's, and it is not
+// being deleted. Otherwise it returns exists, the AlreadyExists error of the
+// person's create.
+func (h *Handler) ownProject(ctx context.Context, name string, want *corev1.Namespace, exists error) (*corev1.Namespace, error) {
 	ns, err := h.k8s.findProject(ctx, name)
 	if err != nil {
 		return nil, err
 	}
+	r := h.k8s.Resolver
 	if ns == nil || ns.DeletionTimestamp != nil ||
-		ns.Annotations[h.k8s.Resolver.CreatorAnnotation()] != user ||
-		ns.Labels[h.k8s.Resolver.OrganizationLabel()] != org {
+		ns.Labels[r.OrganizationLabel()] != want.Labels[r.OrganizationLabel()] {
 		return nil, exists
+	}
+	for _, key := range []string{r.CreatorAnnotation(), r.DisplayNameAnnotation(), r.DescriptionAnnotation()} {
+		if ns.Annotations[key] != want.Annotations[key] {
+			return nil, exists
+		}
 	}
 	return ns, nil
 }

@@ -151,7 +151,8 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 	data := mergeStringData(msg.Data, msg.StringData)
 	ns := h.k8s.Resolver.ProjectNamespace(msg.Project)
 	secret, err := k8s.create(ctx, ns, msg.Name, data, annotations)
-	if apierrors.IsAlreadyExists(err) {
+	retried := apierrors.IsAlreadyExists(err)
+	if retried {
 		secret, err = h.ownSecret(ctx, k8s, msg.Project, msg.Name, annotations, data, err)
 	}
 	if err != nil {
@@ -169,8 +170,12 @@ func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, 
 	users, roles := g.plan(ctx, msg.UserGrants, msg.RoleGrants)
 	pending := g.write(ctx, h.authz.CreateTimeout())
 
-	slog.InfoContext(ctx, "secret created",
-		slog.String("action", "secret_create"),
+	logMsg, action := "secret created", "secret_create"
+	if retried {
+		logMsg, action = "secret create retried", "secret_create_retried"
+	}
+	slog.InfoContext(ctx, logMsg,
+		slog.String("action", action),
 		slog.String("resource_type", auditResourceType),
 		slog.String("authorization_mode", string(authz.ModeKubernetes)),
 		slog.String("secret", msg.Name),

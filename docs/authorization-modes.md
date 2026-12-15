@@ -187,10 +187,12 @@ deletes, leaves the grant `PENDING`, as a missing Role does.
 
 Sending the same request again is safe. If the person's create answers
 `AlreadyExists`, the console checks whether the person made it: a Namespace
-by its creator annotation (the ServiceAccount lists it, as the person may not
+by its creator, display name and description annotations, and for a project
+its organization label (the ServiceAccount lists it, as the person may not
 read it yet), and a Secret as the person by its creator, description, URL
 and data. If so it waits again and answers as before, writing the grants
-still pending; if not, the person gets `AlreadyExists`. Only those allowed to
+still pending, and logs the `*_create_retried` audit action in place of
+`*_create`; if not, the person gets `AlreadyExists`. Only those allowed to
 create learn that a name exists: the API server authorizes and admits a
 create before it looks for the object. The SPA's create dialogs send a
 pending create again once a second, up to 20 times, showing "Finishing

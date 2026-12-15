@@ -167,6 +167,11 @@ func TestCreateAsPerson(t *testing.T) {
 		// may create an organization learn that it exists.
 		_, err = createOrg(alice, f.org)
 		wantCode(t, alice, err, connect.CodeAlreadyExists, "already exists")
+		// Nor is one of another display name.
+		_, err = c.organizations.CreateOrganization(as(alice), connect.NewRequest(&consolev1.CreateOrganizationRequest{
+			Name: org, DisplayName: "Other " + org,
+		}))
+		wantCode(t, alice, err, connect.CodeAlreadyExists, "already exists")
 		_, err = createOrg(bob, org)
 		wantCode(t, bob, err, connect.CodePermissionDenied, "requires organization creator")
 		_, err = createOrg(gina, uniqueName("o"))
@@ -188,6 +193,11 @@ func TestCreateAsPerson(t *testing.T) {
 		}
 		// One she did not create is not hers.
 		_, err = c.projects.CreateProject(as(alice), connect.NewRequest(&consolev1.CreateProjectRequest{Name: f.project, Organization: f.org}))
+		wantCode(t, alice, err, connect.CodeAlreadyExists, "already exists")
+		// Nor is one of another description.
+		_, err = c.projects.CreateProject(as(alice), connect.NewRequest(&consolev1.CreateProjectRequest{
+			Name: project, Organization: f.org, Description: "made again",
+		}))
 		wantCode(t, alice, err, connect.CodeAlreadyExists, "already exists")
 		// bob is an editor of the organization, not its owner.
 		_, err = c.projects.CreateProject(as(bob), connect.NewRequest(&consolev1.CreateProjectRequest{Name: uniqueName("p"), Organization: f.org}))
