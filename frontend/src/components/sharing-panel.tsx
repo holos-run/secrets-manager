@@ -13,24 +13,51 @@ import {
 } from '@/components/ui/select'
 import { Trash2 } from 'lucide-react'
 import { Role } from '@/gen/holos/console/v1/rbac_pb'
+import { GrantState } from '@/gen/holos/console/v1/secrets_pb'
+import type { GrantOutcome } from '@/lib/grant-outcomes'
 
 export interface Grant {
   principal: string
   role: Role
   nbf?: bigint
   exp?: bigint
+  // readOnly marks a grant the console does not manage, such as a
+  // RoleBinding made with kubectl: it is shown, never changed or removed.
+  readOnly?: boolean
+}
+
+// notable returns the outcomes the person should see after a save: grants
+// that failed or wait, and grants written with a note.
+function notable(outcomes: GrantOutcome[]): GrantOutcome[] {
+  return outcomes.filter((o) =>
+    o.state === GrantState.FAILED || o.state === GrantState.PENDING || (o.state === GrantState.WRITTEN && o.message !== ''),
+  )
+}
+
+function outcomeLabel(state: GrantState): string {
+  switch (state) {
+    case GrantState.FAILED: return 'Not saved'
+    case GrantState.PENDING: return 'Pending'
+    default: return 'Saved'
+  }
 }
 
 export interface SharingPanelProps {
   userGrants: Grant[]
   roleGrants: Grant[]
   isOwner: boolean
-  onSave: (userGrants: Grant[], roleGrants: Grant[]) => Promise<void>
+  // onSave saves the grants. It may return what the save did with each
+  // grant, and the panel then shows those that failed or wait.
+  onSave: (userGrants: Grant[], roleGrants: Grant[]) => Promise<GrantOutcome[] | void>
   isSaving: boolean
   title?: string
   description?: string
   draft?: boolean
   onDraftChange?: (userGrants: Grant[], roleGrants: Grant[]) => void
+  // grantsHidden says the server did not send the grants, as it does not
+  // to anyone who may not share: the panel shows the person's own role.
+  grantsHidden?: boolean
+  userRole?: Role
 }
 
 function createGrantRowId(kind: 'user' | 'role'): string {
@@ -117,16 +144,23 @@ function defaultExpirationUTC(): bigint {
   return BigInt(Math.floor(lastDayOfNextMonth.getTime() / 1000))
 }
 
-export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving, title = 'Sharing', description, draft = false, onDraftChange }: SharingPanelProps) {
+export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving, title = 'Sharing', description, draft = false, onDraftChange, grantsHidden = false, userRole }: SharingPanelProps) {
   const [editing, setEditing] = useState(false)
   const [editUserRows, setEditUserRows] = useState<GrantRow[]>([])
   const [editRoleRows, setEditRoleRows] = useState<GrantRow[]>([])
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [outcomes, setOutcomes] = useState<GrantOutcome[]>([])
+
+  // Read-only grants are not edited: the server keeps them whatever the
+  // request names, so the editor shows them apart and does not send them.
+  const readOnlyUsers = userGrants.filter((grant) => grant.readOnly)
+  const readOnlyRoles = roleGrants.filter((grant) => grant.readOnly)
 
   const handleEdit = () => {
-    setEditUserRows(userGrants.map((grant) => createGrantRow('user', { ...grant })))
-    setEditRoleRows(roleGrants.map((grant) => createGrantRow('role', { ...grant })))
+    setEditUserRows(userGrants.filter((grant) => !grant.readOnly).map((grant) => createGrantRow('user', { ...grant })))
+    setEditRoleRows(roleGrants.filter((grant) => !grant.readOnly).map((grant) => createGrantRow('role', { ...grant })))
     setSaveError(null)
+    setOutcomes([])
     setEditing(true)
   }
 
@@ -139,7 +173,8 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
     const users = editUserRows.map((row) => row.grant).filter((grant) => grant.principal.trim() !== '')
     const roles = editRoleRows.map((row) => row.grant).filter((grant) => grant.principal.trim() !== '')
     try {
-      await onSave(users, roles)
+      const results = await onSave(users, roles)
+      setOutcomes(notable(results ?? []))
       setEditing(false)
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err))
@@ -181,14 +216,20 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
       <div className="mt-6">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-medium">{title}</h3>
-          {isOwner && (
+          {isOwner && !grantsHidden && (
             <Button variant="ghost" size="sm" onClick={handleEdit}>Edit</Button>
           )}
         </div>
         {description && (
           <p className="text-sm text-muted-foreground mt-1">{description}</p>
         )}
-        {!hasGrants ? (
+        <GrantOutcomes outcomes={outcomes} />
+        {grantsHidden ? (
+          <p className="text-sm text-muted-foreground">
+            Only owners see who has access.
+            {userRole != null && userRole !== Role.UNSPECIFIED && <> Your role: <span className="font-medium text-foreground">{roleName(userRole)}</span>.</>}
+          </p>
+        ) : !hasGrants ? (
           <p className="text-sm text-muted-foreground">No sharing grants configured.</p>
         ) : (
           <div className="mt-2 flex flex-col gap-2">
@@ -196,12 +237,7 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
               <div>
                 <p className="text-xs text-muted-foreground">Users</p>
                 <ul className="flex flex-col gap-1">
-                  {userGrants.map((g) => (
-                    <li key={g.principal} className="text-sm">
-                      <span className="font-medium">{g.principal}</span>
-                      <span className="text-muted-foreground ml-2">{grantSecondary(g.role, g.nbf, g.exp)}</span>
-                    </li>
-                  ))}
+                  {userGrants.map((g, i) => <GrantItem key={`${i}-${g.principal}`} grant={g} />)}
                 </ul>
               </div>
             )}
@@ -209,12 +245,7 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
               <div>
                 <p className="text-xs text-muted-foreground">Roles</p>
                 <ul className="flex flex-col gap-1">
-                  {roleGrants.map((g) => (
-                    <li key={g.principal} className="text-sm">
-                      <span className="font-medium">{g.principal}</span>
-                      <span className="text-muted-foreground ml-2">{grantSecondary(g.role, g.nbf, g.exp)}</span>
-                    </li>
-                  ))}
+                  {roleGrants.map((g, i) => <GrantItem key={`${i}-${g.principal}`} grant={g} />)}
                 </ul>
               </div>
             )}
@@ -233,6 +264,7 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
 
       <div>
         <p className="text-xs text-muted-foreground mb-2">Users</p>
+        <ReadOnlyGrants grants={readOnlyUsers} />
         {editUserRows.map(({ id, grant }, i) => (
           <div key={id} className="mb-3 flex flex-col gap-2">
             <div className="flex flex-col md:flex-row gap-2 items-stretch md:items-center">
@@ -313,6 +345,7 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
 
       <div>
         <p className="text-xs text-muted-foreground mb-2">Roles</p>
+        <ReadOnlyGrants grants={readOnlyRoles} />
         {editRoleRows.map(({ id, grant }, i) => (
           <div key={id} className="mb-3 flex flex-col gap-2">
             <div className="flex flex-col md:flex-row gap-2 items-stretch md:items-center">
@@ -404,6 +437,52 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
         <Button variant="ghost" size="sm" onClick={handleCancel}>Cancel</Button>
       </div>
     </div>
+  )
+}
+
+// readOnlyNote explains a read-only grant.
+const readOnlyNote = 'Managed outside the console, such as with kubectl: it cannot be changed here.'
+
+function GrantItem({ grant }: { grant: Grant }) {
+  return (
+    <li className="text-sm">
+      <span className="font-medium">{grant.principal}</span>
+      <span className="text-muted-foreground ml-2">{grantSecondary(grant.role, grant.nbf, grant.exp)}</span>
+      {grant.readOnly && (
+        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground" title={readOnlyNote}>read-only</span>
+      )}
+    </li>
+  )
+}
+
+function ReadOnlyGrants({ grants }: { grants: Grant[] }) {
+  if (grants.length === 0) return null
+  return (
+    <ul className="mb-3 flex flex-col gap-1" aria-label="read-only grants">
+      {grants.map((g, i) => <GrantItem key={`${i}-${g.principal}`} grant={g} />)}
+    </ul>
+  )
+}
+
+// GrantOutcomes shows the grants a save did not write, or wrote with a
+// note: each grant succeeds or fails alone.
+function GrantOutcomes({ outcomes }: { outcomes: GrantOutcome[] }) {
+  if (outcomes.length === 0) return null
+  const failed = outcomes.some((o) => o.state === GrantState.FAILED)
+  return (
+    <Alert variant={failed ? 'destructive' : 'default'} className="mt-2">
+      <AlertDescription>
+        <p>{failed ? 'Some grants were not saved.' : 'Some grants need attention.'}</p>
+        <ul className="mt-1 flex flex-col gap-1">
+          {outcomes.map((o, i) => (
+            <li key={`${i}-${o.principal}`}>
+              <span className="font-medium">{o.principal}</span>
+              {' \u00b7 '}{outcomeLabel(o.state)}{o.message && `: ${o.message}`}
+            </li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
   )
 }
 

@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { SharingPanel, type Grant } from './sharing-panel'
+import type { GrantOutcome } from '@/lib/grant-outcomes'
 import { Role } from '@/gen/holos/console/v1/rbac_pb'
+import { GrantState } from '@/gen/holos/console/v1/secrets_pb'
 import { vi } from 'vitest'
 
 function grant(principal: string, role: Role, nbf?: bigint, exp?: bigint): Grant {
@@ -635,6 +637,101 @@ describe('SharingPanel', () => {
 
       // Bob should be back
       expect(screen.getByText('bob@example.com')).toBeInTheDocument()
+    })
+  })
+
+  describe('grants the console does not manage', () => {
+    const readOnly = { ...grant('ops@example.com', Role.VIEWER), readOnly: true }
+
+    it('marks them read-only', () => {
+      render(
+        <SharingPanel userGrants={[readOnly]} roleGrants={[]} isOwner={true} onSave={vi.fn()} isSaving={false} />,
+      )
+      expect(screen.getByText('ops@example.com')).toBeInTheDocument()
+      expect(screen.getByText('read-only')).toBeInTheDocument()
+    })
+
+    it('shows them apart in edit mode and does not send them', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      render(
+        <SharingPanel
+          userGrants={[readOnly, grant('alice@example.com', Role.OWNER)]}
+          roleGrants={[]}
+          isOwner={true}
+          onSave={onSave}
+          isSaving={false}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /edit/i }))
+
+      const fixed = screen.getByRole('list', { name: 'read-only grants' })
+      expect(within(fixed).getByText('ops@example.com')).toBeInTheDocument()
+      expect(screen.getAllByPlaceholderText('Email address').map((input) => (input as HTMLInputElement).value)).toEqual(['alice@example.com'])
+      expect(screen.getAllByRole('button', { name: 'remove' })).toHaveLength(1)
+
+      fireEvent.click(screen.getByRole('button', { name: /save/i }))
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledWith([{ principal: 'alice@example.com', role: Role.OWNER }], [])
+      })
+    })
+  })
+
+  describe('hidden grants', () => {
+    it('shows the person their own role and no edit button', () => {
+      render(
+        <SharingPanel
+          userGrants={[]}
+          roleGrants={[]}
+          isOwner={false}
+          grantsHidden={true}
+          userRole={Role.EDITOR}
+          onSave={vi.fn()}
+          isSaving={false}
+        />,
+      )
+      expect(screen.getByText(/only owners see who has access/i)).toBeInTheDocument()
+      expect(screen.getByText('Editor')).toBeInTheDocument()
+      expect(screen.queryByText(/no sharing grants/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('grant outcomes', () => {
+    async function save(outcomes: GrantOutcome[]) {
+      render(
+        <SharingPanel
+          userGrants={[grant('alice@example.com', Role.OWNER)]}
+          roleGrants={[]}
+          isOwner={true}
+          onSave={vi.fn().mockResolvedValue(outcomes)}
+          isSaving={false}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /edit/i }))
+      fireEvent.click(screen.getByRole('button', { name: /save/i }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument())
+    }
+
+    it('lists the grants that failed or wait', async () => {
+      await save([
+        { principal: 'alice@example.com', state: GrantState.WRITTEN, message: '' },
+        { principal: 'bob@example.com', state: GrantState.FAILED, message: 'permission denied' },
+        { principal: 'dev-team', state: GrantState.PENDING, message: 'waiting for its role' },
+      ])
+      expect(screen.getByText(/some grants were not saved/i)).toBeInTheDocument()
+      expect(screen.getByText(/Not saved: permission denied/)).toBeInTheDocument()
+      expect(screen.getByText(/Pending: waiting for its role/)).toBeInTheDocument()
+    })
+
+    it('shows a note on a written grant', async () => {
+      await save([{ principal: 'bob@example.com', state: GrantState.WRITTEN, message: 'written as editor' }])
+      expect(screen.getByText(/some grants need attention/i)).toBeInTheDocument()
+      expect(screen.getByText(/Saved: written as editor/)).toBeInTheDocument()
+    })
+
+    it('shows nothing when every grant was written', async () => {
+      await save([{ principal: 'alice@example.com', state: GrantState.WRITTEN, message: '' }])
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
 })

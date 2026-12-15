@@ -41,6 +41,7 @@ const mockOrg = {
   userGrants: [{ principal: 'alice@example.com', role: 3 }],
   roleGrants: [],
   userRole: 3, // OWNER
+  grantsHidden: false,
 }
 
 function setupMocks(overrides: Partial<typeof mockOrg> = {}) {
@@ -230,6 +231,33 @@ describe('OrgSettingsPage', () => {
         )
       })
       expect(toast.success).toHaveBeenCalledWith('Sharing saved')
+    })
+
+    it('shows the grants a save did not write', async () => {
+      setupMocks()
+      ;(useUpdateOrganizationSharing as Mock).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue({
+          userGrantResults: [
+            { grant: { principal: 'bob@example.com', role: 1 }, state: 3, message: 'permission denied: requires organization owner' },
+          ],
+          roleGrantResults: [],
+        }),
+        isPending: false,
+      })
+      render(<OrgSettingsPage />)
+      const editButtons = screen.getAllByRole('button', { name: /^edit$/i })
+      fireEvent.click(editButtons[editButtons.length - 1])
+      fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+      expect(await screen.findByText(/some grants were not saved/i)).toBeInTheDocument()
+      expect(screen.getByText(/requires organization owner/)).toBeInTheDocument()
+      expect(toast.error).toHaveBeenCalledWith('Some grants were not saved')
+    })
+
+    it('shows only their own role to those who may not see the grants', () => {
+      setupMocks({ userGrants: [], userRole: 2, grantsHidden: true })
+      render(<OrgSettingsPage />)
+      expect(screen.getByText(/only owners see who has access/i)).toBeInTheDocument()
+      expect(screen.getByText('Editor')).toBeInTheDocument()
     })
   })
 

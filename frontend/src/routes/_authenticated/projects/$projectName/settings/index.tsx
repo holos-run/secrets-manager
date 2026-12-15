@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { SharingPanel, type Grant } from '@/components/sharing-panel'
+import { grantOutcomes, savedToast } from '@/lib/grant-outcomes'
 import { InlineEditField } from '@/components/inline-edit-field'
 import { Role } from '@/gen/holos/console/v1/rbac_pb'
 import { useGetProject, useUpdateProject, useUpdateProjectSharing, useUpdateProjectDefaultSharing, useDeleteProject } from '@/queries/projects'
@@ -79,8 +80,10 @@ export function ProjectSettingsPage({ projectName: propProjectName }: { projectN
 
   const handleSaveSharing = async (userGrants: Grant[], roleGrants: Grant[]) => {
     try {
-      await updateProjectSharing.mutateAsync({ name: projectName, userGrants, roleGrants })
-      toast.success('Sharing saved')
+      const response = await updateProjectSharing.mutateAsync({ name: projectName, userGrants, roleGrants })
+      const outcomes = grantOutcomes(response.userGrantResults, response.roleGrantResults)
+      savedToast(outcomes)
+      return outcomes
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
       throw err
@@ -194,6 +197,8 @@ export function ProjectSettingsPage({ projectName: propProjectName }: { projectN
             isOwner={isOwner}
             onSave={handleSaveSharing}
             isSaving={updateProjectSharing.isPending}
+            grantsHidden={project?.grantsHidden}
+            userRole={project?.userRole}
           />
 
           {/* Default Secret Sharing section */}
