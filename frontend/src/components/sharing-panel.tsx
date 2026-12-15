@@ -28,6 +28,9 @@ export interface Grant {
   // no person, such as a ServiceAccount or the Group system:authenticated;
   // principal is then its name as RBAC holds it.
   subjectKind?: string
+  // status says why the controller refused to write the RoleBinding of a
+  // read-only ScheduledGrant: the grant is not in force.
+  status?: string
 }
 
 // notable returns the outcomes the person should see after a save: grants
@@ -444,10 +447,17 @@ export function SharingPanel({ userGrants, roleGrants, isOwner, onSave, isSaving
   )
 }
 
-// readOnlyNote explains a read-only grant, and subjectNote one to a subject
-// who is no person.
+// readOnlyNote explains a read-only grant, subjectNote one to a subject who
+// is no person, and endedNote a ScheduledGrant the controller refused.
 const readOnlyNote = 'Managed outside the console, such as with kubectl: it cannot be changed here.'
 const subjectNote = 'Not a person: bound outside the console, such as with kubectl. It cannot be changed here.'
+const endedNote = 'The controller did not write this grant. Delete its ScheduledGrant, such as with kubectl, to share it again.'
+
+function note(grant: Grant): string {
+  if (grant.subjectKind) return subjectNote
+  if (grant.status) return endedNote
+  return readOnlyNote
+}
 
 function GrantItem({ grant }: { grant: Grant }) {
   return (
@@ -457,8 +467,11 @@ function GrantItem({ grant }: { grant: Grant }) {
       )}
       <span className={grant.subjectKind ? 'font-mono' : 'font-medium'}>{grant.principal}</span>
       <span className="text-muted-foreground ml-2">{grantSecondary(grant.role, grant.nbf, grant.exp)}</span>
+      {grant.status && (
+        <span className="ml-2 text-xs text-destructive">Not in force: {grant.status}</span>
+      )}
       {grant.readOnly && (
-        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground" title={grant.subjectKind ? subjectNote : readOnlyNote}>read-only</span>
+        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground" title={note(grant)}>read-only</span>
       )}
     </li>
   )

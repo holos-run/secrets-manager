@@ -948,7 +948,14 @@ type ShareGrant struct {
 	// it, namespace/name for a ServiceAccount. A ServiceAccount or a User is
 	// among the user grants, a Group among the role grants. It is empty for a
 	// person.
-	SubjectKind   string `protobuf:"bytes,6,opt,name=subject_kind,json=subjectKind,proto3" json:"subject_kind,omitempty"`
+	SubjectKind string `protobuf:"bytes,6,opt,name=subject_kind,json=subjectKind,proto3" json:"subject_kind,omitempty"`
+	// status is, for a read_only grant of a ScheduledGrant the controller ended
+	// without writing its RoleBinding, why: the reason of its Granted
+	// condition and its message, such as "Denied: ...". The grant is not in
+	// force, and a save of the same grant fails while the ScheduledGrant is
+	// there: delete it, such as with kubectl, to share it again. It is empty
+	// for any other grant.
+	Status        string `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1021,6 +1028,13 @@ func (x *ShareGrant) GetReadOnly() bool {
 func (x *ShareGrant) GetSubjectKind() string {
 	if x != nil {
 		return x.SubjectKind
+	}
+	return ""
+}
+
+func (x *ShareGrant) GetStatus() string {
+	if x != nil {
+		return x.Status
 	}
 	return ""
 }
@@ -1351,7 +1365,7 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\rgrants_hidden\x18\n" +
 	" \x01(\bR\fgrantsHiddenB\x0e\n" +
 	"\f_descriptionB\x06\n" +
-	"\x04_url\"\xd4\x01\n" +
+	"\x04_url\"\xec\x01\n" +
 	"\n" +
 	"ShareGrant\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12*\n" +
@@ -1359,7 +1373,8 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\x03nbf\x18\x03 \x01(\x03H\x00R\x03nbf\x88\x01\x01\x12\x15\n" +
 	"\x03exp\x18\x04 \x01(\x03H\x01R\x03exp\x88\x01\x01\x12\x1b\n" +
 	"\tread_only\x18\x05 \x01(\bR\breadOnly\x12!\n" +
-	"\fsubject_kind\x18\x06 \x01(\tR\vsubjectKindB\x06\n" +
+	"\fsubject_kind\x18\x06 \x01(\tR\vsubjectKind\x12\x16\n" +
+	"\x06status\x18\a \x01(\tR\x06statusB\x06\n" +
 	"\x04_nbfB\x06\n" +
 	"\x04_exp\"\xc2\x01\n" +
 	"\x14UpdateSharingRequest\x12\x12\n" +

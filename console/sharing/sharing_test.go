@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestGrants(t *testing.T) {
 		return secretsv1alpha1.ScheduledGrant{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: managed},
 			Spec: secretsv1alpha1.ScheduledGrantSpec{
-				Subject: user("sam@example.com"), RoleRef: clusterRole("holos-project-viewer"),
+				Subject: user(name + "@example.com"), RoleRef: clusterRole("holos-project-viewer"),
 				NotBefore: metav1.NewTime(now.Add(time.Hour)),
 			},
 			Status: status,
@@ -117,7 +118,12 @@ func TestGrants(t *testing.T) {
 		ScheduledGrants: []secretsv1alpha1.ScheduledGrant{
 			sg("waiting", secretsv1alpha1.ScheduledGrantStatus{}),
 			sg("written", secretsv1alpha1.ScheduledGrantStatus{RoleBinding: &secretsv1alpha1.RoleBindingReference{Name: "x"}}),
-			sg("denied", secretsv1alpha1.ScheduledGrantStatus{Conditions: []metav1.Condition{{Type: "Granted", Status: metav1.ConditionFalse, Reason: "Denied"}}}),
+			// One that ended without its RoleBinding is shown read-only
+			// with why; one revoked or expired is not.
+			sg("denied", endedStatus("Denied", "the requester no longer holds the role")),
+			sg("invalid", endedStatus("Invalid", "")),
+			sg("revoked", endedStatus("Revoked", "the RoleBinding was deleted")),
+			sg("expired", endedStatus("Expired", "")),
 		},
 	}
 
@@ -140,7 +146,9 @@ func TestGrants(t *testing.T) {
 		ns + "/ci":             {consolev1.Role_ROLE_VIEWER, true, false, false, "ServiceAccount"},
 		"system:authenticated": {consolev1.Role_ROLE_VIEWER, true, false, false, "Group"},
 		"ivan@example.com":     {consolev1.Role_ROLE_EDITOR, true, false, false, "User"},
-		"sam@example.com":      {consolev1.Role_ROLE_VIEWER, false, true, false, ""},
+		"waiting@example.com":  {consolev1.Role_ROLE_VIEWER, false, true, false, ""},
+		"denied@example.com":   {consolev1.Role_ROLE_VIEWER, true, true, false, ""},
+		"invalid@example.com":  {consolev1.Role_ROLE_VIEWER, true, true, false, ""},
 	}
 	if len(got) != len(want) || len(users)+len(roles) != len(want) {
 		t.Fatalf("grants = %v, want those of %v", got, want)
@@ -150,6 +158,15 @@ func TestGrants(t *testing.T) {
 		if g == nil || g.Role != w.role || g.ReadOnly != w.readOnly || (g.Nbf != nil) != w.nbf || (g.Exp != nil) != w.exp ||
 			g.SubjectKind != w.subjectKind {
 			t.Errorf("grant of %s = %v, want %+v", principal, g, w)
+		}
+	}
+	for principal, status := range map[string]string{
+		"waiting@example.com": "",
+		"denied@example.com":  "Denied: the requester no longer holds the role",
+		"invalid@example.com": "Invalid",
+	} {
+		if g := got[principal]; g.GetStatus() != status {
+			t.Errorf("status of %s = %q, want %q", principal, g.GetStatus(), status)
 		}
 	}
 	if g := got["alice@example.com"]; g.GetExp() != exp.Unix() {
@@ -172,6 +189,14 @@ func TestGrants(t *testing.T) {
 	if secret := config.Grants(objs, Target{Namespace: ns, Secret: db}); len(secret) != 0 {
 		t.Errorf("grants of db = %v, want none of an earlier Secret", secret)
 	}
+}
+
+// endedStatus returns the status of a ScheduledGrant the controller ended
+// for a reason.
+func endedStatus(reason, message string) secretsv1alpha1.ScheduledGrantStatus {
+	return secretsv1alpha1.ScheduledGrantStatus{Conditions: []metav1.Condition{
+		{Type: "Granted", Status: metav1.ConditionFalse, Reason: reason, Message: message},
+	}}
 }
 
 // writer returns a Writer of the target with fake clients holding objs.
@@ -506,6 +531,49 @@ func TestSaveCancelWritten(t *testing.T) {
 			_, err = cs.RbacV1().RoleBindings(ns).Get(ctx, rb.Name, metav1.GetOptions{})
 			if kept := err == nil; kept != tt.want {
 				t.Errorf("binding kept = %v, want %v (err %v)", kept, tt.want, err)
+			}
+		})
+	}
+}
+
+// TestSaveScheduledEnded checks that a grant whose ScheduledGrant is there
+// and ended fails with why, and is not counted as written, also when the
+// save read it.
+func TestSaveScheduledEnded(t *testing.T) {
+	ctx := context.Background()
+	start := now.Add(time.Hour)
+	subject := user("erin@example.com")
+	request := []*consolev1.ShareGrant{{Principal: "erin@example.com", Role: consolev1.Role_ROLE_VIEWER, Nbf: ptr.To(start.Unix())}}
+	for _, tt := range []struct {
+		name   string
+		status secretsv1alpha1.ScheduledGrantStatus
+		want   consolev1.GrantState
+		msg    string
+	}{
+		{"waiting", secretsv1alpha1.ScheduledGrantStatus{}, consolev1.GrantState_GRANT_STATE_WRITTEN, ""},
+		{"denied", endedStatus("Denied", "no longer holds it"), consolev1.GrantState_GRANT_STATE_FAILED, "ended, Denied: no longer holds it"},
+		{"revoked", endedStatus("Revoked", ""), consolev1.GrantState_GRANT_STATE_FAILED, "ended, Revoked"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, _, dyn := writer(t, project)
+			sg := secretsv1alpha1.ScheduledGrant{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: bindings.ScheduledGrantName("holos-project-viewer", subject, start, nil), Labels: managed},
+				Spec:       secretsv1alpha1.ScheduledGrantSpec{Subject: subject, RoleRef: clusterRole("holos-project-viewer"), NotBefore: metav1.NewTime(start)},
+				Status:     tt.status,
+			}
+			sg.SetGroupVersionKind(secretsv1alpha1.SchemeGroupVersion.WithKind("ScheduledGrant"))
+			obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&sg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dyn.Resource(ScheduledGrants).Namespace(ns).Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, existing := range [][]Grant{nil, config.Grants(&Objects{ScheduledGrants: []secretsv1alpha1.ScheduledGrant{sg}}, project)} {
+				users, _ := w.Save(ctx, request, nil, existing)
+				if len(users) != 1 || users[0].State != tt.want || !strings.Contains(users[0].Message, tt.msg) {
+					t.Errorf("results = %v, want %v with %q", users, tt.want, tt.msg)
+				}
 			}
 		})
 	}

@@ -527,6 +527,18 @@ export declare type ShareGrant = Message<"holos.console.v1.ShareGrant"> & {
    * @generated from field: string subject_kind = 6;
    */
   subjectKind: string;
+
+  /**
+   * status is, for a read_only grant of a ScheduledGrant the controller ended
+   * without writing its RoleBinding, why: the reason of its Granted
+   * condition and its message, such as "Denied: ...". The grant is not in
+   * force, and a save of the same grant fails while the ScheduledGrant is
+   * there: delete it, such as with kubectl, to share it again. It is empty
+   * for any other grant.
+   *
+   * @generated from field: string status = 7;
+   */
+  status: string;
 };
 
 /**

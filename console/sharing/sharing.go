@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -213,6 +214,10 @@ type Grant struct {
 	// read-only, and "" for a person. Principal is then the subject's name,
 	// namespace/name for a ServiceAccount.
 	SubjectKind string
+	// Status is why the controller ended a ScheduledGrant without writing
+	// its RoleBinding, as failed returns it. The grant is read-only, and not
+	// in force.
+	Status string
 
 	ref             rbacv1.RoleRef
 	subject         rbacv1.Subject
@@ -227,8 +232,10 @@ type Grant struct {
 // them read-only, as the console writes one subject a binding and never
 // deletes a binding of others. A subject who is no person, such as a
 // ServiceAccount or system:authenticated, is a read-only grant with its
-// SubjectKind: owners see every grant of the target. ScheduledGrants are
-// grants only until the controller writes their RoleBinding, or ends them.
+// SubjectKind: owners see every grant of the target. A ScheduledGrant is a
+// grant until the controller writes its RoleBinding, which is the grant
+// then; one the controller refused to write is a read-only grant with its
+// Status, so it does not vanish.
 func (c *Config) Grants(objs *Objects, t Target) []Grant {
 	var grants []Grant
 	for i := range objs.RoleBindings {
@@ -255,14 +262,16 @@ func (c *Config) Grants(objs *Objects, t Target) []Grant {
 	for i := range objs.ScheduledGrants {
 		sg := &objs.ScheduledGrants[i]
 		role := t.role(sg.Spec.RoleRef)
-		if role == "" || sg.DeletionTimestamp != nil || !t.ownedBy(sg.OwnerReferences) || !waiting(sg) {
+		status := failed(sg)
+		if role == "" || sg.DeletionTimestamp != nil || !t.ownedBy(sg.OwnerReferences) || !waiting(sg) && status == "" {
 			continue
 		}
 		principal, other := c.principal(sg.Spec.Subject)
 		g := Grant{
-			Kind: sg.Spec.Subject.Kind, Principal: principal, Role: role, ReadOnly: !c.managed(sg.ObjectMeta) || other != "", SubjectKind: other,
-			Nbf: unix(sg.Spec.NotBefore.Time),
-			ref: sg.Spec.RoleRef, subject: sg.Spec.Subject, name: sg.Name, uid: sg.UID, scheduled: true,
+			Kind: sg.Spec.Subject.Kind, Principal: principal, Role: role, SubjectKind: other, Status: status,
+			ReadOnly: !c.managed(sg.ObjectMeta) || other != "" || status != "",
+			Nbf:      unix(sg.Spec.NotBefore.Time),
+			ref:      sg.Spec.RoleRef, subject: sg.Spec.Subject, name: sg.Name, uid: sg.UID, scheduled: true,
 		}
 		if sg.Spec.Expires != nil {
 			g.Exp = unix(sg.Spec.Expires.Time)
@@ -290,9 +299,14 @@ func (c *Config) principal(s rbacv1.Subject) (principal, other string) {
 	return strings.TrimPrefix(s.Name, c.SubjectPrefix), ""
 }
 
-// The reasons of the Granted condition of a ScheduledGrant that has not
-// ended (controller.ReasonPending and controller.ReasonRoleNotFound).
-var waitingReasons = []string{"Pending", "RoleNotFound"}
+// The reasons of the Granted condition of a ScheduledGrant, the
+// controller's Reason constants: those of one that waits for its time, and
+// those of one the controller refused to write. It ends Revoked when its
+// RoleBinding was deleted, and Expired at its expiry.
+var (
+	waitingReasons = []string{"Pending", "RoleNotFound"}
+	failedReasons  = []string{"Denied", "InvalidRequester", "Conflict", "Invalid"}
+)
 
 // waiting reports whether a ScheduledGrant waits for its time: the
 // controller has not written its RoleBinding, and has not ended it.
@@ -300,12 +314,32 @@ func waiting(sg *secretsv1alpha1.ScheduledGrant) bool {
 	if sg.Status.RoleBinding != nil {
 		return false
 	}
-	for _, c := range sg.Status.Conditions {
-		if c.Type == "Granted" {
-			return c.Status != metav1.ConditionTrue && slices.Contains(waitingReasons, c.Reason)
-		}
+	c := meta.FindStatusCondition(sg.Status.Conditions, "Granted")
+	return c == nil || c.Status != metav1.ConditionTrue && slices.Contains(waitingReasons, c.Reason)
+}
+
+// ended returns why a ScheduledGrant ended with no RoleBinding in force,
+// the reason of its Granted condition and its message, or "" for one that
+// waits for its time or whose RoleBinding is written.
+func ended(sg *secretsv1alpha1.ScheduledGrant) string {
+	c := meta.FindStatusCondition(sg.Status.Conditions, "Granted")
+	if c == nil || c.Status == metav1.ConditionTrue || slices.Contains(waitingReasons, c.Reason) {
+		return ""
 	}
-	return true
+	if c.Message == "" {
+		return c.Reason
+	}
+	return c.Reason + ": " + c.Message
+}
+
+// failed returns why the controller refused to write the RoleBinding of a
+// ScheduledGrant, as ended does, or "".
+func failed(sg *secretsv1alpha1.ScheduledGrant) string {
+	c := meta.FindStatusCondition(sg.Status.Conditions, "Granted")
+	if sg.Status.RoleBinding != nil || c == nil || !slices.Contains(failedReasons, c.Reason) {
+		return ""
+	}
+	return ended(sg)
 }
 
 // Proto returns the user and role grants of grants as the API shows them.
@@ -323,7 +357,7 @@ func Proto(grants []Grant) (users, roles []*consolev1.ShareGrant) {
 }
 
 func (g Grant) proto() *consolev1.ShareGrant {
-	sg := &consolev1.ShareGrant{Principal: g.Principal, Role: protoRole(g.Role), ReadOnly: g.ReadOnly, SubjectKind: g.SubjectKind}
+	sg := &consolev1.ShareGrant{Principal: g.Principal, Role: protoRole(g.Role), ReadOnly: g.ReadOnly, SubjectKind: g.SubjectKind, Status: g.Status}
 	if g.Nbf != nil {
 		sg.Nbf = ptrTo(*g.Nbf)
 	}

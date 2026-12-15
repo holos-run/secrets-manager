@@ -263,7 +263,10 @@ and its name as the RoleBinding has it.
 - A grant with a not-before time in the future is a ScheduledGrant, which
   the controller turns into a RoleBinding at that time, if the person who
   made it still holds the role. Until then owners see it with its time
-  bounds; removing it cancels it.
+  bounds; removing it cancels it. If the controller refuses it, for example
+  because that person no longer holds the role, owners see it read-only,
+  marked not in force with the reason, and sharing the same grant again
+  fails until the ScheduledGrant is deleted, for example with `kubectl`.
 - Changing the expiration of an existing grant deletes its RoleBinding and
   writes a new one, as owners may not modify RoleBindings. The grant is
   missing for that moment.

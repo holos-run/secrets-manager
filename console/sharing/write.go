@@ -276,9 +276,17 @@ var errChanged = errors.New("the grant changed since it was read")
 // that is not the grant's.
 var errOtherSchedule = errors.New("is there and is not this grant's")
 
+// endedError is the error of schedule for the grant's ScheduledGrant, there
+// already, that the controller ended with no RoleBinding in force: why, as
+// ended returns it.
+type endedError struct{ status string }
+
+func (e *endedError) Error() string { return "the ScheduledGrant of the grant ended, " + e.status }
+
 // schedule creates a ScheduledGrant with the person's creator annotations. A
 // ScheduledGrant of the name already there counts as created if it has the
-// same spec and is not being deleted.
+// same spec, is not being deleted, and has not ended with no RoleBinding in
+// force.
 func (w *Writer) schedule(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant) error {
 	user, err := w.person(ctx)
 	if err != nil {
@@ -313,6 +321,9 @@ func (w *Writer) schedule(ctx context.Context, sg *secretsv1alpha1.ScheduledGran
 	}
 	if there.DeletionTimestamp != nil || !equality.Semantic.DeepEqual(there.Spec, sg.Spec) {
 		return fmt.Errorf("ScheduledGrant %s %w", sg.Name, errOtherSchedule)
+	}
+	if status := ended(&there); status != "" {
+		return &endedError{status: status}
 	}
 	return nil
 }
@@ -349,6 +360,7 @@ func compactJSON(v any) (string, error) {
 // and so does an object of the name that is not the grant's.
 func (w *Writer) settle(ctx context.Context, c *Change, err error) {
 	principal := c.Result.Grant.Principal
+	var ended *endedError
 	fail := func(msg string) {
 		c.Result.State = consolev1.GrantState_GRANT_STATE_FAILED
 		c.Result.Message = msg
@@ -367,6 +379,9 @@ func (w *Writer) settle(ctx context.Context, c *Change, err error) {
 		return
 	case errors.Is(err, errOtherSchedule):
 		fail(fmt.Sprintf("a ScheduledGrant of the name of the grant to %s already exists, and is not this grant's", principal))
+		return
+	case errors.As(err, &ended):
+		fail(fmt.Sprintf("the ScheduledGrant of the grant to %s ended, %s; delete it to share it again", principal, ended.status))
 		return
 	case apierrors.IsAlreadyExists(err):
 		c.Result.Message = msgEarlier
@@ -444,7 +459,8 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 			continue
 		}
 		for i, g := range existing {
-			if keyOf(g.ref, g.subject, g.Nbf, g.Exp) == c.key {
+			// A ScheduledGrant the controller refused is no grant in force.
+			if g.Status == "" && keyOf(g.ref, g.subject, g.Nbf, g.Exp) == c.key {
 				kept[i] = true
 				c.Result.State = consolev1.GrantState_GRANT_STATE_WRITTEN
 				c.Result.Message = c.note

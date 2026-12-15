@@ -705,6 +705,16 @@ describe('SharingPanel', () => {
     })
   })
 
+  describe('scheduled grants the controller refused', () => {
+    it('shows them read-only with why they are not in force', () => {
+      const denied = { ...grant('dan@example.com', Role.EDITOR, 1798761600n), readOnly: true, status: 'Denied: the requester no longer holds the role' }
+      render(<SharingPanel userGrants={[denied]} roleGrants={[]} isOwner={true} onSave={vi.fn()} isSaving={false} />)
+      expect(screen.getByText('dan@example.com')).toBeInTheDocument()
+      expect(screen.getByText('Not in force: Denied: the requester no longer holds the role')).toBeInTheDocument()
+      expect(screen.getByText('read-only')).toBeInTheDocument()
+    })
+  })
+
   describe('hidden grants', () => {
     it('shows the person their own role and no edit button', () => {
       render(
