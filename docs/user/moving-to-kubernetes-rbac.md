@@ -97,7 +97,9 @@ administrator. `migrate --reverse` needs a cluster administrator.
    controller with the console's image.
 4. Apply `config/monitoring` where the Prometheus Operator runs. Bind
    `secrets-manager-controller-metrics-reader` to the ServiceAccount of
-   Prometheus, and route the two alerts to the team that runs the console.
+   Prometheus, and route its alerts to the team that runs the console.
+   Scrape the console's `/metrics` too, if you do not already: the console
+   alerts need its metrics.
 
 The policies hold as soon as they are installed, in every mode. Before you
 apply them:
@@ -120,8 +122,12 @@ Criteria:
   available, and `kubectl -n secrets-manager get lease` shows a holder.
 - Prometheus scrapes `secrets_manager_overdue_bindings` from both replicas,
   and its value is 0.
-- `SecretsManagerOverdueBindings` and `SecretsManagerControllerAbsent` are
-  loaded, and reach the team. Scale the controller to 0 on a non-production
+- `SecretsManagerOverdueBindings`, `SecretsManagerControllerAbsent`,
+  `SecretsManagerUnexpectedAuthzDisagreements`,
+  `SecretsManagerAuthzShadowErrors` and
+  `SecretsManagerAuthorizationModeChanging` are loaded, and reach the team.
+  Prometheus scrapes `secrets_manager_authorization_mode` from every console
+  replica. Scale the controller to 0 on a non-production
   install, and see `SecretsManagerControllerAbsent` fire after 10 minutes.
 
 ## 3. Bind the creator roles
@@ -212,6 +218,9 @@ sum by (rpc, direction) (increase(secrets_manager_authz_disagreements_total{expe
 sum by (rpc) (increase(secrets_manager_authz_shadow_errors_total[1d]))
 ```
 
+`SecretsManagerUnexpectedAuthzDisagreements` and
+`SecretsManagerAuthzShadowErrors` fire on the first of each.
+
 For each unexpected disagreement, run one console replica with
 `--log-level=debug` and find its `authorization disagreement` line. It names
 the RPC, the Namespace, the object, the direction and the person. Fix the
@@ -226,12 +235,14 @@ who will gain or lose access.
 
 Criteria, over the whole period:
 
-- `secrets_manager_authz_disagreements_total{expected="false"}` did not grow.
-- `secrets_manager_authz_shadow_errors_total` did not grow.
+- `secrets_manager_authz_disagreements_total{expected="false"}` did not
+  grow, and `SecretsManagerUnexpectedAuthzDisagreements` never fired.
+- `secrets_manager_authz_shadow_errors_total` did not grow, and
+  `SecretsManagerAuthzShadowErrors` never fired.
 - `secrets_manager_authz_shadow_checks_total` grew: the comparison ran.
 - `time() - secrets_manager_authorization_mode_last_read_timestamp_seconds`
   stayed under a minute on every replica.
-- Neither controller alert fired.
+- No alert of `config/monitoring` fired.
 
 ## 7. Rehearse the rollback
 
@@ -271,7 +282,9 @@ marker and refuses nothing.
    ```
 
    The console stays in the shadow mode, its ceiling. Within 10 seconds
-   `secrets_manager_authorization_mode_changing` is 1 on every replica.
+   `secrets_manager_authorization_mode_changing` is 1 on every replica, and
+   `SecretsManagerAuthorizationModeChanging` fires if one stays so for 30
+   minutes.
 2. Run the console with `--authorization-mode=kubernetes`, and
    `--require-email-verified=true`, the default, as the Backend. Keep the
    `shadow` overlay until every replica is replaced: the old replicas still
@@ -301,8 +314,8 @@ Criteria:
 - A project owner shares the project, and
   `kubectl get rolebindings -n holos-prj-<project>` shows the new binding.
   Removing the grant removes it.
-- `secrets_manager_authz_shadow_checks_total` no longer grows, and neither
-  controller alert fires.
+- `secrets_manager_authz_shadow_checks_total` no longer grows, and no
+  alert of `config/monitoring` fires.
 
 ## Roll back
 

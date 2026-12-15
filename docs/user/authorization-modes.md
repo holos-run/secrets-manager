@@ -93,7 +93,7 @@ The release's manifests are kustomize bases in its `config` directory. The
 | `config/rbac` | The holos ClusterRoles: `holos-org-*`, `holos-project-*`, and the creator roles `holos-org-creator`, `holos-namespace-creator` and `holos-unmanaged-namespace-creator`. | shadow, kubernetes |
 | `config/policy` | The admission policies and their param, `secrets-manager-policy`. They need Kubernetes 1.30 or later. | shadow, kubernetes |
 | `config/deploy` | The console's ServiceAccount and its RBAC for the `annotations` mode, and the controller. Use `config/deploy/console/shadow` or `config/deploy/console/kubernetes` in place of `config/deploy/console/annotations` for the other modes. Set the controller's image to the console's release. | every mode; the controller in shadow and kubernetes |
-| `config/monitoring` | The Prometheus Operator objects that scrape the controller and alert on it. | where the Prometheus Operator runs |
+| `config/monitoring` | The Prometheus Operator objects that scrape the controller and alert on it, and the alerts on the console's shadow comparison and mode. | where the Prometheus Operator runs |
 
 An install that stays in the `annotations` mode needs none of these beyond
 its console's RBAC. Version 0.22.0 of the console runs there as before, with
@@ -185,7 +185,8 @@ Prometheus that scrapes it.
 | `secrets_manager_authz_shadow_errors_total{rpc}` | console | Decisions that could not be compared, such as a review the Backend refused |
 | `secrets_manager_overdue_bindings` | controller | RoleBindings still there after their `holos.run/expires` time |
 
-`config/monitoring` has two alerts, both critical after 10 minutes:
+`config/monitoring` has two alerts on the controller, both critical after
+10 minutes:
 
 - `SecretsManagerOverdueBindings`: a RoleBinding is in force past its
   expiry.
@@ -193,9 +194,26 @@ Prometheus that scrapes it.
   While it is absent, no grant expires, no ScheduledGrant starts, and no new
   organization, project or secret gets its RoleBindings.
 
-The console serves its metrics on `/metrics` of its own port. The release
-has no scrape config or alert for them: scrape the console yourself to
-watch the shadow mode.
+It has three on the console, warnings, since in the shadow mode the share
+annotations still decide and no one's access changes:
+
+- `SecretsManagerUnexpectedAuthzDisagreements`: in the last hour RBAC would
+  have decided a request otherwise, and the move to RBAC does not explain
+  it, by RPC and direction. It fires after 5 minutes, on the first one.
+- `SecretsManagerAuthzShadowErrors`: in the last hour a decision could not
+  be compared with RBAC, by RPC. It fires after 5 minutes, on the first one.
+- `SecretsManagerAuthorizationModeChanging`: a console replica has run
+  below a `kubernetes` marker, refusing sharing, for 30 minutes.
+
+Either of the first two firing during the shadow mode restarts the days the
+checklist counts. A console at the `shadow` or `kubernetes` ceiling exports
+each shadow series at zero when it starts, so the first disagreement or
+error of an RPC is an increase Prometheus sees.
+
+The console serves its metrics on `/metrics` of its own port.
+`config/monitoring` has no ServiceMonitor for it, as the release does not
+deploy the console's Service: scrape it as you scrape the console today.
+The console's alerts select no job, so they hold whatever the job is named.
 
 A disagreement is also logged at the `debug` level as
 `authorization disagreement`, with the RPC, the Namespace, the object, the

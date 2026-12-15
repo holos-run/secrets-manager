@@ -1,4 +1,5 @@
-# The Prometheus Operator objects that scrape the controller and alert on it.
+# The Prometheus Operator objects that scrape the controller and alert on it,
+# and the alerts on the console's shadow comparison and mode.
 # They need the monitoring.coreos.com CustomResourceDefinitions, so they are
 # not part of config/deploy: apply this directory where the Prometheus
 # Operator runs.
@@ -7,3 +8,4 @@ kind: Kustomization
 resources:
   - service_monitor.yaml
   - prometheus_rule.yaml
+  - console_prometheus_rule.yaml

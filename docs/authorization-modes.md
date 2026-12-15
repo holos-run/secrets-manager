@@ -477,6 +477,18 @@ exactly the rules of the annotations mode.
 | `secrets_manager_authorization_mode_last_read_timestamp_seconds` | | the last read of the mode marker that succeeded |
 | `secrets_manager_authorization_mode_changing` | | 1 while the marker says kubernetes and the console runs below it, refusing the requests that change grants ([The flip window](#the-flip-window)) |
 
+`console.Server.authorizer` calls `authz.InitShadowMetrics` with every
+method of the organization, project and secret services, which exports the
+checks, errors and disagreements (each direction, expected or not) of each
+at zero: `increase()` cannot see the first sample of a series, so a series
+that first appeared at one would hide the first disagreement or error from
+the alerts. The alerts are `config/monitoring/console_prometheus_rule.yaml`:
+`SecretsManagerUnexpectedAuthzDisagreements` and
+`SecretsManagerAuthzShadowErrors` on any increase over an hour, and
+`SecretsManagerAuthorizationModeChanging` on 30 minutes of the flip window;
+`config/TestConsoleAlerts` keeps their metric names those of
+`console/authz`.
+
 `direction` is `rbac_allows_more` (the annotations denied, RBAC would allow)
 or `rbac_allows_less` (the annotations allowed, RBAC would deny). Each
 disagreement is also logged at debug level, `authorization disagreement`,
