@@ -183,6 +183,16 @@ func TestNamespaceUpdate(t *testing.T) {
 		}), namespaceUpdate, "are controller markers")
 	})
 
+	t.Run("metadata domain annotations allowed on another namespace", func(t *testing.T) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unmanaged")}}
+		requireAllowed(t, admin.Create(ctx, ns))
+		ns.Annotations = map[string]string{
+			domain + "/owner-bound": "true",
+			domain + "/share-users": `[{"principal":"bob@example.com","role":"owner"}]`,
+		}
+		requireAllowed(t, admin.Update(ctx, ns))
+	})
+
 	t.Run("controller markers allowed for the controller", func(t *testing.T) {
 		requireAllowed(t, update(t, controllerUser, func(_ fixture, ns *corev1.Namespace) {
 			ns.Annotations[domain+"/owner-bound"] = "true"

@@ -4,11 +4,14 @@
 #   - the holos labels and the creator annotation never change, on any
 #     Namespace, so no Namespace becomes an organization or project, or
 #     changes owner, after it is created;
-#   - the share annotations change only by the console's ServiceAccount, and
-#     the default sharing annotations also by holders of
-#     update projects.secrets.holos.run in the project (holos-project-owner);
-#   - other annotations in the metadata domain are controller markers and
-#     change only by the controller's ServiceAccount;
+#   - on an organization or project Namespace, the share annotations change
+#     only by the console's ServiceAccount, and the default sharing
+#     annotations also by holders of update projects.secrets.holos.run in the
+#     project (holos-project-owner);
+#   - on an organization or project Namespace, other annotations in the
+#     metadata domain are controller markers and change only by the
+#     controller's ServiceAccount. Other Namespaces are not the secrets
+#     manager's, and their annotations are left to RBAC;
 #   - on an organization or project Namespace a person changes only the
 #     display name, the description and, as above, default sharing.
 #
@@ -95,12 +98,12 @@ spec:
       message: the creator annotation of a Namespace cannot be added, changed or removed
       reason: Forbidden
     - expression: >-
-        variables.isConsole ||
+        !variables.isHolos || variables.isConsole ||
         !variables.changedAnnotations.exists(k, k in variables.shareAnnotations)
       message: the share annotations are written only by the console's ServiceAccount
       reason: Forbidden
     - expression: >-
-        variables.isConsole ||
+        !variables.isHolos || variables.isConsole ||
         !variables.changedAnnotations.exists(k, k in variables.defaultShareAnnotations) ||
         (variables.isHolos && variables.resourceType == 'project' &&
         authorizer.group('secrets.holos.run').resource('projects').namespace(object.metadata.name).check('update').allowed())
@@ -108,7 +111,9 @@ spec:
         the default sharing annotations of a project are written only by its
         owners, who hold update projects.secrets.holos.run
       reason: Forbidden
-    - expression: variables.isController || size(variables.changedControllerMarkers) == 0
+    - expression: >-
+        !variables.isHolos || variables.isController ||
+        size(variables.changedControllerMarkers) == 0
       messageExpression: >-
         'annotations ' + variables.changedControllerMarkers.join(', ') +
         ' are controller markers, written only by the controller ServiceAccount'
