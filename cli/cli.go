@@ -10,8 +10,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/holos-run/secrets-manager/console"
+	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/controller"
 )
 
 var (
@@ -37,6 +40,12 @@ var (
 	enableInsecureDex  bool
 	logHealthChecks    bool
 	logLevel           string
+
+	authorizationMode       string
+	kubernetesBackendURL    string
+	kubernetesBackendCAFile string
+	policyNamespace         string
+	policyParam             string
 )
 
 // Command returns the root cobra command for the CLI.
@@ -103,6 +112,13 @@ func Command() *cobra.Command {
 	cmd.Flags().StringVar(&orgCreatorUsers, "org-creator-users", "", "Comma-separated email addresses allowed to create organizations")
 	cmd.Flags().StringVar(&orgCreatorRoles, "org-creator-roles", "owner", "Comma-separated OIDC role names allowed to create organizations")
 	cmd.Flags().StringVar(&rolesClaim, "roles-claim", "groups", "OIDC ID token claim name for role memberships")
+
+	// Authorization flags
+	cmd.Flags().StringVar(&authorizationMode, "authorization-mode", string(authz.Annotations), "Highest authorization mode to run in: annotations, shadow or kubernetes. The console runs in the lesser of this and the authorization mode of the policy param, and refuses to start in kubernetes unless the param says kubernetes")
+	cmd.Flags().StringVar(&kubernetesBackendURL, "kubernetes-backend-url", "", "https URL of the holos-authenticator Backend the console calls the Kubernetes API through as the person, with their ID token; required in the shadow and kubernetes modes")
+	cmd.Flags().StringVar(&kubernetesBackendCAFile, "kubernetes-backend-ca-file", "", "PEM-encoded CA bundle to verify the Backend's certificate with (system roots if empty)")
+	cmd.Flags().StringVar(&policyNamespace, "policy-namespace", controller.DefaultParam.Namespace, "Namespace of the policy param ConfigMap")
+	cmd.Flags().StringVar(&policyParam, "policy-param", controller.DefaultParam.Name, "Name of the policy param ConfigMap, which carries the authorization mode marker")
 
 	// Logging flags
 	cmd.Flags().BoolVar(&logHealthChecks, "log-health-checks", false, "Log /healthz and /readyz requests (suppressed by default)")
@@ -212,6 +228,11 @@ func Run(cmd *cobra.Command, args []string) error {
 		ctx = context.Background()
 	}
 
+	mode, err := authz.ParseMode(authorizationMode)
+	if err != nil {
+		return fmt.Errorf("invalid --authorization-mode: %w", err)
+	}
+
 	// Parse token TTL durations
 	idTTL, err := time.ParseDuration(idTokenTTL)
 	if err != nil {
@@ -254,6 +275,11 @@ func Run(cmd *cobra.Command, args []string) error {
 		OrgCreatorRoles:    splitCSV(orgCreatorRoles),
 		RolesClaim:         rolesClaim,
 		LogHealthChecks:    logHealthChecks,
+
+		AuthorizationMode:       mode,
+		KubernetesBackendURL:    kubernetesBackendURL,
+		KubernetesBackendCAFile: kubernetesBackendCAFile,
+		PolicyParam:             types.NamespacedName{Namespace: policyNamespace, Name: policyParam},
 	}
 
 	server := console.New(cfg)

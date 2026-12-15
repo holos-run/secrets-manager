@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -261,5 +262,33 @@ func TestTTLParsing(t *testing.T) {
 				t.Errorf("time.ParseDuration(%q) = %v, want %v", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAuthorizationFlags(t *testing.T) {
+	cmd := Command()
+	for flag, want := range map[string]string{
+		"authorization-mode":         "annotations",
+		"kubernetes-backend-url":     "",
+		"kubernetes-backend-ca-file": "",
+		"policy-namespace":           "secrets-manager",
+		"policy-param":               "secrets-manager-policy",
+	} {
+		f := cmd.Flags().Lookup(flag)
+		if f == nil {
+			t.Errorf("--%s flag not found", flag)
+			continue
+		}
+		if f.DefValue != want {
+			t.Errorf("default %s = %q, want %q", flag, f.DefValue, want)
+		}
+	}
+}
+
+func TestAuthorizationModeFlagRejectsUnknown(t *testing.T) {
+	cmd := Command()
+	cmd.SetArgs([]string{"--authorization-mode=rbac"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "authorization mode") {
+		t.Fatalf("Execute() = %v, want an unknown authorization mode error", err)
 	}
 }

@@ -252,3 +252,100 @@ func TestLazyAuthInterceptor_RequiresIDToken(t *testing.T) {
 		})
 	}
 }
+
+// signExtra creates a signed ID token for clientID carrying extra claims.
+func (f *fakeOIDCServer) signExtra(t *testing.T, clientID string, expiry time.Time, extra map[string]any) string {
+	t.Helper()
+	signerOpts := jose.SignerOptions{}
+	signerOpts.WithHeader(jose.HeaderKey("kid"), f.KeyID)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.PrivateKey}, &signerOpts)
+	if err != nil {
+		t.Fatalf("creating signer: %v", err)
+	}
+	now := time.Now()
+	token, err := jwt.Signed(signer).Claims(jwt.Claims{
+		Issuer:    f.Server.URL,
+		Subject:   "user-1",
+		Audience:  jwt.Audience{clientID},
+		IssuedAt:  jwt.NewNumericDate(now),
+		Expiry:    jwt.NewNumericDate(expiry),
+		NotBefore: jwt.NewNumericDate(now),
+	}).Claims(extra).Serialize()
+	if err != nil {
+		t.Fatalf("signing token: %v", err)
+	}
+	return token
+}
+
+// TestLazyAuthInterceptor_RequireVerifiedEmail asserts that, when the option
+// says so, only an ID token whose email_verified claim is the JSON boolean
+// true is accepted, as the holos-authenticator Backend accepts it; and that
+// without the option the claim is not checked, as before.
+func TestLazyAuthInterceptor_RequireVerifiedEmail(t *testing.T) {
+	fake := newFakeOIDCServer(t)
+	defer fake.Server.Close()
+	const clientID = "test-client"
+	expiry := time.Now().Add(time.Hour)
+
+	tests := []struct {
+		name   string
+		extra  map[string]any
+		strict bool
+		wantOK bool
+	}{
+		{name: "verified", extra: map[string]any{"email": "alice@example.com", "email_verified": true}, strict: true, wantOK: true},
+		{name: "not verified", extra: map[string]any{"email": "alice@example.com", "email_verified": false}, strict: true},
+		{name: "missing", extra: map[string]any{"email": "alice@example.com"}, strict: true},
+		{name: "number", extra: map[string]any{"email": "alice@example.com", "email_verified": 1}, strict: true},
+		{name: "not verified, not required", extra: map[string]any{"email": "alice@example.com", "email_verified": false}, wantOK: true},
+		{name: "missing, not required", extra: map[string]any{"email": "alice@example.com"}, wantOK: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var strict atomic.Bool
+			strict.Store(tt.strict)
+			handler := LazyAuthInterceptor(fake.Server.URL, clientID, "groups", fake.Server.Client(),
+				RequireVerifiedEmail(strict.Load))(noopHandler)
+			_, err := handler(context.Background(), newTestRequest(fake.signExtra(t, clientID, expiry, tt.extra)))
+			if tt.wantOK {
+				if err != nil {
+					t.Fatalf("expected success, got %v", err)
+				}
+				return
+			}
+			if connect.CodeOf(err) != connect.CodeUnauthenticated {
+				t.Fatalf("expected CodeUnauthenticated, got %v", err)
+			}
+		})
+	}
+}
+
+// TestLazyAuthInterceptor_IDTokenInContext asserts that the verified ID token
+// and its expiry reach the handler, for the person's Kubernetes client.
+func TestLazyAuthInterceptor_IDTokenInContext(t *testing.T) {
+	fake := newFakeOIDCServer(t)
+	defer fake.Server.Close()
+	const clientID = "test-client"
+	expiry := time.Now().Add(time.Hour).Truncate(time.Second)
+	token := fake.signExtra(t, clientID, expiry, map[string]any{"email": "alice@example.com", "email_verified": true})
+
+	var got IDToken
+	var ok bool
+	handler := LazyAuthInterceptor(fake.Server.URL, clientID, "groups", fake.Server.Client())(
+		func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+			got, ok = IDTokenFromContext(ctx)
+			return nil, nil
+		})
+	if _, err := handler(context.Background(), newTestRequest(token)); err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("no ID token in the context")
+	}
+	if got.Raw != token {
+		t.Error("the raw ID token in the context is not the bearer token")
+	}
+	if !got.Expiry.Equal(expiry) {
+		t.Errorf("expiry = %v, want %v", got.Expiry, expiry)
+	}
+}

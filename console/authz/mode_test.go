@@ -1,0 +1,245 @@
+package authz
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+var testParam = types.NamespacedName{Namespace: "secrets-manager", Name: "secrets-manager-policy"}
+
+const testAnnotation = "holos.run/authorization-mode"
+
+func param(mode string) *corev1.ConfigMap {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testParam.Namespace, Name: testParam.Name}}
+	if mode != "" {
+		cm.Annotations = map[string]string{testAnnotation: mode}
+	}
+	return cm
+}
+
+func marker(objs ...runtime.Object) (*Marker, *fake.Clientset) {
+	cs := fake.NewClientset(objs...)
+	return &Marker{Client: cs, Param: testParam, Annotation: testAnnotation}, cs
+}
+
+func TestParseMode(t *testing.T) {
+	for _, s := range []string{"annotations", "shadow", "kubernetes"} {
+		m, err := ParseMode(s)
+		if err != nil || string(m) != s {
+			t.Errorf("ParseMode(%q) = %q, %v", s, m, err)
+		}
+	}
+	for _, s := range []string{"", "Kubernetes", "rbac"} {
+		if _, err := ParseMode(s); err == nil {
+			t.Errorf("ParseMode(%q) succeeded", s)
+		}
+	}
+}
+
+func TestLesser(t *testing.T) {
+	tests := []struct{ a, b, want Mode }{
+		{Annotations, Kubernetes, Annotations},
+		{Kubernetes, Annotations, Annotations},
+		{Shadow, Kubernetes, Shadow},
+		{Kubernetes, Shadow, Shadow},
+		{Kubernetes, Kubernetes, Kubernetes},
+		{Shadow, Shadow, Shadow},
+	}
+	for _, tt := range tests {
+		if got := Lesser(tt.a, tt.b); got != tt.want {
+			t.Errorf("Lesser(%s, %s) = %s, want %s", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
+func TestMarkerRead(t *testing.T) {
+	tests := []struct {
+		name string
+		objs []runtime.Object
+		want Mode
+	}{
+		{name: "missing param", want: Annotations},
+		{name: "no annotation", objs: []runtime.Object{param("")}, want: Annotations},
+		{name: "unknown mode", objs: []runtime.Object{param("rbac")}, want: Annotations},
+		{name: "annotations", objs: []runtime.Object{param("annotations")}, want: Annotations},
+		{name: "shadow", objs: []runtime.Object{param("shadow")}, want: Shadow},
+		{name: "kubernetes", objs: []runtime.Object{param("kubernetes")}, want: Kubernetes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := marker(tt.objs...)
+			got, err := m.Read(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("Read() = %s, want %s", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("error", func(t *testing.T) {
+		m, cs := marker(param("kubernetes"))
+		cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("unreachable")
+		})
+		if _, err := m.Read(context.Background()); err == nil {
+			t.Fatal("Read() succeeded on an error")
+		}
+	})
+}
+
+func TestNewModes(t *testing.T) {
+	tests := []struct {
+		name    string
+		ceiling Mode
+		marker  string
+		want    Mode
+		wantErr bool
+	}{
+		{name: "annotations ignores the marker", ceiling: Annotations, marker: "kubernetes", want: Annotations},
+		{name: "shadow under kubernetes", ceiling: Shadow, marker: "kubernetes", want: Shadow},
+		{name: "shadow over annotations", ceiling: Shadow, marker: "annotations", want: Annotations},
+		{name: "shadow without a param", ceiling: Shadow, want: Annotations},
+		{name: "kubernetes", ceiling: Kubernetes, marker: "kubernetes", want: Kubernetes},
+		{name: "kubernetes refused over shadow", ceiling: Kubernetes, marker: "shadow", wantErr: true},
+		{name: "kubernetes refused over annotations", ceiling: Kubernetes, marker: "annotations", wantErr: true},
+		{name: "kubernetes refused without a param", ceiling: Kubernetes, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var objs []runtime.Object
+			if tt.marker != "" {
+				objs = append(objs, param(tt.marker))
+			}
+			m, _ := marker(objs...)
+			modes, err := NewModes(context.Background(), tt.ceiling, m)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("NewModes succeeded in %s", modes.Mode())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := modes.Mode(); got != tt.want {
+				t.Errorf("Mode() = %s, want %s", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("annotations reads nothing", func(t *testing.T) {
+		m, cs := marker(param("kubernetes"))
+		if _, err := NewModes(context.Background(), Annotations, m); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(cs.Actions()); n != 0 {
+			t.Errorf("NewModes made %d API calls in the annotations mode", n)
+		}
+	})
+
+	t.Run("read error refused", func(t *testing.T) {
+		m, cs := marker(param("shadow"))
+		cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("unreachable")
+		})
+		if _, err := NewModes(context.Background(), Shadow, m); err == nil {
+			t.Fatal("NewModes succeeded without reading the marker")
+		}
+	})
+}
+
+// TestModesRefresh asserts that a marker going down takes effect, that one
+// going up never passes the ceiling, and that a marker that cannot be read
+// leaves the mode as it was.
+func TestModesRefresh(t *testing.T) {
+	ctx := context.Background()
+	m, cs := marker(param("kubernetes"))
+	modes, err := NewModes(ctx, Kubernetes, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(mode string) {
+		t.Helper()
+		if _, err := cs.CoreV1().ConfigMaps(testParam.Namespace).Update(ctx, param(mode), metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps := []struct {
+		marker string
+		want   Mode
+	}{
+		{"shadow", Shadow},
+		{"annotations", Annotations},
+		{"kubernetes", Kubernetes},
+		{"bogus", Annotations},
+		{"shadow", Shadow},
+	}
+	for _, s := range steps {
+		set(s.marker)
+		if err := modes.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := modes.Mode(); got != s.want {
+			t.Errorf("after marker %s: Mode() = %s, want %s", s.marker, got, s.want)
+		}
+	}
+
+	if err := cs.CoreV1().ConfigMaps(testParam.Namespace).Delete(ctx, testParam.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := modes.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := modes.Mode(); got != Annotations {
+		t.Errorf("after the param is deleted: Mode() = %s, want annotations", got)
+	}
+
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("unreachable")
+	})
+	if err := modes.Refresh(ctx); err == nil {
+		t.Error("Refresh succeeded on an error")
+	}
+	if got := modes.Mode(); got != Annotations {
+		t.Errorf("after a read error: Mode() = %s, want annotations as before", got)
+	}
+
+	t.Run("shadow ceiling", func(t *testing.T) {
+		m, cs := marker(param("annotations"))
+		modes, err := NewModes(ctx, Shadow, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.CoreV1().ConfigMaps(testParam.Namespace).Update(ctx, param("kubernetes"), metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := modes.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := modes.Mode(); got != Shadow {
+			t.Errorf("Mode() = %s, want the shadow ceiling", got)
+		}
+	})
+}
+
+func TestStaticModes(t *testing.T) {
+	for _, m := range []Mode{Annotations, Shadow, Kubernetes} {
+		if got := StaticModes(m).Mode(); got != m {
+			t.Errorf("StaticModes(%s).Mode() = %s", m, got)
+		}
+	}
+	var nilModes *Modes
+	if got := nilModes.Mode(); got != Annotations {
+		t.Errorf("nil Modes: Mode() = %s, want annotations", got)
+	}
+}

@@ -33,7 +33,11 @@ import (
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 
+	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/console/kubeclient"
 	"github.com/holos-run/secrets-manager/console/oidc"
 	"github.com/holos-run/secrets-manager/console/organizations"
 	"github.com/holos-run/secrets-manager/console/projects"
@@ -130,6 +134,73 @@ type Config struct {
 	// LogHealthChecks enables logging of /healthz and /readyz requests.
 	// Default: false (suppresses health check logging to reduce noise from Kubernetes probes).
 	LogHealthChecks bool
+
+	// AuthorizationMode is the highest authorization mode the console runs
+	// in, the ceiling of the mode marker on the policy param. Default:
+	// annotations, in which the console reads no marker.
+	AuthorizationMode authz.Mode
+
+	// KubernetesBackendURL is the https URL of the holos-authenticator
+	// Backend the console calls the Kubernetes API through as the person, in
+	// the shadow and kubernetes modes.
+	KubernetesBackendURL string
+
+	// KubernetesBackendCAFile is a PEM CA bundle that verifies the Backend's
+	// certificate. Empty means the system roots.
+	KubernetesBackendCAFile string
+
+	// PolicyParam is the policy param ConfigMap, whose authorization-mode
+	// annotation is the install's mode marker.
+	PolicyParam types.NamespacedName
+}
+
+// DefaultPolicyParam is the policy param ConfigMap of config/policy, as the
+// controller names it.
+var DefaultPolicyParam = types.NamespacedName{Namespace: "secrets-manager", Name: "secrets-manager-policy"}
+
+// markerInterval is how often the console reads the mode marker again in the
+// shadow and kubernetes modes: a marker that goes down takes effect within it.
+const markerInterval = 10 * time.Second
+
+// authorizer returns the Authorizer of the configured mode, or nil in the
+// annotations mode, where the console runs as it always has and reads no
+// marker. In the shadow and kubernetes modes it reads the marker, keeps
+// reading it until ctx is done, and builds the person's clients.
+func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*authz.Authorizer, error) {
+	ceiling := s.cfg.AuthorizationMode
+	if ceiling == "" || ceiling == authz.Annotations {
+		return nil, nil
+	}
+	if _, err := authz.ParseMode(string(ceiling)); err != nil {
+		return nil, err
+	}
+	if cs == nil {
+		return nil, fmt.Errorf("the %s authorization mode needs a Kubernetes cluster", ceiling)
+	}
+	if s.cfg.Issuer == "" || s.cfg.ClientID == "" {
+		return nil, fmt.Errorf("the %s authorization mode needs an OIDC issuer and client ID", ceiling)
+	}
+	clients, err := kubeclient.NewBackend(s.cfg.KubernetesBackendURL, s.cfg.KubernetesBackendCAFile)
+	if err != nil {
+		return nil, err
+	}
+	marker := &authz.Marker{
+		Client:     cs,
+		Param:      s.cfg.PolicyParam,
+		Annotation: s.cfg.MetadataDomain + "/authorization-mode",
+	}
+	modes, err := authz.NewModes(ctx, ceiling, marker)
+	if err != nil {
+		return nil, err
+	}
+	go modes.Run(ctx, markerInterval)
+	slog.Info("authorization mode",
+		slog.String("mode", string(modes.Mode())),
+		slog.String("ceiling", string(ceiling)),
+		slog.String("marker", s.cfg.PolicyParam.String()),
+		slog.String("backend", s.cfg.KubernetesBackendURL),
+	)
+	return &authz.Authorizer{Modes: modes, Clients: clients}, nil
 }
 
 // OIDCConfig is the OIDC configuration injected into the frontend.
@@ -182,6 +253,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.cfg.MetadataDomain == "" {
 		s.cfg.MetadataDomain = resolver.DefaultMetadataDomain
 	}
+	if s.cfg.PolicyParam.Name == "" {
+		s.cfg.PolicyParam = DefaultPolicyParam
+	}
 	if err := (&resolver.Resolver{MetadataDomain: s.cfg.MetadataDomain}).ValidateMetadataDomain(); err != nil {
 		return fmt.Errorf("invalid metadata domain: %w", err)
 	}
@@ -215,6 +289,17 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	})
 
+	// Initialize Kubernetes client for secrets (may be nil if no cluster available)
+	k8sClientset, err := secrets.NewClientset()
+	if err != nil {
+		return fmt.Errorf("failed to create kubernetes client: %w", err)
+	}
+
+	authorizer, err := s.authorizer(ctx, k8sClientset)
+	if err != nil {
+		return fmt.Errorf("configuring authorization: %w", err)
+	}
+
 	// Configure ConnectRPC interceptors for public routes (no auth required)
 	publicInterceptors := connect.WithInterceptors(
 		rpc.MetricsInterceptor(),
@@ -227,10 +312,19 @@ func (s *Server) Serve(ctx context.Context) error {
 	var protectedInterceptors connect.Option
 	if s.cfg.Issuer != "" && s.cfg.ClientID != "" {
 		slog.Info("auth configured", "issuer", s.cfg.Issuer, "clientID", s.cfg.ClientID)
+		var authOptions []rpc.AuthOption
+		if authorizer != nil {
+			// The holos-authenticator Backend refuses an ID token whose
+			// email is not verified; refuse it first, as Unauthenticated,
+			// so the person signs in again rather than fail every call.
+			authOptions = append(authOptions, rpc.RequireVerifiedEmail(func() bool {
+				return authorizer.Mode() != authz.Annotations
+			}))
+		}
 		protectedInterceptors = connect.WithInterceptors(
 			rpc.MetricsInterceptor(),
 			rpc.LoggingInterceptor(),
-			rpc.LazyAuthInterceptor(s.cfg.Issuer, s.cfg.ClientID, s.cfg.RolesClaim, internalClient),
+			rpc.LazyAuthInterceptor(s.cfg.Issuer, s.cfg.ClientID, s.cfg.RolesClaim, internalClient, authOptions...),
 		)
 	} else {
 		// Fallback to public interceptors if auth not configured
@@ -246,12 +340,6 @@ func (s *Server) Serve(ctx context.Context) error {
 	})
 	path, handler := consolev1connect.NewVersionServiceHandler(versionHandler, publicInterceptors)
 	mux.Handle(path, handler)
-
-	// Initialize Kubernetes client for secrets (may be nil if no cluster available)
-	k8sClientset, err := secrets.NewClientset()
-	if err != nil {
-		return fmt.Errorf("failed to create kubernetes client: %w", err)
-	}
 
 	// Register services (protected - requires auth)
 	if k8sClientset != nil {
