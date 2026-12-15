@@ -1,0 +1,57 @@
+# Creator roles, bound cluster-wide with ClusterRoleBindings by the
+# distribution. A person creates an organization or project Namespace as
+# themselves, and the Namespace admission policy decides what they may
+# create: RBAC cannot limit create namespaces by name or label.
+#
+# holos-namespace-creator lets a person create Namespaces at all. Bind it to
+# everyone who may create organizations or projects. The admission policy
+# admits a project only for an owner of the organization it names, and an
+# organization only for a holder of holos-org-creator, and refuses a Namespace
+# without the holos labels, so the grant cannot be used to squat names.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-namespace-creator
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create"]
+---
+# holos-org-creator carries create organizations.secrets.holos.run, the
+# virtual permission the Namespace admission policy checks before it admits an
+# organization. The distribution binds it to the organization creator group.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-org-creator
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["organizations"]
+    verbs: ["create"]
+---
+# holos-unmanaged-namespace-creator carries
+# create unmanagednamespaces.secrets.holos.run, the virtual permission the
+# Namespace admission policy requires to create a Namespace that is not an
+# organization or project. Cluster administrators hold it through their
+# wildcard rules; bind it to automation that creates other Namespaces and is
+# not a cluster administrator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-unmanaged-namespace-creator
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["unmanagednamespaces"]
+    verbs: ["create"]

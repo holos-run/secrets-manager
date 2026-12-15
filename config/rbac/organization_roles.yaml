@@ -1,0 +1,63 @@
+# Organization roles, bound with a RoleBinding in an organization Namespace.
+# Organizations never cascade to their projects (ADR 007): none of these roles
+# grants anything on Secrets. Every tier carries
+# get organizations.secrets.holos.run, the virtual membership marker of the
+# organization.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-org-viewer
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["organizations"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-org-editor
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["organizations"]
+    verbs: ["get"]
+---
+# An organization owner also shares the organization by writing RoleBindings
+# and ScheduledGrants in its Namespace, and may create projects in it:
+# create projects.secrets.holos.run in the organization Namespace is what the
+# Namespace admission policy checks before it admits a project naming the
+# organization.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-org-owner
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["scheduledgrants"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["organizations"]
+    verbs: ["get"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["projects"]
+    verbs: ["create"]
