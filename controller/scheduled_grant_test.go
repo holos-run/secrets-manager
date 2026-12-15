@@ -1,0 +1,216 @@
+package controller
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+)
+
+func TestScheduledGrant(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	clk := clocktesting.NewFakePassiveClock(now)
+	r := &ScheduledGrantReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
+
+	// schedule creates a ScheduledGrant as alice, and waits for the cache.
+	schedule := func(t *testing.T, namespace, kind, role string, notBefore time.Time, expires *time.Time) *secretsv1alpha1.ScheduledGrant {
+		t.Helper()
+		sg := &secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      uniqueName("grant-"),
+				Annotations: map[string]string{
+					domain + "/creator":        alice,
+					domain + "/creator-groups": creatorGroups(t, alice),
+				},
+			},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kind, Name: role},
+				NotBefore: metav1.NewTime(notBefore),
+			},
+		}
+		if expires != nil {
+			sg.Spec.Expires = &metav1.Time{Time: *expires}
+		}
+		must(t, as(t, alice).Create(ctx, sg))
+		synced(t, sg)
+		return sg
+	}
+
+	// reconcile reconciles a ScheduledGrant at a time, and returns it as it
+	// is after, once the cache holds it.
+	reconcile := func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant, at time.Time) ctrl.Result {
+		t.Helper()
+		clk.SetTime(at)
+		result, err := r.Reconcile(ctx, request(sg))
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(sg), sg))
+		synced(t, sg)
+		return result
+	}
+
+	requireCondition := func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant, status metav1.ConditionStatus, reason string) {
+		t.Helper()
+		c := meta.FindStatusCondition(sg.Status.Conditions, ConditionGranted)
+		if c == nil || c.Status != status || c.Reason != reason {
+			t.Fatalf("want condition %s %s %s, got %+v", ConditionGranted, status, reason, sg.Status.Conditions)
+		}
+	}
+
+	binding := func(sg *secretsv1alpha1.ScheduledGrant) (*rbacv1.RoleBinding, error) {
+		rb := &rbacv1.RoleBinding{}
+		err := admin.Get(ctx, client.ObjectKey{Namespace: sg.Namespace, Name: scheduledGrantBindingName(sg.Name)}, rb)
+		return rb, err
+	}
+
+	requireNoBinding := func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant) {
+		t.Helper()
+		if _, err := binding(sg); !apierrors.IsNotFound(err) {
+			t.Fatalf("want no RoleBinding, got %v", err)
+		}
+	}
+
+	t.Run("writes the RoleBinding at notBefore and deletes it at expires", func(t *testing.T) {
+		f := newFixture(t)
+		notBefore, expires := now.Add(time.Hour), now.Add(2*time.Hour)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", notBefore, &expires)
+
+		result := reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonPending)
+		requireNoBinding(t, sg)
+		if result.RequeueAfter != time.Hour {
+			t.Errorf("want requeue at notBefore, after 1h, got %v", result.RequeueAfter)
+		}
+		if sg.Status.Requester == nil || sg.Status.Requester.Username != alice {
+			t.Errorf("want the requester recorded as %s, got %+v", alice, sg.Status.Requester)
+		}
+
+		result = reconcile(t, sg, notBefore)
+		requireCondition(t, sg, metav1.ConditionTrue, ReasonGranted)
+		rb, err := binding(sg)
+		must(t, err)
+		if !hasSubject(rb, rbacv1.UserKind, carol) || rb.RoleRef.Name != "holos-project-viewer" {
+			t.Errorf("want holos-project-viewer bound to carol, got %+v %+v", rb.RoleRef, rb.Subjects)
+		}
+		for k, want := range map[string]string{
+			domain + "/granted-by": alice,
+			domain + "/source":     string(sg.UID),
+			domain + "/expires":    expires.UTC().Format(time.RFC3339),
+		} {
+			if got := rb.Annotations[k]; got != want {
+				t.Errorf("%s: got %q, want %q", k, got, want)
+			}
+		}
+		if sg.Status.RoleBinding == nil || sg.Status.RoleBinding.UID != rb.UID {
+			t.Errorf("want the status to record RoleBinding %s, got %+v", rb.UID, sg.Status.RoleBinding)
+		}
+		if result.RequeueAfter != time.Hour {
+			t.Errorf("want requeue at expires, after 1h, got %v", result.RequeueAfter)
+		}
+		var secrets corev1.SecretList
+		must(t, as(t, carol).List(ctx, &secrets, client.InNamespace(f.projectNamespace)))
+
+		reconcile(t, sg, expires)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonExpired)
+		requireNoBinding(t, sg)
+		if sg.Status.RoleBinding != nil {
+			t.Errorf("want no RoleBinding in the status, got %+v", sg.Status.RoleBinding)
+		}
+	})
+
+	t.Run("denies a requester who no longer holds the role", func(t *testing.T) {
+		f := newFixture(t)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now.Add(time.Hour), nil)
+		must(t, admin.Delete(ctx, f.projectOwner))
+
+		reconcile(t, sg, now.Add(time.Hour))
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonDenied)
+		requireNoBinding(t, sg)
+
+		// Denied is final, even once the requester holds the role again.
+		bind(t, f.projectNamespace, alice, "holos-project-owner")
+		reconcile(t, sg, now.Add(time.Hour))
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonDenied)
+		requireNoBinding(t, sg)
+	})
+
+	t.Run("checks every permission of the role", func(t *testing.T) {
+		f := newFixture(t)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-owner", now, nil)
+		// alice keeps every permission of holos-project-owner but one.
+		must(t, admin.Delete(ctx, f.projectOwner))
+		bind(t, f.projectNamespace, alice, "holos-project-editor")
+
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonDenied)
+		requireNoBinding(t, sg)
+	})
+
+	t.Run("owns the binding of a per-secret Role by the Secret", func(t *testing.T) {
+		f := newFixture(t)
+		secret := newSecret(t, alice, f.projectNamespace, "db")
+		roles := &SecretRoleReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder()}
+		if _, err := roles.Reconcile(ctx, request(secret)); err != nil {
+			t.Fatalf("reconcile roles: %v", err)
+		}
+		var role rbacv1.Role
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: SecretRoleName("db", SecretEditor)}, &role))
+		synced(t, &role)
+
+		sg := schedule(t, f.projectNamespace, "Role", role.Name, now.Add(-time.Minute), nil)
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionTrue, ReasonGranted)
+		rb, err := binding(sg)
+		must(t, err)
+		if owner := secretOwner(rb.OwnerReferences, "db"); owner == nil || owner.UID != secret.UID {
+			t.Errorf("want the binding owned by the Secret, got %+v", rb.OwnerReferences)
+		}
+		var s corev1.Secret
+		must(t, as(t, carol).Get(ctx, client.ObjectKey{Namespace: f.projectNamespace, Name: "db"}, &s))
+	})
+
+	t.Run("does not take a RoleBinding that is not its own", func(t *testing.T) {
+		f := newFixture(t)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, nil)
+		taken := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: scheduledGrantBindingName(sg.Name)},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: bob}},
+		}
+		must(t, as(t, alice).Create(ctx, taken))
+
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonConflict)
+		rb, err := binding(sg)
+		must(t, err)
+		if !hasSubject(rb, rbacv1.UserKind, bob) {
+			t.Errorf("want the RoleBinding left as it was, got %+v", rb.Subjects)
+		}
+	})
+
+	t.Run("does nothing in the annotations mode", func(t *testing.T) {
+		setMode(t, ModeAnnotations)
+		f := newFixture(t)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, nil)
+		reconcile(t, sg, now)
+		requireNoBinding(t, sg)
+		if len(sg.Status.Conditions) != 0 {
+			t.Errorf("want no status, got %+v", sg.Status)
+		}
+	})
+}

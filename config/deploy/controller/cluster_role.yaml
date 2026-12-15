@@ -11,8 +11,11 @@ rules:
     resources: ["namespaces"]
     verbs: ["get", "list", "watch", "update", "patch"]
   # Secret metadata only: the controller watches Secrets metadata-only, so its
-  # cache never holds Secret data. RBAC cannot say metadata-only; the
-  # controller never gets a Secret.
+  # cache never holds Secret data. RBAC cannot say metadata-only: this grant
+  # would also list and watch Secrets with their data, in every Namespace.
+  # The controller relies on its code never to ask for data, and on its
+  # cache, which refuses a read of any type it has no informer for. It holds
+  # no get, so it never reads a single Secret.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["list", "watch"]
@@ -25,6 +28,9 @@ rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles"]
     verbs: ["bind", "escalate"]
+  # bind the holos ClusterRoles, and get them: at notBefore the controller
+  # checks the requester of a ScheduledGrant still holds every permission of
+  # the role it grants, as the role is then.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     resourceNames:
@@ -34,7 +40,7 @@ rules:
       - holos-org-viewer
       - holos-org-editor
       - holos-org-owner
-    verbs: ["bind"]
+    verbs: ["bind", "get"]
   - apiGroups: ["secrets.holos.run"]
     resources: ["scheduledgrants"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
