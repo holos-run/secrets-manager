@@ -118,6 +118,21 @@ func ScheduledGrantName(role string, subject rbacv1.Subject, nbf time.Time, exp 
 	return GrantNamePrefix + role + "-" + Hash(key)
 }
 
+// ScheduledGrantBindingPrefix starts the name of the RoleBinding the
+// controller writes of a ScheduledGrant.
+const ScheduledGrantBindingPrefix = "scheduledgrant-"
+
+// ScheduledGrantBindingName returns the name of the RoleBinding the
+// controller writes of a ScheduledGrant at its notBefore:
+// scheduledgrant-<name>, or scheduledgrant-<hash of the name> for a name
+// too long to fit.
+func ScheduledGrantBindingName(grant string) string {
+	if len(ScheduledGrantBindingPrefix)+len(grant) > 253 {
+		return ScheduledGrantBindingPrefix + Hash(grant)
+	}
+	return ScheduledGrantBindingPrefix + grant
+}
+
 // Hash returns the first 128 bits of the SHA-256 of s in hex.
 func Hash(s string) string {
 	sum := sha256.Sum256([]byte(s))

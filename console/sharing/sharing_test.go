@@ -450,6 +450,53 @@ func TestSaveCase(t *testing.T) {
 	}
 }
 
+// TestSaveCancelWritten checks that cancelling a ScheduledGrant also removes
+// the RoleBinding the controller wrote of it since the save read it, and no
+// other binding of the name.
+func TestSaveCancelWritten(t *testing.T) {
+	ctx := context.Background()
+	start := now.Add(time.Hour)
+	subject := user("erin@example.com")
+	name := bindings.ScheduledGrantName("holos-project-viewer", subject, start, nil)
+	for _, tt := range []struct {
+		name   string
+		source string
+		want   bool
+	}{
+		{"written of the grant", "uid-sg", false},
+		{"of another source", "uid-other", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rb := binding(bindings.ScheduledGrantBindingName(name), "holos-project-viewer", nil,
+				map[string]string{"holos.run/source": tt.source}, subject)
+			w, cs, dyn := writer(t, project, &rb)
+			sg := secretsv1alpha1.ScheduledGrant{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: "uid-sg", Labels: managed},
+				Spec:       secretsv1alpha1.ScheduledGrantSpec{Subject: subject, RoleRef: clusterRole("holos-project-viewer"), NotBefore: metav1.NewTime(start)},
+			}
+			sg.SetGroupVersionKind(secretsv1alpha1.SchemeGroupVersion.WithKind("ScheduledGrant"))
+			obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&sg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dyn.Resource(ScheduledGrants).Namespace(ns).Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			// The save read the ScheduledGrant before the controller wrote
+			// its binding.
+			grants := config.Grants(&Objects{ScheduledGrants: []secretsv1alpha1.ScheduledGrant{sg}}, project)
+			users, _ := w.Save(ctx, nil, nil, grants)
+			if got := states(users); got["erin@example.com"] != consolev1.GrantState_GRANT_STATE_REMOVED {
+				t.Fatalf("results = %v, want erin's grant removed", users)
+			}
+			_, err = cs.RbacV1().RoleBindings(ns).Get(ctx, rb.Name, metav1.GetOptions{})
+			if kept := err == nil; kept != tt.want {
+				t.Errorf("binding kept = %v, want %v (err %v)", kept, tt.want, err)
+			}
+		})
+	}
+}
+
 // TestOwnLast checks that a save removes the person's own grants last.
 func TestOwnLast(t *testing.T) {
 	w, _, _ := writer(t, project)

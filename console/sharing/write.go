@@ -518,13 +518,17 @@ func (w *Writer) ownLast(ctx context.Context, removals []*Grant) []*Grant {
 }
 
 // remove deletes the object of a grant, by its UID: a RoleBinding, which
-// revokes the grant, or a ScheduledGrant, which cancels it. One already gone
-// is removed.
+// revokes the grant, or a ScheduledGrant, which cancels it, and the
+// RoleBinding the controller wrote of it, if it did since the grant was
+// read. One already gone is removed.
 func (w *Writer) remove(ctx context.Context, g *Grant) error {
 	opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &g.uid}}
 	var err error
 	if g.scheduled {
 		err = w.Dynamic.Resource(ScheduledGrants).Namespace(w.Target.Namespace).Delete(ctx, g.name, opts)
+		if err == nil || apierrors.IsNotFound(err) {
+			err = w.removeWritten(ctx, g)
+		}
 	} else {
 		err = w.CS.RbacV1().RoleBindings(w.Target.Namespace).Delete(ctx, g.name, opts)
 	}
@@ -535,6 +539,22 @@ func (w *Writer) remove(ctx context.Context, g *Grant) error {
 		w.audit(ctx, "grant removed", w.Action+"_removed", g.ref, g.Principal, g.name)
 	}
 	return err
+}
+
+// removeWritten deletes the RoleBinding the controller wrote of a
+// ScheduledGrant, by its UID, if there is one: a binding of its name whose
+// source annotation is the ScheduledGrant's UID. The ScheduledGrant was
+// read before the controller wrote it, so its grant was still to cancel.
+func (w *Writer) removeWritten(ctx context.Context, g *Grant) error {
+	rbs := w.CS.RbacV1().RoleBindings(w.Target.Namespace)
+	rb, err := rbs.Get(ctx, bindings.ScheduledGrantBindingName(g.name), metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if rb.Annotations[w.Resolver.SourceAnnotation()] != string(g.uid) {
+		return nil
+	}
+	return rbs.Delete(ctx, rb.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &rb.UID}})
 }
 
 // message returns what the person is told of an error of a write or delete.

@@ -12,13 +12,10 @@ func creatorBindingName(clusterRole string) string {
 
 // scheduledGrantBindingPrefix starts the name of the RoleBinding of a
 // ScheduledGrant.
-const scheduledGrantBindingPrefix = "scheduledgrant-"
+const scheduledGrantBindingPrefix = bindings.ScheduledGrantBindingPrefix
 
 // ScheduledGrantBindingName returns the name of the RoleBinding a
-// ScheduledGrant materializes.
+// ScheduledGrant materializes, bindings.ScheduledGrantBindingName.
 func ScheduledGrantBindingName(grant string) string {
-	if len(scheduledGrantBindingPrefix)+len(grant) > 253 {
-		return scheduledGrantBindingPrefix + bindings.Hash(grant)
-	}
-	return scheduledGrantBindingPrefix + grant
+	return bindings.ScheduledGrantBindingName(grant)
 }
