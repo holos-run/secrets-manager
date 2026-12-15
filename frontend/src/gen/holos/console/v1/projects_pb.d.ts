@@ -224,7 +224,7 @@ export declare type CreateProjectRequest = Message<"holos.console.v1.CreateProje
 export declare const CreateProjectRequestSchema: GenMessage<CreateProjectRequest>;
 
 /**
- * CreateProjectResponse contains the name of the created project.
+ * CreateProjectResponse contains the created project.
  *
  * @generated from message holos.console.v1.CreateProjectResponse
  */
@@ -235,6 +235,25 @@ export declare type CreateProjectResponse = Message<"holos.console.v1.CreateProj
    * @generated from field: string name = 1;
    */
   name: string;
+
+  /**
+   * project is the created project. Its user_role is the creator's role in
+   * it, unspecified while pending.
+   *
+   * @generated from field: holos.console.v1.Project project = 2;
+   */
+  project?: Project | undefined;
+
+  /**
+   * pending is true when the project was created but its creator does not
+   * hold its owner role yet. In the kubernetes authorization mode the
+   * controller binds the creator owner, and the console waits a few seconds
+   * for it. Sending the same request again as its creator returns the
+   * project again, not AlreadyExists, pending or not.
+   *
+   * @generated from field: bool pending = 3;
+   */
+  pending: boolean;
 };
 
 /**

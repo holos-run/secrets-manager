@@ -414,11 +414,20 @@ func (x *CreateProjectRequest) GetOrganization() string {
 	return ""
 }
 
-// CreateProjectResponse contains the name of the created project.
+// CreateProjectResponse contains the created project.
 type CreateProjectResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// name is the name of the created project.
-	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// project is the created project. Its user_role is the creator's role in
+	// it, unspecified while pending.
+	Project *Project `protobuf:"bytes,2,opt,name=project,proto3" json:"project,omitempty"`
+	// pending is true when the project was created but its creator does not
+	// hold its owner role yet. In the kubernetes authorization mode the
+	// controller binds the creator owner, and the console waits a few seconds
+	// for it. Sending the same request again as its creator returns the
+	// project again, not AlreadyExists, pending or not.
+	Pending       bool `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -458,6 +467,20 @@ func (x *CreateProjectResponse) GetName() string {
 		return x.Name
 	}
 	return ""
+}
+
+func (x *CreateProjectResponse) GetProject() *Project {
+	if x != nil {
+		return x.Project
+	}
+	return nil
+}
+
+func (x *CreateProjectResponse) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
 }
 
 // UpdateProjectRequest contains the fields to update on a project.
@@ -989,9 +1012,11 @@ const file_holos_console_v1_projects_proto_rawDesc = "" +
 	"userGrants\x12=\n" +
 	"\vrole_grants\x18\x05 \x03(\v2\x1c.holos.console.v1.ShareGrantR\n" +
 	"roleGrants\x12\"\n" +
-	"\forganization\x18\x06 \x01(\tR\forganization\"+\n" +
+	"\forganization\x18\x06 \x01(\tR\forganization\"z\n" +
 	"\x15CreateProjectResponse\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"\x9a\x01\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x123\n" +
+	"\aproject\x18\x02 \x01(\v2\x19.holos.console.v1.ProjectR\aproject\x12\x18\n" +
+	"\apending\x18\x03 \x01(\bR\apending\"\x9a\x01\n" +
 	"\x14UpdateProjectRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
 	"\fdisplay_name\x18\x02 \x01(\tH\x00R\vdisplayName\x88\x01\x01\x12%\n" +
@@ -1075,33 +1100,34 @@ var file_holos_console_v1_projects_proto_depIdxs = []int32{
 	0,  // 6: holos.console.v1.GetProjectResponse.project:type_name -> holos.console.v1.Project
 	17, // 7: holos.console.v1.CreateProjectRequest.user_grants:type_name -> holos.console.v1.ShareGrant
 	17, // 8: holos.console.v1.CreateProjectRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	17, // 9: holos.console.v1.UpdateProjectSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
-	17, // 10: holos.console.v1.UpdateProjectSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	0,  // 11: holos.console.v1.UpdateProjectSharingResponse.project:type_name -> holos.console.v1.Project
-	17, // 12: holos.console.v1.UpdateProjectDefaultSharingRequest.default_user_grants:type_name -> holos.console.v1.ShareGrant
-	17, // 13: holos.console.v1.UpdateProjectDefaultSharingRequest.default_role_grants:type_name -> holos.console.v1.ShareGrant
-	0,  // 14: holos.console.v1.UpdateProjectDefaultSharingResponse.project:type_name -> holos.console.v1.Project
-	1,  // 15: holos.console.v1.ProjectService.ListProjects:input_type -> holos.console.v1.ListProjectsRequest
-	3,  // 16: holos.console.v1.ProjectService.GetProject:input_type -> holos.console.v1.GetProjectRequest
-	5,  // 17: holos.console.v1.ProjectService.CreateProject:input_type -> holos.console.v1.CreateProjectRequest
-	7,  // 18: holos.console.v1.ProjectService.UpdateProject:input_type -> holos.console.v1.UpdateProjectRequest
-	9,  // 19: holos.console.v1.ProjectService.DeleteProject:input_type -> holos.console.v1.DeleteProjectRequest
-	11, // 20: holos.console.v1.ProjectService.UpdateProjectSharing:input_type -> holos.console.v1.UpdateProjectSharingRequest
-	13, // 21: holos.console.v1.ProjectService.GetProjectRaw:input_type -> holos.console.v1.GetProjectRawRequest
-	15, // 22: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:input_type -> holos.console.v1.UpdateProjectDefaultSharingRequest
-	2,  // 23: holos.console.v1.ProjectService.ListProjects:output_type -> holos.console.v1.ListProjectsResponse
-	4,  // 24: holos.console.v1.ProjectService.GetProject:output_type -> holos.console.v1.GetProjectResponse
-	6,  // 25: holos.console.v1.ProjectService.CreateProject:output_type -> holos.console.v1.CreateProjectResponse
-	8,  // 26: holos.console.v1.ProjectService.UpdateProject:output_type -> holos.console.v1.UpdateProjectResponse
-	10, // 27: holos.console.v1.ProjectService.DeleteProject:output_type -> holos.console.v1.DeleteProjectResponse
-	12, // 28: holos.console.v1.ProjectService.UpdateProjectSharing:output_type -> holos.console.v1.UpdateProjectSharingResponse
-	14, // 29: holos.console.v1.ProjectService.GetProjectRaw:output_type -> holos.console.v1.GetProjectRawResponse
-	16, // 30: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:output_type -> holos.console.v1.UpdateProjectDefaultSharingResponse
-	23, // [23:31] is the sub-list for method output_type
-	15, // [15:23] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	0,  // 9: holos.console.v1.CreateProjectResponse.project:type_name -> holos.console.v1.Project
+	17, // 10: holos.console.v1.UpdateProjectSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
+	17, // 11: holos.console.v1.UpdateProjectSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
+	0,  // 12: holos.console.v1.UpdateProjectSharingResponse.project:type_name -> holos.console.v1.Project
+	17, // 13: holos.console.v1.UpdateProjectDefaultSharingRequest.default_user_grants:type_name -> holos.console.v1.ShareGrant
+	17, // 14: holos.console.v1.UpdateProjectDefaultSharingRequest.default_role_grants:type_name -> holos.console.v1.ShareGrant
+	0,  // 15: holos.console.v1.UpdateProjectDefaultSharingResponse.project:type_name -> holos.console.v1.Project
+	1,  // 16: holos.console.v1.ProjectService.ListProjects:input_type -> holos.console.v1.ListProjectsRequest
+	3,  // 17: holos.console.v1.ProjectService.GetProject:input_type -> holos.console.v1.GetProjectRequest
+	5,  // 18: holos.console.v1.ProjectService.CreateProject:input_type -> holos.console.v1.CreateProjectRequest
+	7,  // 19: holos.console.v1.ProjectService.UpdateProject:input_type -> holos.console.v1.UpdateProjectRequest
+	9,  // 20: holos.console.v1.ProjectService.DeleteProject:input_type -> holos.console.v1.DeleteProjectRequest
+	11, // 21: holos.console.v1.ProjectService.UpdateProjectSharing:input_type -> holos.console.v1.UpdateProjectSharingRequest
+	13, // 22: holos.console.v1.ProjectService.GetProjectRaw:input_type -> holos.console.v1.GetProjectRawRequest
+	15, // 23: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:input_type -> holos.console.v1.UpdateProjectDefaultSharingRequest
+	2,  // 24: holos.console.v1.ProjectService.ListProjects:output_type -> holos.console.v1.ListProjectsResponse
+	4,  // 25: holos.console.v1.ProjectService.GetProject:output_type -> holos.console.v1.GetProjectResponse
+	6,  // 26: holos.console.v1.ProjectService.CreateProject:output_type -> holos.console.v1.CreateProjectResponse
+	8,  // 27: holos.console.v1.ProjectService.UpdateProject:output_type -> holos.console.v1.UpdateProjectResponse
+	10, // 28: holos.console.v1.ProjectService.DeleteProject:output_type -> holos.console.v1.DeleteProjectResponse
+	12, // 29: holos.console.v1.ProjectService.UpdateProjectSharing:output_type -> holos.console.v1.UpdateProjectSharingResponse
+	14, // 30: holos.console.v1.ProjectService.GetProjectRaw:output_type -> holos.console.v1.GetProjectRawResponse
+	16, // 31: holos.console.v1.ProjectService.UpdateProjectDefaultSharing:output_type -> holos.console.v1.UpdateProjectDefaultSharingResponse
+	24, // [24:32] is the sub-list for method output_type
+	16, // [16:24] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_holos_console_v1_projects_proto_init() }

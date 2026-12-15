@@ -21,6 +21,72 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// GrantState is what became of a grant the console wrote as a RoleBinding.
+type GrantState int32
+
+const (
+	GrantState_GRANT_STATE_UNSPECIFIED GrantState = 0
+	// GRANT_STATE_WRITTEN: the grant is in force, as a RoleBinding.
+	GrantState_GRANT_STATE_WRITTEN GrantState = 1
+	// GRANT_STATE_PENDING: the role it binds does not exist yet; sending the
+	// request again writes it.
+	GrantState_GRANT_STATE_PENDING GrantState = 2
+	// GRANT_STATE_FAILED: the grant was refused, such as one the person may
+	// not give: a person binds only roles they hold, where they may write
+	// RoleBindings. message says why.
+	GrantState_GRANT_STATE_FAILED GrantState = 3
+	// GRANT_STATE_SKIPPED: there was nothing to write, such as the creator's
+	// own grant, which their project role already holds, or one of the
+	// project's default grants, which the controller applies. message says
+	// why.
+	GrantState_GRANT_STATE_SKIPPED GrantState = 4
+)
+
+// Enum value maps for GrantState.
+var (
+	GrantState_name = map[int32]string{
+		0: "GRANT_STATE_UNSPECIFIED",
+		1: "GRANT_STATE_WRITTEN",
+		2: "GRANT_STATE_PENDING",
+		3: "GRANT_STATE_FAILED",
+		4: "GRANT_STATE_SKIPPED",
+	}
+	GrantState_value = map[string]int32{
+		"GRANT_STATE_UNSPECIFIED": 0,
+		"GRANT_STATE_WRITTEN":     1,
+		"GRANT_STATE_PENDING":     2,
+		"GRANT_STATE_FAILED":      3,
+		"GRANT_STATE_SKIPPED":     4,
+	}
+)
+
+func (x GrantState) Enum() *GrantState {
+	p := new(GrantState)
+	*p = x
+	return p
+}
+
+func (x GrantState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (GrantState) Descriptor() protoreflect.EnumDescriptor {
+	return file_holos_console_v1_secrets_proto_enumTypes[0].Descriptor()
+}
+
+func (GrantState) Type() protoreflect.EnumType {
+	return &file_holos_console_v1_secrets_proto_enumTypes[0]
+}
+
+func (x GrantState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use GrantState.Descriptor instead.
+func (GrantState) EnumDescriptor() ([]byte, []int) {
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{0}
+}
+
 // GetSecretRequest contains the name of the secret to retrieve.
 type GetSecretRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -466,9 +532,22 @@ func (x *CreateSecretRequest) GetProject() string {
 type CreateSecretResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// name is the name of the created secret.
-	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// pending is true when a grant of the request is not written yet: in the
+	// kubernetes authorization mode a grant is a RoleBinding to a per-secret
+	// Role, which the controller writes once the Secret exists, and the
+	// console waits a few seconds for it. Sending the same request again as
+	// the Secret's creator, with the same data, writes the grants still
+	// pending, and returns the Secret again, not AlreadyExists.
+	Pending bool `protobuf:"varint,2,opt,name=pending,proto3" json:"pending,omitempty"`
+	// user_grant_results and role_grant_results are, in the kubernetes
+	// authorization mode, what became of each grant of the request's
+	// user_grants and role_grants, in their order. They are empty in the other
+	// modes, which write every grant with the Secret.
+	UserGrantResults []*GrantResult `protobuf:"bytes,3,rep,name=user_grant_results,json=userGrantResults,proto3" json:"user_grant_results,omitempty"`
+	RoleGrantResults []*GrantResult `protobuf:"bytes,4,rep,name=role_grant_results,json=roleGrantResults,proto3" json:"role_grant_results,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CreateSecretResponse) Reset() {
@@ -508,6 +587,91 @@ func (x *CreateSecretResponse) GetName() string {
 	return ""
 }
 
+func (x *CreateSecretResponse) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
+}
+
+func (x *CreateSecretResponse) GetUserGrantResults() []*GrantResult {
+	if x != nil {
+		return x.UserGrantResults
+	}
+	return nil
+}
+
+func (x *CreateSecretResponse) GetRoleGrantResults() []*GrantResult {
+	if x != nil {
+		return x.RoleGrantResults
+	}
+	return nil
+}
+
+// GrantResult is what became of one grant of a request.
+type GrantResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// grant is the grant of the request.
+	Grant *ShareGrant `protobuf:"bytes,1,opt,name=grant,proto3" json:"grant,omitempty"`
+	// state is what became of it.
+	State GrantState `protobuf:"varint,2,opt,name=state,proto3,enum=holos.console.v1.GrantState" json:"state,omitempty"`
+	// message says why a grant failed or was skipped, or how it was written.
+	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GrantResult) Reset() {
+	*x = GrantResult{}
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GrantResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GrantResult) ProtoMessage() {}
+
+func (x *GrantResult) ProtoReflect() protoreflect.Message {
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GrantResult.ProtoReflect.Descriptor instead.
+func (*GrantResult) Descriptor() ([]byte, []int) {
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *GrantResult) GetGrant() *ShareGrant {
+	if x != nil {
+		return x.Grant
+	}
+	return nil
+}
+
+func (x *GrantResult) GetState() GrantState {
+	if x != nil {
+		return x.State
+	}
+	return GrantState_GRANT_STATE_UNSPECIFIED
+}
+
+func (x *GrantResult) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 // DeleteSecretRequest contains the name of the secret to delete.
 type DeleteSecretRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -521,7 +685,7 @@ type DeleteSecretRequest struct {
 
 func (x *DeleteSecretRequest) Reset() {
 	*x = DeleteSecretRequest{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[8]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -533,7 +697,7 @@ func (x *DeleteSecretRequest) String() string {
 func (*DeleteSecretRequest) ProtoMessage() {}
 
 func (x *DeleteSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[8]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -546,7 +710,7 @@ func (x *DeleteSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSecretRequest.ProtoReflect.Descriptor instead.
 func (*DeleteSecretRequest) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{8}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DeleteSecretRequest) GetName() string {
@@ -572,7 +736,7 @@ type DeleteSecretResponse struct {
 
 func (x *DeleteSecretResponse) Reset() {
 	*x = DeleteSecretResponse{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[9]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -584,7 +748,7 @@ func (x *DeleteSecretResponse) String() string {
 func (*DeleteSecretResponse) ProtoMessage() {}
 
 func (x *DeleteSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[9]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -597,7 +761,7 @@ func (x *DeleteSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSecretResponse.ProtoReflect.Descriptor instead.
 func (*DeleteSecretResponse) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{9}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{10}
 }
 
 // SecretMetadata contains non-sensitive information about a secret.
@@ -621,7 +785,7 @@ type SecretMetadata struct {
 
 func (x *SecretMetadata) Reset() {
 	*x = SecretMetadata{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[10]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -633,7 +797,7 @@ func (x *SecretMetadata) String() string {
 func (*SecretMetadata) ProtoMessage() {}
 
 func (x *SecretMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[10]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -646,7 +810,7 @@ func (x *SecretMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretMetadata.ProtoReflect.Descriptor instead.
 func (*SecretMetadata) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{10}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SecretMetadata) GetName() string {
@@ -710,7 +874,7 @@ type ShareGrant struct {
 
 func (x *ShareGrant) Reset() {
 	*x = ShareGrant{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[11]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -722,7 +886,7 @@ func (x *ShareGrant) String() string {
 func (*ShareGrant) ProtoMessage() {}
 
 func (x *ShareGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[11]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -735,7 +899,7 @@ func (x *ShareGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShareGrant.ProtoReflect.Descriptor instead.
 func (*ShareGrant) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{11}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ShareGrant) GetPrincipal() string {
@@ -783,7 +947,7 @@ type UpdateSharingRequest struct {
 
 func (x *UpdateSharingRequest) Reset() {
 	*x = UpdateSharingRequest{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[12]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -795,7 +959,7 @@ func (x *UpdateSharingRequest) String() string {
 func (*UpdateSharingRequest) ProtoMessage() {}
 
 func (x *UpdateSharingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[12]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -808,7 +972,7 @@ func (x *UpdateSharingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSharingRequest.ProtoReflect.Descriptor instead.
 func (*UpdateSharingRequest) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{12}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UpdateSharingRequest) GetName() string {
@@ -850,7 +1014,7 @@ type UpdateSharingResponse struct {
 
 func (x *UpdateSharingResponse) Reset() {
 	*x = UpdateSharingResponse{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[13]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -862,7 +1026,7 @@ func (x *UpdateSharingResponse) String() string {
 func (*UpdateSharingResponse) ProtoMessage() {}
 
 func (x *UpdateSharingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[13]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -875,7 +1039,7 @@ func (x *UpdateSharingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSharingResponse.ProtoReflect.Descriptor instead.
 func (*UpdateSharingResponse) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{13}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *UpdateSharingResponse) GetMetadata() *SecretMetadata {
@@ -898,7 +1062,7 @@ type GetSecretRawRequest struct {
 
 func (x *GetSecretRawRequest) Reset() {
 	*x = GetSecretRawRequest{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[14]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -910,7 +1074,7 @@ func (x *GetSecretRawRequest) String() string {
 func (*GetSecretRawRequest) ProtoMessage() {}
 
 func (x *GetSecretRawRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[14]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -923,7 +1087,7 @@ func (x *GetSecretRawRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSecretRawRequest.ProtoReflect.Descriptor instead.
 func (*GetSecretRawRequest) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{14}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetSecretRawRequest) GetName() string {
@@ -951,7 +1115,7 @@ type GetSecretRawResponse struct {
 
 func (x *GetSecretRawResponse) Reset() {
 	*x = GetSecretRawResponse{}
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[15]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -963,7 +1127,7 @@ func (x *GetSecretRawResponse) String() string {
 func (*GetSecretRawResponse) ProtoMessage() {}
 
 func (x *GetSecretRawResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_holos_console_v1_secrets_proto_msgTypes[15]
+	mi := &file_holos_console_v1_secrets_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -976,7 +1140,7 @@ func (x *GetSecretRawResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSecretRawResponse.ProtoReflect.Descriptor instead.
 func (*GetSecretRawResponse) Descriptor() ([]byte, []int) {
-	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{15}
+	return file_holos_console_v1_secrets_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GetSecretRawResponse) GetRaw() string {
@@ -1039,9 +1203,16 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n" +
 	"\f_descriptionB\x06\n" +
-	"\x04_url\"*\n" +
+	"\x04_url\"\xde\x01\n" +
 	"\x14CreateSecretResponse\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"C\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\apending\x18\x02 \x01(\bR\apending\x12K\n" +
+	"\x12user_grant_results\x18\x03 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10userGrantResults\x12K\n" +
+	"\x12role_grant_results\x18\x04 \x03(\v2\x1d.holos.console.v1.GrantResultR\x10roleGrantResults\"\x8f\x01\n" +
+	"\vGrantResult\x122\n" +
+	"\x05grant\x18\x01 \x01(\v2\x1c.holos.console.v1.ShareGrantR\x05grant\x122\n" +
+	"\x05state\x18\x02 \x01(\x0e2\x1c.holos.console.v1.GrantStateR\x05state\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"C\n" +
 	"\x13DeleteSecretRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aproject\x18\x02 \x01(\tR\aproject\"\x16\n" +
@@ -1080,7 +1251,14 @@ const file_holos_console_v1_secrets_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aproject\x18\x02 \x01(\tR\aproject\"(\n" +
 	"\x14GetSecretRawResponse\x12\x10\n" +
-	"\x03raw\x18\x01 \x01(\tR\x03raw2\xa0\x05\n" +
+	"\x03raw\x18\x01 \x01(\tR\x03raw*\x8c\x01\n" +
+	"\n" +
+	"GrantState\x12\x1b\n" +
+	"\x17GRANT_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13GRANT_STATE_WRITTEN\x10\x01\x12\x17\n" +
+	"\x13GRANT_STATE_PENDING\x10\x02\x12\x16\n" +
+	"\x12GRANT_STATE_FAILED\x10\x03\x12\x17\n" +
+	"\x13GRANT_STATE_SKIPPED\x10\x042\xa0\x05\n" +
 	"\x0eSecretsService\x12Z\n" +
 	"\vListSecrets\x12$.holos.console.v1.ListSecretsRequest\x1a%.holos.console.v1.ListSecretsResponse\x12T\n" +
 	"\tGetSecret\x12\".holos.console.v1.GetSecretRequest\x1a#.holos.console.v1.GetSecretResponse\x12]\n" +
@@ -1102,65 +1280,72 @@ func file_holos_console_v1_secrets_proto_rawDescGZIP() []byte {
 	return file_holos_console_v1_secrets_proto_rawDescData
 }
 
-var file_holos_console_v1_secrets_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_holos_console_v1_secrets_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_holos_console_v1_secrets_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_holos_console_v1_secrets_proto_goTypes = []any{
-	(*GetSecretRequest)(nil),      // 0: holos.console.v1.GetSecretRequest
-	(*GetSecretResponse)(nil),     // 1: holos.console.v1.GetSecretResponse
-	(*ListSecretsRequest)(nil),    // 2: holos.console.v1.ListSecretsRequest
-	(*ListSecretsResponse)(nil),   // 3: holos.console.v1.ListSecretsResponse
-	(*UpdateSecretRequest)(nil),   // 4: holos.console.v1.UpdateSecretRequest
-	(*UpdateSecretResponse)(nil),  // 5: holos.console.v1.UpdateSecretResponse
-	(*CreateSecretRequest)(nil),   // 6: holos.console.v1.CreateSecretRequest
-	(*CreateSecretResponse)(nil),  // 7: holos.console.v1.CreateSecretResponse
-	(*DeleteSecretRequest)(nil),   // 8: holos.console.v1.DeleteSecretRequest
-	(*DeleteSecretResponse)(nil),  // 9: holos.console.v1.DeleteSecretResponse
-	(*SecretMetadata)(nil),        // 10: holos.console.v1.SecretMetadata
-	(*ShareGrant)(nil),            // 11: holos.console.v1.ShareGrant
-	(*UpdateSharingRequest)(nil),  // 12: holos.console.v1.UpdateSharingRequest
-	(*UpdateSharingResponse)(nil), // 13: holos.console.v1.UpdateSharingResponse
-	(*GetSecretRawRequest)(nil),   // 14: holos.console.v1.GetSecretRawRequest
-	(*GetSecretRawResponse)(nil),  // 15: holos.console.v1.GetSecretRawResponse
-	nil,                           // 16: holos.console.v1.GetSecretResponse.DataEntry
-	nil,                           // 17: holos.console.v1.UpdateSecretRequest.DataEntry
-	nil,                           // 18: holos.console.v1.UpdateSecretRequest.StringDataEntry
-	nil,                           // 19: holos.console.v1.CreateSecretRequest.DataEntry
-	nil,                           // 20: holos.console.v1.CreateSecretRequest.StringDataEntry
-	(Role)(0),                     // 21: holos.console.v1.Role
+	(GrantState)(0),               // 0: holos.console.v1.GrantState
+	(*GetSecretRequest)(nil),      // 1: holos.console.v1.GetSecretRequest
+	(*GetSecretResponse)(nil),     // 2: holos.console.v1.GetSecretResponse
+	(*ListSecretsRequest)(nil),    // 3: holos.console.v1.ListSecretsRequest
+	(*ListSecretsResponse)(nil),   // 4: holos.console.v1.ListSecretsResponse
+	(*UpdateSecretRequest)(nil),   // 5: holos.console.v1.UpdateSecretRequest
+	(*UpdateSecretResponse)(nil),  // 6: holos.console.v1.UpdateSecretResponse
+	(*CreateSecretRequest)(nil),   // 7: holos.console.v1.CreateSecretRequest
+	(*CreateSecretResponse)(nil),  // 8: holos.console.v1.CreateSecretResponse
+	(*GrantResult)(nil),           // 9: holos.console.v1.GrantResult
+	(*DeleteSecretRequest)(nil),   // 10: holos.console.v1.DeleteSecretRequest
+	(*DeleteSecretResponse)(nil),  // 11: holos.console.v1.DeleteSecretResponse
+	(*SecretMetadata)(nil),        // 12: holos.console.v1.SecretMetadata
+	(*ShareGrant)(nil),            // 13: holos.console.v1.ShareGrant
+	(*UpdateSharingRequest)(nil),  // 14: holos.console.v1.UpdateSharingRequest
+	(*UpdateSharingResponse)(nil), // 15: holos.console.v1.UpdateSharingResponse
+	(*GetSecretRawRequest)(nil),   // 16: holos.console.v1.GetSecretRawRequest
+	(*GetSecretRawResponse)(nil),  // 17: holos.console.v1.GetSecretRawResponse
+	nil,                           // 18: holos.console.v1.GetSecretResponse.DataEntry
+	nil,                           // 19: holos.console.v1.UpdateSecretRequest.DataEntry
+	nil,                           // 20: holos.console.v1.UpdateSecretRequest.StringDataEntry
+	nil,                           // 21: holos.console.v1.CreateSecretRequest.DataEntry
+	nil,                           // 22: holos.console.v1.CreateSecretRequest.StringDataEntry
+	(Role)(0),                     // 23: holos.console.v1.Role
 }
 var file_holos_console_v1_secrets_proto_depIdxs = []int32{
-	16, // 0: holos.console.v1.GetSecretResponse.data:type_name -> holos.console.v1.GetSecretResponse.DataEntry
-	10, // 1: holos.console.v1.ListSecretsResponse.secrets:type_name -> holos.console.v1.SecretMetadata
-	17, // 2: holos.console.v1.UpdateSecretRequest.data:type_name -> holos.console.v1.UpdateSecretRequest.DataEntry
-	18, // 3: holos.console.v1.UpdateSecretRequest.string_data:type_name -> holos.console.v1.UpdateSecretRequest.StringDataEntry
-	19, // 4: holos.console.v1.CreateSecretRequest.data:type_name -> holos.console.v1.CreateSecretRequest.DataEntry
-	20, // 5: holos.console.v1.CreateSecretRequest.string_data:type_name -> holos.console.v1.CreateSecretRequest.StringDataEntry
-	11, // 6: holos.console.v1.CreateSecretRequest.user_grants:type_name -> holos.console.v1.ShareGrant
-	11, // 7: holos.console.v1.CreateSecretRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	11, // 8: holos.console.v1.SecretMetadata.user_grants:type_name -> holos.console.v1.ShareGrant
-	11, // 9: holos.console.v1.SecretMetadata.role_grants:type_name -> holos.console.v1.ShareGrant
-	21, // 10: holos.console.v1.ShareGrant.role:type_name -> holos.console.v1.Role
-	11, // 11: holos.console.v1.UpdateSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
-	11, // 12: holos.console.v1.UpdateSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
-	10, // 13: holos.console.v1.UpdateSharingResponse.metadata:type_name -> holos.console.v1.SecretMetadata
-	2,  // 14: holos.console.v1.SecretsService.ListSecrets:input_type -> holos.console.v1.ListSecretsRequest
-	0,  // 15: holos.console.v1.SecretsService.GetSecret:input_type -> holos.console.v1.GetSecretRequest
-	4,  // 16: holos.console.v1.SecretsService.UpdateSecret:input_type -> holos.console.v1.UpdateSecretRequest
-	6,  // 17: holos.console.v1.SecretsService.CreateSecret:input_type -> holos.console.v1.CreateSecretRequest
-	8,  // 18: holos.console.v1.SecretsService.DeleteSecret:input_type -> holos.console.v1.DeleteSecretRequest
-	12, // 19: holos.console.v1.SecretsService.UpdateSharing:input_type -> holos.console.v1.UpdateSharingRequest
-	14, // 20: holos.console.v1.SecretsService.GetSecretRaw:input_type -> holos.console.v1.GetSecretRawRequest
-	3,  // 21: holos.console.v1.SecretsService.ListSecrets:output_type -> holos.console.v1.ListSecretsResponse
-	1,  // 22: holos.console.v1.SecretsService.GetSecret:output_type -> holos.console.v1.GetSecretResponse
-	5,  // 23: holos.console.v1.SecretsService.UpdateSecret:output_type -> holos.console.v1.UpdateSecretResponse
-	7,  // 24: holos.console.v1.SecretsService.CreateSecret:output_type -> holos.console.v1.CreateSecretResponse
-	9,  // 25: holos.console.v1.SecretsService.DeleteSecret:output_type -> holos.console.v1.DeleteSecretResponse
-	13, // 26: holos.console.v1.SecretsService.UpdateSharing:output_type -> holos.console.v1.UpdateSharingResponse
-	15, // 27: holos.console.v1.SecretsService.GetSecretRaw:output_type -> holos.console.v1.GetSecretRawResponse
-	21, // [21:28] is the sub-list for method output_type
-	14, // [14:21] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	18, // 0: holos.console.v1.GetSecretResponse.data:type_name -> holos.console.v1.GetSecretResponse.DataEntry
+	12, // 1: holos.console.v1.ListSecretsResponse.secrets:type_name -> holos.console.v1.SecretMetadata
+	19, // 2: holos.console.v1.UpdateSecretRequest.data:type_name -> holos.console.v1.UpdateSecretRequest.DataEntry
+	20, // 3: holos.console.v1.UpdateSecretRequest.string_data:type_name -> holos.console.v1.UpdateSecretRequest.StringDataEntry
+	21, // 4: holos.console.v1.CreateSecretRequest.data:type_name -> holos.console.v1.CreateSecretRequest.DataEntry
+	22, // 5: holos.console.v1.CreateSecretRequest.string_data:type_name -> holos.console.v1.CreateSecretRequest.StringDataEntry
+	13, // 6: holos.console.v1.CreateSecretRequest.user_grants:type_name -> holos.console.v1.ShareGrant
+	13, // 7: holos.console.v1.CreateSecretRequest.role_grants:type_name -> holos.console.v1.ShareGrant
+	9,  // 8: holos.console.v1.CreateSecretResponse.user_grant_results:type_name -> holos.console.v1.GrantResult
+	9,  // 9: holos.console.v1.CreateSecretResponse.role_grant_results:type_name -> holos.console.v1.GrantResult
+	13, // 10: holos.console.v1.GrantResult.grant:type_name -> holos.console.v1.ShareGrant
+	0,  // 11: holos.console.v1.GrantResult.state:type_name -> holos.console.v1.GrantState
+	13, // 12: holos.console.v1.SecretMetadata.user_grants:type_name -> holos.console.v1.ShareGrant
+	13, // 13: holos.console.v1.SecretMetadata.role_grants:type_name -> holos.console.v1.ShareGrant
+	23, // 14: holos.console.v1.ShareGrant.role:type_name -> holos.console.v1.Role
+	13, // 15: holos.console.v1.UpdateSharingRequest.user_grants:type_name -> holos.console.v1.ShareGrant
+	13, // 16: holos.console.v1.UpdateSharingRequest.role_grants:type_name -> holos.console.v1.ShareGrant
+	12, // 17: holos.console.v1.UpdateSharingResponse.metadata:type_name -> holos.console.v1.SecretMetadata
+	3,  // 18: holos.console.v1.SecretsService.ListSecrets:input_type -> holos.console.v1.ListSecretsRequest
+	1,  // 19: holos.console.v1.SecretsService.GetSecret:input_type -> holos.console.v1.GetSecretRequest
+	5,  // 20: holos.console.v1.SecretsService.UpdateSecret:input_type -> holos.console.v1.UpdateSecretRequest
+	7,  // 21: holos.console.v1.SecretsService.CreateSecret:input_type -> holos.console.v1.CreateSecretRequest
+	10, // 22: holos.console.v1.SecretsService.DeleteSecret:input_type -> holos.console.v1.DeleteSecretRequest
+	14, // 23: holos.console.v1.SecretsService.UpdateSharing:input_type -> holos.console.v1.UpdateSharingRequest
+	16, // 24: holos.console.v1.SecretsService.GetSecretRaw:input_type -> holos.console.v1.GetSecretRawRequest
+	4,  // 25: holos.console.v1.SecretsService.ListSecrets:output_type -> holos.console.v1.ListSecretsResponse
+	2,  // 26: holos.console.v1.SecretsService.GetSecret:output_type -> holos.console.v1.GetSecretResponse
+	6,  // 27: holos.console.v1.SecretsService.UpdateSecret:output_type -> holos.console.v1.UpdateSecretResponse
+	8,  // 28: holos.console.v1.SecretsService.CreateSecret:output_type -> holos.console.v1.CreateSecretResponse
+	11, // 29: holos.console.v1.SecretsService.DeleteSecret:output_type -> holos.console.v1.DeleteSecretResponse
+	15, // 30: holos.console.v1.SecretsService.UpdateSharing:output_type -> holos.console.v1.UpdateSharingResponse
+	17, // 31: holos.console.v1.SecretsService.GetSecretRaw:output_type -> holos.console.v1.GetSecretRawResponse
+	25, // [25:32] is the sub-list for method output_type
+	18, // [18:25] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_holos_console_v1_secrets_proto_init() }
@@ -1171,20 +1356,21 @@ func file_holos_console_v1_secrets_proto_init() {
 	file_holos_console_v1_rbac_proto_init()
 	file_holos_console_v1_secrets_proto_msgTypes[4].OneofWrappers = []any{}
 	file_holos_console_v1_secrets_proto_msgTypes[6].OneofWrappers = []any{}
-	file_holos_console_v1_secrets_proto_msgTypes[10].OneofWrappers = []any{}
 	file_holos_console_v1_secrets_proto_msgTypes[11].OneofWrappers = []any{}
+	file_holos_console_v1_secrets_proto_msgTypes[12].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_holos_console_v1_secrets_proto_rawDesc), len(file_holos_console_v1_secrets_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   21,
+			NumEnums:      1,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_holos_console_v1_secrets_proto_goTypes,
 		DependencyIndexes: file_holos_console_v1_secrets_proto_depIdxs,
+		EnumInfos:         file_holos_console_v1_secrets_proto_enumTypes,
 		MessageInfos:      file_holos_console_v1_secrets_proto_msgTypes,
 	}.Build()
 	File_holos_console_v1_secrets_proto = out.File

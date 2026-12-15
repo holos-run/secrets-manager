@@ -106,10 +106,19 @@ message CreateProjectRequest {
   string organization = 6;
 }
 
-// CreateProjectResponse contains the name of the created project.
+// CreateProjectResponse contains the created project.
 message CreateProjectResponse {
   // name is the name of the created project.
   string name = 1;
+  // project is the created project. Its user_role is the creator's role in
+  // it, unspecified while pending.
+  Project project = 2;
+  // pending is true when the project was created but its creator does not
+  // hold its owner role yet. In the kubernetes authorization mode the
+  // controller binds the creator owner, and the console waits a few seconds
+  // for it. Sending the same request again as its creator returns the
+  // project again, not AlreadyExists, pending or not.
+  bool pending = 3;
 }
 
 // UpdateProjectRequest contains the fields to update on a project.

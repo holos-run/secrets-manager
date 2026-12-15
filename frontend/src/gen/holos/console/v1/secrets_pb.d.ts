@@ -2,7 +2,7 @@
 // @generated from file holos/console/v1/secrets.proto (package holos.console.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
 import type { Role } from "./rbac_pb";
 
@@ -259,6 +259,33 @@ export declare type CreateSecretResponse = Message<"holos.console.v1.CreateSecre
    * @generated from field: string name = 1;
    */
   name: string;
+
+  /**
+   * pending is true when a grant of the request is not written yet: in the
+   * kubernetes authorization mode a grant is a RoleBinding to a per-secret
+   * Role, which the controller writes once the Secret exists, and the
+   * console waits a few seconds for it. Sending the same request again as
+   * the Secret's creator, with the same data, writes the grants still
+   * pending, and returns the Secret again, not AlreadyExists.
+   *
+   * @generated from field: bool pending = 2;
+   */
+  pending: boolean;
+
+  /**
+   * user_grant_results and role_grant_results are, in the kubernetes
+   * authorization mode, what became of each grant of the request's
+   * user_grants and role_grants, in their order. They are empty in the other
+   * modes, which write every grant with the Secret.
+   *
+   * @generated from field: repeated holos.console.v1.GrantResult user_grant_results = 3;
+   */
+  userGrantResults: GrantResult[];
+
+  /**
+   * @generated from field: repeated holos.console.v1.GrantResult role_grant_results = 4;
+   */
+  roleGrantResults: GrantResult[];
 };
 
 /**
@@ -266,6 +293,40 @@ export declare type CreateSecretResponse = Message<"holos.console.v1.CreateSecre
  * Use `create(CreateSecretResponseSchema)` to create a new message.
  */
 export declare const CreateSecretResponseSchema: GenMessage<CreateSecretResponse>;
+
+/**
+ * GrantResult is what became of one grant of a request.
+ *
+ * @generated from message holos.console.v1.GrantResult
+ */
+export declare type GrantResult = Message<"holos.console.v1.GrantResult"> & {
+  /**
+   * grant is the grant of the request.
+   *
+   * @generated from field: holos.console.v1.ShareGrant grant = 1;
+   */
+  grant?: ShareGrant | undefined;
+
+  /**
+   * state is what became of it.
+   *
+   * @generated from field: holos.console.v1.GrantState state = 2;
+   */
+  state: GrantState;
+
+  /**
+   * message says why a grant failed or was skipped, or how it was written.
+   *
+   * @generated from field: string message = 3;
+   */
+  message: string;
+};
+
+/**
+ * Describes the message holos.console.v1.GrantResult.
+ * Use `create(GrantResultSchema)` to create a new message.
+ */
+export declare const GrantResultSchema: GenMessage<GrantResult>;
 
 /**
  * DeleteSecretRequest contains the name of the secret to delete.
@@ -513,6 +574,57 @@ export declare type GetSecretRawResponse = Message<"holos.console.v1.GetSecretRa
  * Use `create(GetSecretRawResponseSchema)` to create a new message.
  */
 export declare const GetSecretRawResponseSchema: GenMessage<GetSecretRawResponse>;
+
+/**
+ * GrantState is what became of a grant the console wrote as a RoleBinding.
+ *
+ * @generated from enum holos.console.v1.GrantState
+ */
+export enum GrantState {
+  /**
+   * @generated from enum value: GRANT_STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * GRANT_STATE_WRITTEN: the grant is in force, as a RoleBinding.
+   *
+   * @generated from enum value: GRANT_STATE_WRITTEN = 1;
+   */
+  WRITTEN = 1,
+
+  /**
+   * GRANT_STATE_PENDING: the role it binds does not exist yet; sending the
+   * request again writes it.
+   *
+   * @generated from enum value: GRANT_STATE_PENDING = 2;
+   */
+  PENDING = 2,
+
+  /**
+   * GRANT_STATE_FAILED: the grant was refused, such as one the person may
+   * not give: a person binds only roles they hold, where they may write
+   * RoleBindings. message says why.
+   *
+   * @generated from enum value: GRANT_STATE_FAILED = 3;
+   */
+  FAILED = 3,
+
+  /**
+   * GRANT_STATE_SKIPPED: there was nothing to write, such as the creator's
+   * own grant, which their project role already holds, or one of the
+   * project's default grants, which the controller applies. message says
+   * why.
+   *
+   * @generated from enum value: GRANT_STATE_SKIPPED = 4;
+   */
+  SKIPPED = 4,
+}
+
+/**
+ * Describes the enum holos.console.v1.GrantState.
+ */
+export declare const GrantStateSchema: GenEnum<GrantState>;
 
 /**
  * SecretsService provides access to Kubernetes secrets with RBAC.

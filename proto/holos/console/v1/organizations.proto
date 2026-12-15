@@ -90,10 +90,19 @@ message CreateOrganizationRequest {
   repeated ShareGrant role_grants = 5;
 }
 
-// CreateOrganizationResponse contains the name of the created organization.
+// CreateOrganizationResponse contains the created organization.
 message CreateOrganizationResponse {
   // name is the name of the created organization.
   string name = 1;
+  // organization is the created organization. Its user_role is the
+  // creator's role in it, unspecified while pending.
+  Organization organization = 2;
+  // pending is true when the organization was created but its creator does
+  // not hold its owner role yet. In the kubernetes authorization mode the
+  // controller binds the creator owner, and the console waits a few seconds
+  // for it. Sending the same request again as its creator returns the
+  // organization again, not AlreadyExists, pending or not.
+  bool pending = 3;
 }
 
 // UpdateOrganizationRequest contains the fields to update on an organization.
