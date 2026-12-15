@@ -117,17 +117,12 @@ func TestControllerMetrics(t *testing.T) {
 		t.Errorf("want the ServiceMonitor to skip verifying the self-signed certificate, got %v", ep["tlsConfig"])
 	}
 
-	grants := func(rules []rbacv1.PolicyRule, group, resource, verb string) bool {
-		return slices.ContainsFunc(rules, func(r rbacv1.PolicyRule) bool {
-			return slices.Contains(r.APIGroups, group) && slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, verb)
-		})
-	}
 	role := readObjects[rbacv1.ClusterRole](t, "ClusterRole", filepath.Join(dir, "cluster_role.yaml"))[0]
 	for _, review := range [][2]string{
 		{"authentication.k8s.io", "tokenreviews"},
 		{"authorization.k8s.io", "subjectaccessreviews"},
 	} {
-		if !grants(role.Rules, review[0], review[1], "create") {
+		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool { return grants(r, review[0], review[1], "create") }) {
 			t.Errorf("want ClusterRole %s to grant create %s.%s", role.Name, review[1], review[0])
 		}
 	}

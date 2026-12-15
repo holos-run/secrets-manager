@@ -282,7 +282,7 @@ func (r *ScheduledGrantReconciler) requester(sg *secretsv1alpha1.ScheduledGrant)
 		return nil, fmt.Errorf("the %s annotation is missing", r.CreatorAnnotation())
 	}
 	if !r.isPerson(user) {
-		return nil, fmt.Errorf("the requester %s is not a person: the name does not start with %s, or starts with system:",
+		return nil, fmt.Errorf("the requester %s is not a person, whose name starts with %s and not with system",
 			user, r.SubjectPrefix)
 	}
 	var groups []string
