@@ -1,0 +1,197 @@
+package config_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/google/cel-go/cel"
+	"google.golang.org/protobuf/types/known/structpb"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// grants reports whether a rule grants verb on resource in group.
+func grants(r rbacv1.PolicyRule, group, resource, verb string) bool {
+	return len(r.ResourceNames) == 0 &&
+		slices.Contains(r.APIGroups, group) &&
+		slices.Contains(r.Resources, resource) &&
+		slices.Contains(r.Verbs, verb)
+}
+
+// readObjects decodes the YAML documents of the files into objects of type T,
+// keeping those of kind.
+func readObjects[T any](t *testing.T, kind string, files ...string) []T {
+	t.Helper()
+	var objs []T
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs, err := decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		for _, doc := range docs {
+			if doc.GetKind() != kind {
+				continue
+			}
+			var obj T
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(doc.Object, &obj); err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			objs = append(objs, obj)
+		}
+	}
+	return objs
+}
+
+func policyVariable(t *testing.T, file, name string) string {
+	t.Helper()
+	policies := readObjects[admissionregistrationv1.ValidatingAdmissionPolicy](t, "ValidatingAdmissionPolicy", file)
+	if len(policies) != 1 {
+		t.Fatalf("%s: want one ValidatingAdmissionPolicy, got %d", file, len(policies))
+	}
+	for _, v := range policies[0].Spec.Variables {
+		if v.Name == name {
+			return v.Expression
+		}
+	}
+	t.Fatalf("%s: no variable %s", file, name)
+	return ""
+}
+
+// evaluate evaluates a CEL expression that needs no inputs, such as a map or
+// list literal, and decodes the result into out.
+func evaluate(t *testing.T, expression string, out any) {
+	t.Helper()
+	env, err := cel.NewEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, iss := env.Compile(expression)
+	if iss.Err() != nil {
+		t.Fatal(iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val, _, err := prg.Eval(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := val.ConvertToNative(reflect.TypeFor[*structpb.Value]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := native.(*structpb.Value).MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rbacClusterRoles(t *testing.T) map[string]rbacv1.ClusterRole {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("rbac", "*_roles.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := make(map[string]rbacv1.ClusterRole)
+	for _, r := range readObjects[rbacv1.ClusterRole](t, "ClusterRole", files...) {
+		roles[r.Name] = r
+	}
+	return roles
+}
+
+// TestScheduledGrantChecks keeps the permissions the ScheduledGrant policy
+// checks for each holos role within what the role grants in config/rbac, and
+// checks every holos role. A check the role does not grant would refuse every
+// ScheduledGrant of that role.
+func TestScheduledGrantChecks(t *testing.T) {
+	var checks map[string][][]string
+	evaluate(t, policyVariable(t, filepath.Join("policy", "scheduledgrant.yaml"), "checks"), &checks)
+
+	// The per-secret Roles are written by the controller, within what the
+	// controller policy allows: get for a viewer, and update and patch too for
+	// an editor.
+	roles := rbacClusterRoles(t)
+	roles["holos-secret-<hash>-viewer"] = rbacv1.ClusterRole{Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
+	}}
+	roles["holos-secret-<hash>-editor"] = rbacv1.ClusterRole{Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get", "update", "patch"}},
+	}}
+
+	for name, role := range roles {
+		if !isBindable(name) && !strings.HasPrefix(name, "holos-secret-") {
+			continue
+		}
+		if len(checks[name]) == 0 {
+			t.Errorf("%s: the policy checks nothing", name)
+		}
+		for _, c := range checks[name] {
+			if len(c) != 3 {
+				t.Fatalf("%s: want [group, resource, verb], got %v", name, c)
+			}
+			if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool { return grants(r, c[0], c[1], c[2]) }) {
+				t.Errorf("%s: the policy checks %v, which the role does not grant", name, c)
+			}
+		}
+	}
+	for name := range checks {
+		if _, ok := roles[name]; !ok {
+			t.Errorf("the policy checks %s, which config/rbac does not define", name)
+		}
+	}
+}
+
+// isBindable reports whether a ClusterRole of config/rbac is an organization
+// or project role, which RoleBindings and ScheduledGrants may name.
+func isBindable(name string) bool {
+	return strings.HasPrefix(name, "holos-project-") ||
+		(strings.HasPrefix(name, "holos-org-") && name != "holos-org-creator")
+}
+
+// TestHolosClusterRoleNames keeps the lists of bindable holos ClusterRoles in
+// the controller policy and the controller's RBAC equal to the organization
+// and project roles in config/rbac.
+func TestHolosClusterRoleNames(t *testing.T) {
+	var want []string
+	for name := range rbacClusterRoles(t) {
+		if isBindable(name) {
+			want = append(want, name)
+		}
+	}
+	sort.Strings(want)
+
+	var fence []string
+	evaluate(t, policyVariable(t, filepath.Join("policy", "controller_rbac.yaml"), "holosClusterRoles"), &fence)
+	sort.Strings(fence)
+	if !slices.Equal(fence, want) {
+		t.Errorf("controller policy holosClusterRoles: got %v, want %v", fence, want)
+	}
+
+	var bind []string
+	controller := readObjects[rbacv1.ClusterRole](t, "ClusterRole", filepath.Join("deploy", "controller", "cluster_role.yaml"))
+	for _, r := range controller[0].Rules {
+		if slices.Contains(r.Resources, "clusterroles") && slices.Contains(r.Verbs, "bind") {
+			bind = append(bind, r.ResourceNames...)
+		}
+	}
+	sort.Strings(bind)
+	if !slices.Equal(bind, want) {
+		t.Errorf("controller ClusterRole bind resourceNames: got %v, want %v", bind, want)
+	}
+}

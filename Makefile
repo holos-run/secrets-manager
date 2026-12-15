@@ -19,6 +19,13 @@ ifeq ($(OS),darwin)
 TEST_LDFLAGS=-ldflags=-linkmode=internal
 endif
 
+# setup-envtest provisions the kube-apiserver, etcd and kubectl the envtest
+# tests under config/ run against. The admission policies need Kubernetes 1.30
+# or later; the tests run against the release that matches k8s.io/api in
+# go.mod. setup-envtest is pinned in tools.go.
+ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest
+ENVTEST_K8S_VERSION ?= 1.37.0
+
 default: build
 
 # Ensure frontend/node_modules exists. Runs npm install on fresh clones.
@@ -93,9 +100,21 @@ agent-tools: ## Install agent-browser for AI agent browser automation.
 .PHONY: test
 test: test-go test-ui ## Run tests.
 
+# test-go exports KUBEBUILDER_ASSETS so the envtest tests under config/ run
+# rather than skip.
 .PHONY: test-go
-test-go: | console/dist ## Run Go tests.
-	CGO_ENABLED=1 go test -race -coverprofile=coverage.out $(TEST_LDFLAGS) ./...
+test-go: | console/dist ## Run Go tests, envtest included.
+	@set -e; \
+	assets="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)"; \
+	if [ -z "$$assets" ] || [ ! -x "$$assets/kube-apiserver" ]; then \
+		echo "ERROR: setup-envtest did not provision kube-apiserver; the envtest tests would skip." >&2; \
+		exit 1; \
+	fi; \
+	KUBEBUILDER_ASSETS="$$assets" CGO_ENABLED=1 go test -race -coverprofile=coverage.out $(TEST_LDFLAGS) ./...
+
+.PHONY: envtest
+envtest: ## Provision kube-apiserver, etcd and kubectl for the envtest tests and print their directory.
+	@$(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path
 
 .PHONY: test-ui
 test-ui: | frontend/node_modules ## Run UI tests.
