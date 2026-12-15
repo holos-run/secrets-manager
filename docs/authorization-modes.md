@@ -98,10 +98,11 @@ UI item.
 `kubeclient.Backend` builds a `rest.Config` per ID token: the Backend's host
 and CA, and the token as `BearerToken`. Clients are cached by the SHA-256 of
 the token until the token expires, and expired entries are swept at most
-once a minute. A token with less than a minute left
+once a minute. A token with less than 15 seconds left
 (`kubeclient.MinRemaining`) is refused, and the request gets
 `Unauthenticated`, so a call never starts with a token that may expire on its
-way. The cache holds clients only: no Secret data is cached, and no token or
+way. The cutoff is short of the 60 seconds before expiry at which the SPA's
+oidc-client-ts renews the tokens, so the renewed token arrives first. The cache holds clients only: no Secret data is cached, and no token or
 Secret data is logged.
 
 ## The kubernetes mode

@@ -27,16 +27,19 @@ import (
 // MinRemaining is the least time an ID token must have left for the console
 // to call the API with it. One RPC may make several calls, and a token that
 // expires halfway through would fail it after part of the work is done; so a
-// token with less left is refused before the first call, and the person's
-// browser refreshes it.
-const MinRemaining = time.Minute
+// token with less left is refused before the first call. It is short of the
+// 60 seconds before expiry at which oidc-client-ts, in the SPA, renews the
+// tokens (accessTokenExpiringNotificationTimeInSeconds), so the renewed token
+// arrives before the console starts refusing the old one: a longer cutoff
+// would refuse every call between the two.
+const MinRemaining = 15 * time.Second
 
 var (
 	// ErrNoToken is returned for a request that carries no verified ID token.
 	ErrNoToken = errors.New("the request carries no verified ID token")
 	// ErrTokenExpiring is returned for an ID token with less than
 	// MinRemaining left.
-	ErrTokenExpiring = errors.New("the ID token expires within a minute; sign in again")
+	ErrTokenExpiring = errors.New("the ID token expires within 15 seconds; sign in again")
 )
 
 // Factory returns the Kubernetes client of the person who made a request.

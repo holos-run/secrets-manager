@@ -33,7 +33,8 @@ func (a *Authorizer) Mode() Mode {
 }
 
 // Clientset returns the client of the person who made the request, or a
-// Connect error: Unauthenticated for a token with less than a minute left.
+// Connect error: Unauthenticated for a token with less than
+// kubeclient.MinRemaining left.
 func (a *Authorizer) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 	cs, err := a.Clients.Clientset(ctx)
 	if err != nil {

@@ -101,19 +101,23 @@ func TestBackendClientset(t *testing.T) {
 	})
 
 	t.Run("token expiring", func(t *testing.T) {
-		for _, left := range []time.Duration{-time.Minute, 0, 59 * time.Second, time.Minute - time.Nanosecond} {
+		for _, left := range []time.Duration{-time.Minute, 0, 14 * time.Second, MinRemaining - time.Nanosecond} {
 			_, err := f.Clientset(withToken("example-token-3", now.Add(left)))
 			if !errors.Is(err, ErrTokenExpiring) {
 				t.Errorf("%v left: err = %v, want ErrTokenExpiring", left, err)
 			}
 		}
-		if _, err := f.Clientset(withToken("example-token-3", now.Add(time.Minute))); err != nil {
-			t.Errorf("a minute left: %v", err)
+		// The SPA renews 60 seconds before expiry; a token it has not yet
+		// replaced still works.
+		for _, left := range []time.Duration{15 * time.Second, 30 * time.Second, time.Minute} {
+			if _, err := f.Clientset(withToken("example-token-3", now.Add(left))); err != nil {
+				t.Errorf("%v left: %v", left, err)
+			}
 		}
 	})
 
 	t.Run("cached client refused once the token is expiring", func(t *testing.T) {
-		later := now.Add(59*time.Minute + time.Second)
+		later := now.Add(59*time.Minute + 46*time.Second)
 		f.now = func() time.Time { return later }
 		defer func() { f.now = func() time.Time { return now } }()
 		if _, err := f.Clientset(withToken("example-token-1", now.Add(time.Hour))); !errors.Is(err, ErrTokenExpiring) {
