@@ -215,3 +215,80 @@ In this example:
 | Delete organization | - | - | Yes |
 | Update organization sharing | - | - | Yes |
 | Create new organizations | - | - | Via CLI flags only |
+
+## Sharing in the kubernetes authorization mode
+
+The grants above are share annotations, which the console evaluates in the
+default `annotations` authorization mode and in `shadow`. In the
+`kubernetes` authorization mode, Kubernetes RBAC decides instead: every
+grant is a RoleBinding in the organization's or project's Namespace, which
+the console writes with the signed-in person's own credentials, and the
+Kubernetes API server allows or refuses it.
+
+### Who shares
+
+- **Project owners** share the project and every secret in it. A project
+  editor or viewer cannot share, and neither can the owner of a single
+  secret.
+- **Organization owners** share the organization. Organization roles give
+  nothing on projects or secrets.
+- **Nobody grants more than they hold.** Kubernetes refuses a RoleBinding
+  of a role with a permission the person does not have. Each grant of a
+  save is decided on its own: the console saves the rest, and lists each
+  grant it did not save with the reason, such as
+  `permission denied: requires project owner`.
+- An **Owner** grant on a secret gives Editor on that secret: deleting and
+  sharing secrets are for the project's owners. The console says so when it
+  saves one.
+
+### What people see
+
+Only owners see who has access. An editor or viewer of an organization,
+project or secret sees no grants, only their own role. In the annotations
+and shadow modes everyone who can open them sees the grants; this is a
+change when an installation moves to the kubernetes mode.
+
+An owner sees every RoleBinding of a holos role in the Namespace, including
+ones made outside the console, for example with `kubectl`. The console
+shows those as **read-only**: it never changes or removes them, whatever
+a save names. Remove them with the tool that made them. A grant to a
+subject who is not a person, such as a ServiceAccount or the
+`system:authenticated` group, is read-only too, and shown with its kind
+and its name as the RoleBinding has it.
+
+### Time bounds
+
+- A grant with an expiration is a RoleBinding with the
+  `holos.run/expires` annotation; the controller deletes it when it expires.
+- A grant with a not-before time in the future is a ScheduledGrant, which
+  the controller turns into a RoleBinding at that time, if the person who
+  made it still holds the role. Until then owners see it with its time
+  bounds; removing it cancels it. If the controller refuses it, for example
+  because that person no longer holds the role, owners see it read-only,
+  marked not in force with the reason, and sharing the same grant again
+  fails until the ScheduledGrant is deleted, for example with `kubectl`.
+- Changing the expiration of an existing grant changes the
+  `holos.run/expires` annotation of its RoleBinding in place, so the grant
+  is never missing. Owners may change a holos RoleBinding only in that
+  annotation: an admission policy refuses any other change to one, so
+  remove the grant and share it again instead.
+
+### Removing your own access
+
+Owners may remove any grant, their own too. The console removes your own
+grants last in a save, but nothing keeps a last owner: if you remove the
+grant that makes you an owner, you lose that access when the save ends,
+and the console shows the role you still hold. Another owner, or a
+cluster administrator, can give it back.
+
+### New organizations and projects
+
+The grants named when creating an organization or project are written once
+the controller has made the creator its owner. If that takes longer than a
+few seconds, each grant is reported as pending: share the organization or
+project again once it is set up.
+
+### Default sharing
+
+A project's default secret sharing is still a project setting, which only
+project owners change. The controller applies it to each new secret.

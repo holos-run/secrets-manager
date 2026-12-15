@@ -13,6 +13,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -26,6 +27,10 @@ type factory struct {
 }
 
 func (f factory) Clientset(context.Context) (kubernetes.Interface, error) { return f.cs, f.err }
+
+func (f factory) Dynamic(context.Context) (dynamic.Interface, error) {
+	return nil, errors.New("no dynamic client")
+}
 
 func disagreementCount(rpc, direction, expected string) float64 {
 	return testutil.ToFloat64(disagreements.WithLabelValues(rpc, direction, expected))

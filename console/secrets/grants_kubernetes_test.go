@@ -6,25 +6,30 @@ import (
 	"testing"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 
+	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
+	"github.com/holos-run/secrets-manager/console/sharing"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
 // TestGrantWriter checks what becomes of each grant of a new Secret in the
 // kubernetes mode, with the API server's answers to the RoleBinding writes
-// faked: a missing Role leaves a grant pending, a refusal fails it alone.
+// faked: a missing Role leaves a grant pending, a refusal fails it alone,
+// and one that starts later is a ScheduledGrant.
 func TestGrantWriter(t *testing.T) {
 	r := &resolver.Resolver{NamespacePrefix: "holos-", ProjectPrefix: "prj-", MetadataDomain: "holos.run"}
 	ns := r.ProjectNamespace("api")
@@ -74,14 +79,20 @@ func TestGrantWriter(t *testing.T) {
 		}
 	}
 
-	h := NewProjectScopedHandler(NewK8sClient(cs, r), nil)
-	g := &grantWriter{
-		h: h, cs: cs, claims: &rpc.Claims{Email: "alice@example.com"},
-		secret: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns, Name: "db", UID: "uid-db", CreationTimestamp: metav1.NewTime(now),
-		}},
-		project: "api", prefix: "oidc:", now: now,
-	}
+	// frank's grant starts later: a ScheduledGrant, which names the person.
+	cs.PrependReactor("create", "selfsubjectreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &authenticationv1.SelfSubjectReview{Status: authenticationv1.SelfSubjectReviewStatus{
+			UserInfo: authenticationv1.UserInfo{Username: "oidc:alice@example.com", Groups: []string{"system:authenticated"}},
+		}}, nil
+	})
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{sharing.ScheduledGrants: "ScheduledGrantList"})
+
+	h := NewProjectScopedHandler(NewK8sClient(cs, r), nil).WithAuthorizer(&authz.Authorizer{SubjectPrefix: "oidc:"})
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Namespace: ns, Name: "db", UID: "uid-db", CreationTimestamp: metav1.NewTime(now),
+	}}
+	g := h.newGrantWriter(cs, dyn, &rpc.Claims{Email: "alice@example.com"}, secret, "api", now, false)
 	users, roles := g.plan(context.Background(), []*consolev1.ShareGrant{
 		{Principal: "Alice@example.com", Role: consolev1.Role_ROLE_OWNER},
 		{Principal: "bob@example.com", Role: consolev1.Role_ROLE_OWNER},
@@ -107,11 +118,11 @@ func TestGrantWriter(t *testing.T) {
 		msg   string
 	}{
 		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgCreator},
-		{consolev1.GrantState_GRANT_STATE_WRITTEN, msgAsEditor},
-		{consolev1.GrantState_GRANT_STATE_PENDING, msgPending},
-		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgExpired},
+		{consolev1.GrantState_GRANT_STATE_WRITTEN, sharing.MsgAsEditor},
+		{consolev1.GrantState_GRANT_STATE_PENDING, sharing.MsgRoleWait},
+		{consolev1.GrantState_GRANT_STATE_SKIPPED, sharing.MsgExpired},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "permission denied: requires project owner"},
-		{consolev1.GrantState_GRANT_STATE_FAILED, msgLater},
+		{consolev1.GrantState_GRANT_STATE_WRITTEN, ""},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "white space or a control character in the principal, which no person's name has"},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "a binding of this role to harry@example.com already exists with another expiry"},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "a RoleBinding of the name of the grant to ivy@example.com already exists, and binds another role or other subjects"},
@@ -132,6 +143,13 @@ func TestGrantWriter(t *testing.T) {
 	}
 	if len(list.Items) != 4 {
 		t.Fatalf("%d RoleBindings, want harry's and ivy's, and bob's and Ops's written", len(list.Items))
+	}
+	scheduled, err := dyn.Resource(sharing.ScheduledGrants).Namespace(ns).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scheduled.Items) != 1 || len(scheduled.Items[0].GetOwnerReferences()) != 1 {
+		t.Errorf("ScheduledGrants = %v, want frank's, owned by the Secret", scheduled.Items)
 	}
 	for _, rb := range list.Items {
 		if len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != "uid-db" {
@@ -169,13 +187,11 @@ func TestGrantWriterDefaults(t *testing.T) {
 				annotations[r.DefaultSharingSinceAnnotation()] = tt.since
 			}
 			cs := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Annotations: annotations}})
-			g := &grantWriter{
-				h: NewProjectScopedHandler(NewK8sClient(cs, r), nil), cs: cs, claims: &rpc.Claims{Email: "alice@example.com"},
-				secret: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-					Namespace: ns, Name: "db", UID: "uid-db", CreationTimestamp: metav1.NewTime(now),
-				}},
-				project: "api", prefix: "oidc:", now: now, retry: tt.retry,
-			}
+			h := NewProjectScopedHandler(NewK8sClient(cs, r), nil).WithAuthorizer(&authz.Authorizer{SubjectPrefix: "oidc:"})
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Namespace: ns, Name: "db", UID: "uid-db", CreationTimestamp: metav1.NewTime(now),
+			}}
+			g := h.newGrantWriter(cs, nil, &rpc.Claims{Email: "alice@example.com"}, secret, "api", now, tt.retry)
 			users, _ := g.plan(context.Background(), []*consolev1.ShareGrant{{Principal: "Bob@example.com", Role: consolev1.Role_ROLE_VIEWER}}, nil)
 			g.write(context.Background(), time.Second)
 			if got := users[0].State; got != tt.want {

@@ -42,8 +42,9 @@ rules:
     verbs: ["get"]
 ---
 # A project owner also deletes Secrets, shares the project by writing
-# RoleBindings and ScheduledGrants, and updates and deletes the project
-# Namespace. Bound with a RoleBinding in the project Namespace, the rule on
+# RoleBindings and ScheduledGrants, and by patching a RoleBinding to change
+# its expiry, the only change holos-secrets-manager-rolebinding-update lets a
+# person make, and updates and deletes the project Namespace. Bound with a RoleBinding in the project Namespace, the rule on
 # namespaces reaches that Namespace object alone: the API server authorizes a
 # request on a Namespace in the Namespace itself. The admission policies limit
 # a person's Namespace update to the display name and description, and to the
@@ -65,7 +66,7 @@ rules:
     verbs: ["get", "update", "patch", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
   - apiGroups: ["secrets.holos.run"]
     resources: ["scheduledgrants"]
     verbs: ["get", "list", "watch", "create", "delete"]

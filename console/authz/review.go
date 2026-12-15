@@ -201,6 +201,22 @@ func (r *Reviewer) Pending(ctx context.Context, namespace string) {
 	}
 }
 
+// Forget drops the answers kept of the questions of the tiers in a
+// Namespace for the person, so the next asks the API server: their role
+// there changed, such as when they shared it and removed their own grant.
+func (r *Reviewer) Forget(ctx context.Context, namespace string) {
+	token, ok := rpc.IDTokenFromContext(ctx)
+	if r == nil || !ok {
+		return
+	}
+	hash := sha256.Sum256([]byte(token.Raw))
+	for _, t := range []tiers{projectTiers, organizationTiers} {
+		for _, q := range []func(string) authorizationv1.ResourceAttributes{t.member, t.editor, t.owner} {
+			r.answers.Remove(key(hash, q(namespace)))
+		}
+	}
+}
+
 // fresh is the package's Allowed, asked of the API server whatever answers
 // are kept. It keeps the answers that allow, in place of a denial kept from
 // before, and never keeps a denial: a person waiting for the controller to

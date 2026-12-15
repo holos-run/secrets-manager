@@ -296,3 +296,40 @@ func TestReviewerPending(t *testing.T) {
 		t.Errorf("asked %d reviews past PendingTTL, want the denial kept", n)
 	}
 }
+
+// TestReviewerForget checks that a role changed by the person is asked
+// again at once, and the answers of other Namespaces and people are kept.
+func TestReviewerForget(t *testing.T) {
+	const ns, other = "holos-prj-a", "holos-prj-b"
+	owner := true
+	cs, asked := reviewer(func(authorizationv1.ResourceAttributes) bool { return owner })
+	r := newReviewer(cache.NewLRUExpireCacheWithClock(reviewCacheSize, clocktesting.NewFakeClock(time.Now())))
+	alice, bob := withToken("example-token-alice"), withToken("example-token-bob")
+	role := func(ctx context.Context, namespace string) rbac.Role {
+		t.Helper()
+		got, err := r.ProjectRole(ctx, cs, namespace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	for _, ctx := range []context.Context{alice, bob} {
+		for _, namespace := range []string{ns, other} {
+			role(ctx, namespace)
+		}
+	}
+	before := len(*asked)
+	owner = false
+	r.Forget(alice, ns)
+	if got := role(alice, ns); got != rbac.RoleUnspecified {
+		t.Errorf("alice's role after Forget = %s, want none", got)
+	}
+	if n := len(*asked) - before; n != 1 {
+		t.Errorf("asked %d reviews, want the membership asked again", n)
+	}
+	before = len(*asked)
+	if role(alice, other) != rbac.RoleOwner || role(bob, ns) != rbac.RoleOwner || len(*asked) != before {
+		t.Errorf("the answers of other Namespaces and people were not kept")
+	}
+}

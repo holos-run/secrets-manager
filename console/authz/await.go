@@ -61,14 +61,26 @@ func Await(ctx context.Context, timeout time.Duration, done func(context.Context
 // name the API server authorizes and audits, and the admission policies
 // compare the creator annotation to.
 func Username(ctx context.Context, cs kubernetes.Interface) (string, error) {
+	user, err := User(ctx, cs)
+	if err != nil {
+		return "", err
+	}
+	return user.Username, nil
+}
+
+// User returns the Kubernetes user name and groups of the person cs calls
+// the API as, by a SelfSubjectReview, in the order the API server has the
+// groups, which the ScheduledGrant admission policy compares the
+// creator-groups annotation to.
+func User(ctx context.Context, cs kubernetes.Interface) (authenticationv1.UserInfo, error) {
 	review, err := cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
-		return "", fmt.Errorf("reviewing who the person is: %w", err)
+		return authenticationv1.UserInfo{}, fmt.Errorf("reviewing who the person is: %w", err)
 	}
 	if review.Status.UserInfo.Username == "" {
-		return "", errors.New("the Kubernetes API named no user for the person")
+		return authenticationv1.UserInfo{}, errors.New("the Kubernetes API named no user for the person")
 	}
-	return review.Status.UserInfo.Username, nil
+	return review.Status.UserInfo, nil
 }
 
 // CreateTimeout returns how long a create waits for the controller:

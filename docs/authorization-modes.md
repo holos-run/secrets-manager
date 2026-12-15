@@ -4,7 +4,8 @@ The console authorizes requests in one of three modes. The controller and
 the migration follow the same mode ([migration.md](migration.md),
 [controller.md](controller.md)); this page is the console's side. The code
 is in `console/authz` (modes, reviews, shadow comparisons and error
-mapping), `console/kubeclient` (the person's clients) and the
+mapping), `console/kubeclient` (the person's clients), `console/sharing`
+(grants as RoleBindings) and the
 `kubernetes.go` and `shadow.go` files of `console/secrets`,
 `console/projects` and `console/organizations`.
 
@@ -116,15 +117,15 @@ organizations and projects, and reads the policy param.
 
 | RPC | As the person | Notes |
 |-----|---------------|-------|
-| `ListOrganizations`, `ListProjects` | membership reviews | The ServiceAccount lists the labelled Namespaces; each is kept if a SelfSubjectAccessReview of `get organizations.secrets.holos.run` (or `projects`) in it is allowed. Further reviews give the role badge (below), at most 8 Namespaces at once. Responses carry no annotation grants; a project keeps its default sharing. |
-| `GetOrganization(Raw)`, `GetProject(Raw)` | get the Namespace | role badge by the same reviews |
+| `ListOrganizations`, `ListProjects` | membership reviews | The ServiceAccount lists the labelled Namespaces; each is kept if a SelfSubjectAccessReview of `get organizations.secrets.holos.run` (or `projects`) in it is allowed. Further reviews give the role badge (below), at most 8 Namespaces at once. Responses carry no grants, with `grants_hidden`; a project keeps its default sharing. |
+| `GetOrganization(Raw)`, `GetProject(Raw)` | get the Namespace, then list its RoleBindings and ScheduledGrants | role badge by the same reviews; the grants for an owner, none with `grants_hidden` for anyone else. See [Sharing](#sharing) |
 | `UpdateOrganization`, `UpdateProject` | update the Namespace | `holos-org-editor` may update an organization; only `holos-project-owner` updates a project Namespace |
 | `UpdateProjectDefaultSharing` | update the Namespace | the admission policy lets only holders of `update projects.secrets.holos.run`, project owners, change it |
 | `DeleteOrganization`, `DeleteProject` | delete the Namespace | an owner: `holos-org-owner` and `holos-project-owner` delete the Namespace they are bound in, and no other. `DeleteOrganization` first asks a review of `delete namespaces/<ns>` as the person, and only if it is allowed has the ServiceAccount count the organization's projects: an organization with projects is still refused, by the console (below), and only those who may delete it learn whether it has any. |
 | `CreateOrganization` | create the Namespace | the bindings of `holos-org-creator` and `holos-namespace-creator`; `--disable-org-creation` and `--org-creator-*` do not apply. See [Creating as the person](#creating-as-the-person) |
 | `CreateProject` | create the Namespace | an organization owner bound `holos-namespace-creator`. See [Creating as the person](#creating-as-the-person) |
-| `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
-| `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
+| `UpdateOrganizationSharing`, `UpdateProjectSharing`, `UpdateSharing` | list, create, patch and delete RoleBindings, and list, create and delete ScheduledGrants | an owner: of the organization, or of the project for the project and its Secrets. Each grant succeeds or fails alone. See [Sharing](#sharing) |
+| `ListSecrets` | list Secrets; for a project owner, its RoleBindings and ScheduledGrants too | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read. Each Secret carries the person's `user_role`, by their project role, and its grants for a project owner, none with `grants_hidden` for anyone else |
 | `GetSecret`, `GetSecretRaw` | get the Secret | a project viewer, or a viewer of the Secret through its per-secret Role. A Secret without the console's managed-by label is `NotFound`, as `ListSecrets` does not list it, even where RBAC lets the person read it |
 | `CreateSecret` | create the Secret, then a RoleBinding per grant | a project editor. Each grant of the request is a per-secret RoleBinding the person writes; a grant they may not give fails alone, not the create. No share annotations are written. See [Creating as the person](#creating-as-the-person) |
 | `UpdateSecret` | update the Secret | a project editor, or an editor of the Secret |
@@ -151,9 +152,12 @@ rule does not apply in this mode.
 - **Organizations and projects.** The console asks the person's user name
   with a SelfSubjectReview and creates the Namespace with its labels, display
   name, description and the `holos.run/creator` annotation, which the
-  admission policy requires to be the requester (`config/policy`). Grants in
-  the request other than the creator's own are `FailedPrecondition`, as
-  sharing an organization or project is still to come. A project needs its
+  admission policy requires to be the requester (`config/policy`). The
+  other grants of the request are written as RoleBindings, as the person,
+  as [Sharing](#sharing) writes them, once the controller has bound the
+  creator owner within the wait; until then they cannot be, and each is
+  `PENDING` with a message to share the organization or project again once
+  it is set up. The creator's own grant is `SKIPPED`. A project needs its
   organization.
 - **Secrets.** The console creates the Secret with the creator annotation,
   then writes each grant of the request as a RoleBinding of the Secret's
@@ -167,8 +171,9 @@ rule does not apply in this mode.
   to a default grant the controller applies to it (it writes the same
   RoleBinding): one of a project whose `holos.run/default-sharing-since` is
   before the Secret's creation. A create sent again writes every grant,
-  whatever the default sharing is now. A grant that starts later fails, as
-  scheduled grants are still to come.
+  whatever the default sharing is now. A grant that starts later is a
+  ScheduledGrant of the per-secret Role, owned by the Secret, which the
+  controller writes at its time.
 
 The create then waits up to 5 seconds (`authz.CreateWait`), retrying with a
 backoff from 100ms to 1s, for the controller: for a Namespace, until reviews
@@ -224,6 +229,112 @@ toast, so nothing is sent for what the person may delete next.
 In the annotations and shadow modes the console creates as its
 ServiceAccount, as before, and answers with the creator as owner at once,
 never pending; the grant results are empty there.
+
+### Sharing
+
+A grant is a RoleBinding of a holos role in the organization's or project's
+Namespace, or of a Secret's per-secret Role, which the person writes with
+their own client; the API server decides it. So the rules of sharing are
+those of RBAC, and the console adds no check of its own:
+
+- Owners share. `holos-org-owner` and `holos-project-owner` may get, list,
+  create and delete RoleBindings and ScheduledGrants in their Namespace, and
+  patch RoleBindings; the editor and viewer roles may not. A project owner
+  shares the project and every Secret of it; an organization owner shares
+  the organization, and holds nothing of its projects (ADR 007).
+- Owners change a RoleBinding of a holos role only in its
+  `holos.run/expires` annotation. The
+  `holos-secrets-manager-rolebinding-update` admission policy refuses a
+  person's update or patch of one that changes anything else: its
+  subjects, labels, owners, finalizers or other annotations. Any other
+  change is a delete and a new binding. The API server's escalation check
+  applies to the update as to a create, so an owner changes only the expiry
+  of a binding of a role they hold.
+- A person grants only what they hold: the API server's escalation check
+  refuses a RoleBinding of a role with a permission the person does not
+  have, unless they may `bind` it. It is decided for each grant, so a save
+  that names a grant above the person's own fails that grant alone, with
+  `permission denied: requires project owner` (or the organization's).
+- An owner grant of a Secret binds its editor Role, the highest per-secret
+  Role, and the result says so: deleting and sharing a Secret are for the
+  project's owners.
+
+**Reading.** `GetOrganization`, `GetProject` and, for a project owner,
+`ListSecrets` list the Namespace's RoleBindings and ScheduledGrants as the
+person (`console/sharing`). A person the API server does not let list
+them, anyone but an owner, gets no grants, `grants_hidden`, and their own
+role (`user_role`, or the role badge). An owner sees every RoleBinding of a
+holos role to a person (a User or Group with the subject prefix, shown
+without it), and every ScheduledGrant that has not yet been written, with
+its `nbf` and `exp`; one written is shown by its RoleBinding, whose
+`holos.run/expires` is the grant's `exp`. A RoleBinding of a Secret's Role is
+shown for that Secret alone. A grant the console does not manage is
+`read_only`: the console manages a RoleBinding or ScheduledGrant with its
+`app.kubernetes.io/managed-by` label, which it writes, or with a
+`holos.run/source` annotation, and with one subject. On a RoleBinding the
+source is the controller's (the creator's owner binding, default sharing, a
+ScheduledGrant's binding, a migration's), which the provenance policy lets
+only the controller write. On a ScheduledGrant no policy guards it: the
+ScheduledGrant policy guards only the controller's creator with the
+migration source, so a ScheduledGrant an owner writes with kubectl and any
+source is managed too, and the console may delete it, as the owner may.
+Anything else, such as a RoleBinding made with kubectl or one of several
+subjects, is read-only.
+
+A RoleBinding to a subject who is no person, a ServiceAccount or a User or
+Group without the subject prefix, is shown read-only with its kind
+(`subject_kind`), a ServiceAccount as `namespace/name`. A ScheduledGrant the
+controller refused, `Denied`, `InvalidRequester`, `Conflict` or `Invalid`,
+with no RoleBinding written, is shown read-only with its `status`, the
+reason and message of its condition, so an owner sees why it is not in
+force; one `Revoked` or `Expired` is not shown.
+
+**Saving.** `Update*Sharing` takes the grants the person wants and
+compares them with those there now:
+
+- a grant already there, managed or not, is kept, `WRITTEN`. Principals
+  match without case, as the share annotations do;
+- a new grant is written: a RoleBinding named as the migration names it
+  (`migration-<role>-<hash>` for an organization or project,
+  `holos-secret-<hash>-<tier>-<hash>` for a Secret), with the managed-by
+  label and `holos.run/expires` for an `exp`, or, for an `nbf` in the
+  future, a ScheduledGrant with the person's `holos.run/creator` and
+  `holos.run/creator-groups`, which the controller writes at its time;
+- a grant whose expiry changes keeps its RoleBinding, which is patched in
+  place with a JSON merge patch of `holos.run/expires` alone, at the UID
+  and resource version read, so the grant is never missing. If the binding
+  changed or went since it was read, the grant is `PENDING` and the save is
+  to be sent again;
+- a managed grant the request does not name is deleted, by its UID, after
+  the writes, and answered `REMOVED`, so a changed grant is never missing
+  in between. Deleting a ScheduledGrant cancels it, and the console
+  deletes the RoleBinding it wrote too, should the controller have written
+  it since the grant was read. A read-only grant is never deleted, whatever the request names, and
+  the SPA does not send it. The person's own grants, to them or a group of
+  their ID token, are removed last, so the removals of others do not fail
+  for a grant they removed first. Nothing keeps the last owner: an owner who
+  removes their own owner grant loses the access it gave, as with kubectl,
+  and the response then answers the role they hold after the save.
+
+Each grant succeeds or fails alone, and a save that fails some grants still
+answers; the response carries a result for each grant of the request, then
+one for each grant removed. A new grant whose ScheduledGrant ended, as when
+the controller refused it, fails until an owner deletes the ScheduledGrant.
+A grant of an organization or project whose role is not there fails
+(`NotFound`); one of a Secret whose per-secret Role the controller has not
+made yet is `PENDING`. Only a request the person may not make at all, such
+as a project editor's, is `PermissionDenied`, before anything is written.
+After a save the console forgets the role reviews it keeps of the person
+and answers the role they hold now (`user_role`).
+
+The default sharing of a project stays a share annotation of its Namespace,
+which the controller applies to each new Secret (`docs/controller.md`):
+`UpdateProjectDefaultSharing` writes it as the person, and the admission
+policy lets only project owners.
+
+This changes what people see: in the annotations and shadow modes anyone
+who may read an organization, project or Secret sees its grants; in the
+kubernetes mode only its owners do.
 
 ### Membership and role badges
 
@@ -370,7 +481,14 @@ grants in the kubernetes mode, first with no controller (each answers
 pending, and again when sent again), then with the controller's owner and
 Secret Role reconcilers running as its ServiceAccount (each finishes within
 the wait); `TestCreateResponses` covers the annotations and shadow modes.
+`TestShareProject`, `TestShareOrganization` and `TestShareSecret` share in
+the kubernetes mode: an owner shares, with a grant that starts later and
+one that ends, and changes and removes them; an editor or viewer may not,
+and sees only their own role; a person with the right to write RoleBindings
+binds only the roles they hold; a binding made by an administrator survives
+a save and is read-only. `console/sharing` has the unit tests of reading
+and saving.
 
 ```bash
-KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow|TestCreate' ./console/modes
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow|TestCreate|TestShare' ./console/modes
 ```

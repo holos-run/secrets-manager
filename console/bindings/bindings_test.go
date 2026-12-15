@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -145,5 +146,25 @@ func TestWrite(t *testing.T) {
 				t.Errorf("Write: unexpected error %v", err)
 			}
 		})
+	}
+}
+
+func TestGrantNames(t *testing.T) {
+	alice := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:alice@example.com"}
+	ops := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:ops"}
+	exp := time.Unix(1900000000, 0)
+	// The names are part of the API between the migration and the console,
+	// which write the same grant under the same name: they must never
+	// change.
+	for _, tt := range []struct {
+		name, got, want string
+	}{
+		{"binding", GrantBindingName("holos-project-viewer", alice), "migration-holos-project-viewer-05c2ff584ef33a8db40f8d286bd94d6d"},
+		{"scheduled with expiry", ScheduledGrantName("holos-org-owner", alice, time.Unix(1800000000, 0), &exp), "migration-holos-org-owner-58c46985f1ded93b63f7a7efb0225d5a"},
+		{"scheduled", ScheduledGrantName("holos-project-editor", ops, time.Unix(1800000000, 0), nil), "migration-holos-project-editor-398fe610e558ce0a9022bf141352ed5d"},
+	} {
+		if tt.got != tt.want {
+			t.Errorf("%s: name = %q, want %q", tt.name, tt.got, tt.want)
+		}
 	}
 }

@@ -71,15 +71,15 @@ func (c *Config) CreatorAnnotation() string { return c.Resolver.CreatorAnnotatio
 
 // CreatorGroupsAnnotation holds the groups of the creator of a Namespace or
 // ScheduledGrant, as a compact JSON list.
-func (c *Config) CreatorGroupsAnnotation() string { return c.key("creator-groups") }
+func (c *Config) CreatorGroupsAnnotation() string { return c.Resolver.CreatorGroupsAnnotation() }
 
 // GrantedByAnnotation names, on a RoleBinding the controller writes, the
 // person who asked for the grant, or the controller itself.
-func (c *Config) GrantedByAnnotation() string { return c.key("granted-by") }
+func (c *Config) GrantedByAnnotation() string { return c.Resolver.GrantedByAnnotation() }
 
 // SourceAnnotation says, on a RoleBinding the controller writes, why it
 // wrote it: the UID of a ScheduledGrant, or one of the Source values.
-func (c *Config) SourceAnnotation() string { return c.key("source") }
+func (c *Config) SourceAnnotation() string { return c.Resolver.SourceAnnotation() }
 
 // ExpiresAnnotation holds, on a RoleBinding, the RFC 3339 time the
 // controller deletes it at.

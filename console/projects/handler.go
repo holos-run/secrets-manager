@@ -126,7 +126,15 @@ func (h *Handler) GetProject(
 		if err != nil {
 			return nil, err
 		}
-		return connect.NewResponse(&consolev1.GetProjectResponse{Project: h.buildProject(ns, nil, nil, role)}), nil
+		p := h.buildProject(ns, nil, nil, role)
+		cs, err := h.authz.Clientset(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.withGrants(ctx, p, cs, req.Msg.Name); err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(&consolev1.GetProjectResponse{Project: p}), nil
 	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)
@@ -394,7 +402,7 @@ func (h *Handler) UpdateProjectSharing(
 	}
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
-		return nil, errSharingUnavailable
+		return h.updateProjectSharingAsPerson(ctx, claims, req.Msg)
 	}
 
 	ns, err := h.k8s.GetProject(ctx, req.Msg.Name)

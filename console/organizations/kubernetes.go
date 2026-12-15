@@ -3,21 +3,21 @@ package organizations
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
-	"github.com/holos-run/secrets-manager/console/secrets"
+	"github.com/holos-run/secrets-manager/console/sharing"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
@@ -55,7 +55,11 @@ func (h *Handler) listOrganizationsAsPerson(ctx context.Context, claims *rpc.Cla
 		if roles[i] == rbac.RoleUnspecified {
 			continue
 		}
-		result = append(result, buildOrganization(h.k8s, ns, nil, nil, roles[i]))
+		org := buildOrganization(h.k8s, ns, nil, nil, roles[i])
+		// A list shows no grants: only GetOrganization reads them, for an
+		// owner.
+		org.GrantsHidden = true
+		result = append(result, org)
 	}
 
 	slog.InfoContext(ctx, "organizations listed",
@@ -85,14 +89,6 @@ const (
 	needOwner   = "organization owner"
 )
 
-var (
-	// errSharingUnavailable is the answer to a request to share an
-	// organization in the kubernetes mode: a grant there is a RoleBinding,
-	// which the console does not write yet.
-	errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
-		errors.New("sharing an organization from the console is not available in the kubernetes authorization mode yet: organization owners grant access with RoleBindings"))
-)
-
 func organizationName(name string) string { return fmt.Sprintf("organization %q", name) }
 
 // scope is the Namespace of an organization, as KubeError shows it to the
@@ -109,6 +105,93 @@ func (h *Handler) asPerson(ctx context.Context) (kubernetes.Interface, *K8sClien
 		return nil, nil, err
 	}
 	return cs, NewK8sClient(cs, h.k8s.resolver), nil
+}
+
+// writer returns the writer of the grants of an organization as the person.
+func (h *Handler) writer(cs kubernetes.Interface, dyn dynamic.Interface, claims *rpc.Claims, name string) *sharing.Writer {
+	return &sharing.Writer{
+		Config:  h.sharing(),
+		CS:      cs,
+		Dynamic: dyn,
+		Target:  sharing.Target{Namespace: h.k8s.resolver.OrgNamespace(name), Organization: true},
+		Scope:   h.scope(name),
+		Need:    needOwner,
+		Now:     time.Now(),
+		Action:  "organization_grant",
+		Audit: []slog.Attr{
+			slog.String("resource_type", auditResourceType),
+			slog.String("organization", name),
+			slog.String("sub", claims.Sub),
+			slog.String("email", claims.Email),
+		},
+	}
+}
+
+func (h *Handler) sharing() sharing.Config {
+	return sharing.Config{Resolver: h.k8s.resolver, SubjectPrefix: h.authz.SubjectPrefix}
+}
+
+// withGrants sets the grants of an organization as the person reads them:
+// every grant for those who may list its RoleBindings, its owners, and
+// none, with grants_hidden, for anyone else.
+func (h *Handler) withGrants(ctx context.Context, org *consolev1.Organization, cs kubernetes.Interface, name string) error {
+	dyn, err := h.authz.Dynamic(ctx)
+	if err != nil {
+		return err
+	}
+	target := sharing.Target{Namespace: h.k8s.resolver.OrgNamespace(name), Organization: true}
+	cfg := h.sharing()
+	org.UserGrants, org.RoleGrants, org.GrantsHidden, err = cfg.Read(ctx, cs, dyn, target)
+	if err != nil {
+		return authz.KubeError(err, h.scope(name), organizationName(name), needOwner)
+	}
+	return nil
+}
+
+// updateOrganizationSharingAsPerson saves the grants of an organization as
+// the person, as RoleBindings and ScheduledGrants (sharing.Writer.Save):
+// those who may list and write its RoleBindings, its owners, may. Each
+// grant succeeds or fails alone.
+func (h *Handler) updateOrganizationSharingAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.UpdateOrganizationSharingRequest) (*connect.Response[consolev1.UpdateOrganizationSharingResponse], error) {
+	ns, _, err := h.getOrganizationAsPerson(ctx, claims, msg.Name, "organization_read")
+	if err != nil {
+		return nil, err
+	}
+	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dyn, err := h.authz.Dynamic(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := h.writer(cs, dyn, claims, msg.Name)
+	objs, err := sharing.List(ctx, cs, dyn, ns.Name)
+	if err != nil {
+		err = authz.KubeError(err, h.scope(msg.Name), organizationName(msg.Name), needOwner)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			audit(ctx, slog.LevelWarn, "organization sharing update denied", "organization_sharing_denied", claims, msg.Name)
+		}
+		return nil, err
+	}
+	users, roles := w.Save(ctx, msg.UserGrants, msg.RoleGrants, w.Grants(objs, w.Target))
+	audit(ctx, slog.LevelInfo, "organization sharing updated", "organization_sharing_update", claims, msg.Name)
+
+	// The save may have changed the person's own role.
+	h.authz.Reviews.Forget(ctx, ns.Name)
+	role, err := h.authz.Reviews.OrganizationRole(ctx, cs, ns.Name)
+	if err != nil {
+		return nil, authz.KubeError(err, h.scope(msg.Name), organizationName(msg.Name), needViewer)
+	}
+	org := buildOrganization(h.k8s, ns, nil, nil, role)
+	if err := h.withGrants(ctx, org, cs, msg.Name); err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&consolev1.UpdateOrganizationSharingResponse{
+		Organization:     org,
+		UserGrantResults: users,
+		RoleGrantResults: roles,
+	}), nil
 }
 
 // getOrganizationAsPerson gets an organization Namespace as the person, and
@@ -202,9 +285,10 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 // as the Namespace admission policy requires. RBAC decides who may: holders
 // of create namespaces (holos-namespace-creator) and of create
 // organizations.secrets.holos.run (holos-org-creator); the
-// --disable-org-creation and --org-creator-* flags do not apply. The request
-// may name no grant but the creator's own: sharing an organization is a
-// RoleBinding its owners write.
+// --disable-org-creation and --org-creator-* flags do not apply. The grants
+// of the request other than the creator's own are RoleBindings the person
+// writes once they are owner; while the create is pending, they are pending
+// too.
 //
 // The controller then binds the creator holos-org-owner. The console waits
 // for the person to hold the owner tier, up to the Authorizer's
@@ -215,12 +299,11 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 // which the person cannot read until they are bound, and compares its
 // creator annotation to the person.
 func (h *Handler) createOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.CreateOrganizationRequest) (*connect.Response[consolev1.CreateOrganizationResponse], error) {
-	if other := secrets.OtherGrants(claims.Email, msg.UserGrants, msg.RoleGrants); len(other) > 0 {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
-			"sharing a new organization with %s is not available in the kubernetes authorization mode yet: create it without them, then grant access with a RoleBinding as its owner",
-			strings.Join(other, ", ")))
-	}
 	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dyn, err := h.authz.Dynamic(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -265,10 +348,13 @@ func (h *Handler) createOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 		h.authz.Reviews.Pending(ctx, created.Name)
 	}
 	audit(ctx, slog.LevelInfo, logMsg, action, claims, msg.Name)
+	users, roles := h.writer(cs, dyn, claims, msg.Name).Create(ctx, claims.Email, msg.UserGrants, msg.RoleGrants, owner)
 	return connect.NewResponse(&consolev1.CreateOrganizationResponse{
-		Name:         msg.Name,
-		Organization: buildOrganization(h.k8s, created, nil, nil, role),
-		Pending:      !owner,
+		Name:             msg.Name,
+		Organization:     buildOrganization(h.k8s, created, nil, nil, role),
+		Pending:          !owner,
+		UserGrantResults: users,
+		RoleGrantResults: roles,
 	}), nil
 }
 

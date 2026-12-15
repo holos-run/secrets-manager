@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -89,6 +91,46 @@ func SecretOwnerReference(name string, uid types.UID, controller bool) metav1.Ow
 		ref.Controller = ptr.To(true)
 	}
 	return ref
+}
+
+// GrantNamePrefix starts the name of the RoleBinding of a grant of an
+// organization or project, and of every ScheduledGrant of a grant: the
+// migration named them first, when it converted the share annotations, and
+// the console names the grants a person makes alike, so a grant has one name
+// whoever writes it.
+const GrantNamePrefix = "migration-"
+
+// GrantBindingName returns the name of the RoleBinding of a role to a
+// subject: migration-<role>-<hash of the subject>.
+func GrantBindingName(role string, subject rbacv1.Subject) string {
+	return GrantNamePrefix + role + "-" + Hash(subject.Kind+":"+subject.Name)
+}
+
+// ScheduledGrantName returns the name of the ScheduledGrant of a role to a
+// subject from nbf until exp, if any: migration-<role>-<hash of the subject,
+// nbf and exp>. The ScheduledGrant's spec cannot change, so a grant of
+// another time is another ScheduledGrant, of another name.
+func ScheduledGrantName(role string, subject rbacv1.Subject, nbf time.Time, exp *time.Time) string {
+	key := subject.Kind + ":" + subject.Name + ":" + strconv.FormatInt(nbf.Unix(), 10)
+	if exp != nil {
+		key += ":" + strconv.FormatInt(exp.Unix(), 10)
+	}
+	return GrantNamePrefix + role + "-" + Hash(key)
+}
+
+// ScheduledGrantBindingPrefix starts the name of the RoleBinding the
+// controller writes of a ScheduledGrant.
+const ScheduledGrantBindingPrefix = "scheduledgrant-"
+
+// ScheduledGrantBindingName returns the name of the RoleBinding the
+// controller writes of a ScheduledGrant at its notBefore:
+// scheduledgrant-<name>, or scheduledgrant-<hash of the name> for a name
+// too long to fit.
+func ScheduledGrantBindingName(grant string) string {
+	if len(ScheduledGrantBindingPrefix)+len(grant) > 253 {
+		return ScheduledGrantBindingPrefix + Hash(grant)
+	}
+	return ScheduledGrantBindingPrefix + grant
 }
 
 // Hash returns the first 128 bits of the SHA-256 of s in hex.

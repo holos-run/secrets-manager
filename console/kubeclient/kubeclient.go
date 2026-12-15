@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/cache"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -43,11 +44,21 @@ var (
 	ErrTokenExpiring = errors.New("the ID token expires within 15 seconds; sign in again")
 )
 
-// Factory returns the Kubernetes client of the person who made a request.
+// Factory returns the Kubernetes clients of the person who made a request.
 type Factory interface {
 	// Clientset returns a client that calls the API as the person whose
 	// verified ID token ctx carries (rpc.IDTokenFromContext).
 	Clientset(ctx context.Context) (kubernetes.Interface, error)
+	// Dynamic returns a dynamic client that calls the API as that person,
+	// for the secrets manager's own resources, such as ScheduledGrants,
+	// which have no typed client.
+	Dynamic(ctx context.Context) (dynamic.Interface, error)
+}
+
+// clients are the clients of one ID token.
+type clients struct {
+	cs  kubernetes.Interface
+	dyn dynamic.Interface
 }
 
 // Backend is the Factory of the console: its clients call the
@@ -120,6 +131,24 @@ func NewBackend(backendURL, caFile string) (*Backend, error) {
 // returns ErrNoToken without one, and ErrTokenExpiring for a token with less
 // than MinRemaining left.
 func (b *Backend) Clientset(ctx context.Context) (kubernetes.Interface, error) {
+	c, err := b.clientsOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.cs, nil
+}
+
+// Dynamic returns the dynamic client of the person whose ID token ctx
+// carries, as Clientset does their clientset. The two are kept together.
+func (b *Backend) Dynamic(ctx context.Context) (dynamic.Interface, error) {
+	c, err := b.clientsOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.dyn, nil
+}
+
+func (b *Backend) clientsOf(ctx context.Context) (*clients, error) {
 	token, ok := rpc.IDTokenFromContext(ctx)
 	if !ok {
 		return nil, ErrNoToken
@@ -130,7 +159,7 @@ func (b *Backend) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 	}
 	key := sha256.Sum256([]byte(token.Raw))
 	if c, ok := b.clients.Get(key); ok {
-		return c.(kubernetes.Interface), nil
+		return c.(*clients), nil
 	}
 
 	cfg := rest.CopyConfig(b.config)
@@ -139,13 +168,18 @@ func (b *Backend) Clientset(ctx context.Context) (kubernetes.Interface, error) {
 	if err != nil {
 		return nil, fmt.Errorf("building the person's Kubernetes client: %w", err)
 	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("building the person's dynamic Kubernetes client: %w", err)
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Another request with the token may have built one meanwhile.
+	// Another request with the token may have built them meanwhile.
 	if c, ok := b.clients.Get(key); ok {
-		return c.(kubernetes.Interface), nil
+		return c.(*clients), nil
 	}
-	b.clients.Add(key, cs, token.Expiry.Sub(now))
-	return cs, nil
+	c := &clients{cs: cs, dyn: dyn}
+	b.clients.Add(key, c, token.Expiry.Sub(now))
+	return c, nil
 }

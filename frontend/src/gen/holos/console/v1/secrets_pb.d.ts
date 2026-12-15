@@ -440,6 +440,27 @@ export declare type SecretMetadata = Message<"holos.console.v1.SecretMetadata"> 
    * @generated from field: optional string url = 8;
    */
   url?: string | undefined;
+
+  /**
+   * user_role is the caller's role on the secret. In the annotations and
+   * shadow authorization modes it is the higher of their grants on it and
+   * their project role; in the kubernetes mode it is their project role, and
+   * viewer for one who reads the secret by another role, such as a grant
+   * on the secret alone. Only an owner may share it.
+   *
+   * @generated from field: holos.console.v1.Role user_role = 9;
+   */
+  userRole: Role;
+
+  /**
+   * grants_hidden is true when user_grants and role_grants are not shown to
+   * the caller. In the kubernetes authorization mode only those who may
+   * read the project's RoleBindings, its owners, see who else has access;
+   * others see their own role, user_role, alone.
+   *
+   * @generated from field: bool grants_hidden = 10;
+   */
+  grantsHidden: boolean;
 };
 
 /**
@@ -483,6 +504,41 @@ export declare type ShareGrant = Message<"holos.console.v1.ShareGrant"> & {
    * @generated from field: optional int64 exp = 4;
    */
   exp?: bigint | undefined;
+
+  /**
+   * read_only is true for a grant the console shows but never changes: in
+   * the kubernetes authorization mode, one held by a RoleBinding or
+   * ScheduledGrant the secrets manager did not write, such as one made with
+   * kubectl. A save of sharing keeps it whether the request names it or not.
+   *
+   * @generated from field: bool read_only = 5;
+   */
+  readOnly: boolean;
+
+  /**
+   * subject_kind is, for a read_only grant to a subject who is no person of
+   * the authenticator, its Kubernetes kind: ServiceAccount, or User or Group
+   * for a name without the subject prefix or a system: name, such as Group
+   * system:authenticated. principal is then the name as the RoleBinding has
+   * it, namespace/name for a ServiceAccount. A ServiceAccount or a User is
+   * among the user grants, a Group among the role grants. It is empty for a
+   * person.
+   *
+   * @generated from field: string subject_kind = 6;
+   */
+  subjectKind: string;
+
+  /**
+   * status is, for a read_only grant of a ScheduledGrant the controller ended
+   * without writing its RoleBinding, why: the reason of its Granted
+   * condition and its message, such as "Denied: ...". The grant is not in
+   * force, and a save of the same grant fails while the ScheduledGrant is
+   * there: delete it, such as with kubectl, to share it again. It is empty
+   * for any other grant.
+   *
+   * @generated from field: string status = 7;
+   */
+  status: string;
 };
 
 /**
@@ -544,6 +600,23 @@ export declare type UpdateSharingResponse = Message<"holos.console.v1.UpdateShar
    * @generated from field: holos.console.v1.SecretMetadata metadata = 1;
    */
   metadata?: SecretMetadata | undefined;
+
+  /**
+   * user_grant_results and role_grant_results are, in the kubernetes
+   * authorization mode, what became of each grant of the request's
+   * user_grants and role_grants, in their order, followed by one result for
+   * each grant the save removed. A grant that fails does not fail the
+   * request. They are empty in the other modes, which write the grants as
+   * share annotations, all or none.
+   *
+   * @generated from field: repeated holos.console.v1.GrantResult user_grant_results = 2;
+   */
+  userGrantResults: GrantResult[];
+
+  /**
+   * @generated from field: repeated holos.console.v1.GrantResult role_grant_results = 3;
+   */
+  roleGrantResults: GrantResult[];
 };
 
 /**
@@ -600,7 +673,9 @@ export declare type GetSecretRawResponse = Message<"holos.console.v1.GetSecretRa
 export declare const GetSecretRawResponseSchema: GenMessage<GetSecretRawResponse>;
 
 /**
- * GrantState is what became of a grant the console wrote as a RoleBinding.
+ * GrantState is what became of a grant of a request in the kubernetes
+ * authorization mode, where a grant is a RoleBinding, or a ScheduledGrant
+ * for one that starts later.
  *
  * @generated from enum holos.console.v1.GrantState
  */
@@ -611,15 +686,22 @@ export enum GrantState {
   UNSPECIFIED = 0,
 
   /**
-   * GRANT_STATE_WRITTEN: the grant is in force, as a RoleBinding.
+   * GRANT_STATE_WRITTEN: the grant is there: its RoleBinding, written now or
+   * kept as it was, or its expiry changed in place, or its ScheduledGrant,
+   * which the controller writes at its time. message says how it was
+   * written, if it differs from the request, such as an owner grant of a
+   * Secret written as its editor.
    *
    * @generated from enum value: GRANT_STATE_WRITTEN = 1;
    */
   WRITTEN = 1,
 
   /**
-   * GRANT_STATE_PENDING: the role it binds does not exist yet; sending the
-   * request again writes it.
+   * GRANT_STATE_PENDING: the grant could not be written yet, and sending the
+   * request again may write it: the role it binds does not exist yet, the
+   * creator of a new organization or project is not its owner yet, the API
+   * server was busy, or the grant changed since it was read. message says
+   * which.
    *
    * @generated from enum value: GRANT_STATE_PENDING = 2;
    */
@@ -643,6 +725,15 @@ export enum GrantState {
    * @generated from enum value: GRANT_STATE_SKIPPED = 4;
    */
   SKIPPED = 4,
+
+  /**
+   * GRANT_STATE_REMOVED: a save of sharing removed the grant, a grant the
+   * console wrote that the request no longer names: its RoleBinding or
+   * ScheduledGrant was deleted.
+   *
+   * @generated from enum value: GRANT_STATE_REMOVED = 5;
+   */
+  REMOVED = 5,
 }
 
 /**

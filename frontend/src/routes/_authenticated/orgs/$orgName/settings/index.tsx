@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { SharingPanel, type Grant } from '@/components/sharing-panel'
+import { grantOutcomes, savedToast } from '@/lib/grant-outcomes'
 import { InlineEditField } from '@/components/inline-edit-field'
 import { Role } from '@/gen/holos/console/v1/rbac_pb'
 import {
@@ -83,8 +84,10 @@ export function OrgSettingsPage({ orgName: propOrgName }: { orgName?: string } =
 
   const handleSaveSharing = async (userGrants: Grant[], roleGrants: Grant[]) => {
     try {
-      await updateOrganizationSharing.mutateAsync({ name: orgName, userGrants, roleGrants })
-      toast.success('Sharing saved')
+      const response = await updateOrganizationSharing.mutateAsync({ name: orgName, userGrants, roleGrants })
+      const outcomes = grantOutcomes(response.userGrantResults, response.roleGrantResults)
+      savedToast(outcomes)
+      return outcomes
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
       throw err
@@ -186,6 +189,8 @@ export function OrgSettingsPage({ orgName: propOrgName }: { orgName?: string } =
             isOwner={isOwner}
             onSave={handleSaveSharing}
             isSaving={updateOrganizationSharing.isPending}
+            grantsHidden={org?.grantsHidden}
+            userRole={org?.userRole}
           />
 
           {/* Danger Zone */}

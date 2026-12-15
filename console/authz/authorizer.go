@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/kubeclient"
@@ -49,6 +50,16 @@ func (a *Authorizer) Clientset(ctx context.Context) (kubernetes.Interface, error
 		return nil, KubeError(err, Scope{}, "", "")
 	}
 	return cs, nil
+}
+
+// Dynamic returns the dynamic client of the person who made the request, or
+// a Connect error, as Clientset does.
+func (a *Authorizer) Dynamic(ctx context.Context) (dynamic.Interface, error) {
+	dyn, err := a.Clients.Dynamic(ctx)
+	if err != nil {
+		return nil, KubeError(err, Scope{}, "", "")
+	}
+	return dyn, nil
 }
 
 // Compare sends checks to the Shadow in the shadow mode, and does nothing

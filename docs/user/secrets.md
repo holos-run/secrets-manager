@@ -81,6 +81,8 @@ Click **Delete** on the secret detail page or the delete icon on the secrets lis
 
 Owners can manage access grants on the secret detail page via the Sharing panel. Grants can be scoped to individual users (by email) or roles (by OIDC role name), with optional time bounds (not-before and expiration timestamps). See [Access control](rbac.md) for the full access control model.
 
+In the kubernetes authorization mode, project owners share secrets, and only they see a secret's grants; editors and viewers see their own role. Grants made outside the console are shown read-only, and the panel lists any grant a save could not write, with the reason. See [Sharing in the kubernetes authorization mode](rbac.md#sharing-in-the-kubernetes-authorization-mode).
+
 ## Consuming Secrets in Pods
 
 Kubernetes secrets created through Holos Secrets Manager are standard `Opaque` secrets. They can be consumed by pods using any standard Kubernetes mechanism.

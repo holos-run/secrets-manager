@@ -9,13 +9,14 @@ import { SecretPageActions } from '@/components/secret-page-actions'
 import { DeleteSecretDialog } from '@/components/delete-secret-dialog'
 import { SecretPageError, SecretPageLoading } from '@/components/secret-page-state'
 import { useAuth } from '@/lib/auth'
+import { Role } from '@/gen/holos/console/v1/rbac_pb'
 import { SecretDataGrid } from '@/components/secret-data-grid'
 import { RawView } from '@/components/raw-view'
 import { SharingPanel, type Grant } from '@/components/sharing-panel'
+import { grantOutcomes, savedToast } from '@/lib/grant-outcomes'
 import { isSafeUrl } from '@/lib/utils'
 import { useGetSecret, useGetSecretMetadata, useGetSecretRaw, useUpdateSecret, useUpdateSecretSharing, useDeleteSecret } from '@/queries/secrets'
-import type { ShareGrant } from '@/gen/holos/console/v1/secrets_pb.js'
-import { isOwner as computeIsOwner } from '@/lib/isOwner'
+import type { SecretMetadata } from '@/gen/holos/console/v1/secrets_pb.js'
 import { serializeSecretData } from '@/lib/serialize-secret-data'
 import { PageHeader, PageLayout } from '@/components/page-layout'
 
@@ -26,7 +27,7 @@ export const Route = createFileRoute('/_authenticated/projects/$projectName/secr
 export function SecretPage() {
   const { projectName, name } = Route.useParams()
   const navigate = useNavigate()
-  const { user, isAuthenticated, isLoading: authLoading } = useAuth()
+  const { isAuthenticated, isLoading: authLoading } = useAuth()
   const [viewMode, setViewMode] = useState<'editor' | 'raw'>('editor')
 
   const { data: fetchedData, isLoading: dataLoading, error: dataError } = useGetSecret(projectName, name)
@@ -54,9 +55,9 @@ export function SecretPage() {
   // Save
   const [saveError, setSaveError] = useState<string | null>(null)
 
-  // Sharing state from metadata
-  const [localUserGrants, setLocalUserGrants] = useState<ShareGrant[] | null>(null)
-  const [localRoleGrants, setLocalRoleGrants] = useState<ShareGrant[] | null>(null)
+  // The metadata a save of sharing answered: its grants, and the person's
+  // role after the save, which may have removed their own access.
+  const [savedSharing, setSavedSharing] = useState<SecretMetadata | null>(null)
 
   // Initialize local state from fetched data
   useEffect(() => {
@@ -84,8 +85,9 @@ export function SecretPage() {
   const effectiveData = secretData ?? fetchedData ?? {}
   const effectiveDescription = description ?? metadata?.description ?? ''
   const effectiveUrl = url ?? metadata?.url ?? ''
-  const effectiveUserGrants = localUserGrants ?? metadata?.userGrants ?? []
-  const effectiveRoleGrants = localRoleGrants ?? metadata?.roleGrants ?? []
+  const sharing = savedSharing ?? metadata
+  const effectiveUserGrants = sharing?.userGrants ?? []
+  const effectiveRoleGrants = sharing?.roleGrants ?? []
 
   const isDirty =
     originalDataSerialized !== null &&
@@ -93,11 +95,12 @@ export function SecretPage() {
      effectiveDescription !== (originalDescription ?? '') ||
      effectiveUrl !== (originalUrl ?? ''))
 
-  const userEmail = user?.profile?.email as string | undefined
-  const userGroups = Array.isArray((user?.profile as Record<string, unknown> | undefined)?.groups)
-    ? ((user!.profile as Record<string, unknown>).groups as string[])
-    : []
-  const isOwner = computeIsOwner(userEmail, userGroups, effectiveUserGrants, effectiveRoleGrants)
+  // The server sends the person's role on the Secret: in the kubernetes
+  // authorization mode only owners see its grants, so the SPA cannot work
+  // it out from them. A person who may not list the project's secrets, such
+  // as a viewer of this secret alone, has no metadata, and sees no grants.
+  const isOwner = sharing?.userRole === Role.OWNER
+  const grantsHidden = sharing == null || sharing.grantsHidden
 
   const handleSaveSharing = async (newUserGrants: Grant[], newRoleGrants: Grant[]) => {
     try {
@@ -107,10 +110,11 @@ export function SecretPage() {
         roleGrants: newRoleGrants,
       })
       if (response.metadata) {
-        setLocalUserGrants(response.metadata.userGrants)
-        setLocalRoleGrants(response.metadata.roleGrants)
+        setSavedSharing(response.metadata)
       }
-      toast.success('Sharing saved')
+      const outcomes = grantOutcomes(response.userGrantResults, response.roleGrantResults)
+      savedToast(outcomes)
+      return outcomes
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
       throw err
@@ -247,6 +251,8 @@ export function SecretPage() {
             isOwner={isOwner}
             onSave={handleSaveSharing}
             isSaving={updateSharingMutation.isPending}
+            grantsHidden={grantsHidden}
+            userRole={sharing?.userRole}
           />
         </CardContent>
 

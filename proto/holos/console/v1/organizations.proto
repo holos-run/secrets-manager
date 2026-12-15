@@ -53,6 +53,12 @@ message Organization {
   repeated ShareGrant role_grants = 5;
   // user_role is the calling user's effective role on this organization.
   Role user_role = 6;
+  // grants_hidden is true when user_grants and role_grants are not shown to
+  // the caller. In the kubernetes authorization mode only those who may
+  // read the organization's RoleBindings, its owners, see who else has access,
+  // and only when they read the organization itself, not in a list; others see
+  // their own role, user_role, alone.
+  bool grants_hidden = 7;
 }
 
 // ListOrganizationsRequest contains optional filters for listing organizations.
@@ -103,6 +109,15 @@ message CreateOrganizationResponse {
   // for it. Sending the same request again as its creator returns the
   // organization again, not AlreadyExists, pending or not.
   bool pending = 3;
+  // user_grant_results and role_grant_results are, in the kubernetes
+  // authorization mode, what became of each grant of the request's
+  // user_grants and role_grants, in their order: the creator's own grant is
+  // skipped, as the controller binds them owner, and the others are written
+  // as RoleBindings once it has. While pending they are pending too: share
+  // the organization again once it is set up. They are empty in the other modes,
+  // which write every grant with the organization.
+  repeated GrantResult user_grant_results = 4;
+  repeated GrantResult role_grant_results = 5;
 }
 
 // UpdateOrganizationRequest contains the fields to update on an organization.
@@ -141,6 +156,14 @@ message UpdateOrganizationSharingRequest {
 message UpdateOrganizationSharingResponse {
   // organization is the updated organization with new sharing grants.
   Organization organization = 1;
+  // user_grant_results and role_grant_results are, in the kubernetes
+  // authorization mode, what became of each grant of the request's
+  // user_grants and role_grants, in their order, followed by one result for
+  // each grant the save removed. A grant that fails does not fail the
+  // request. They are empty in the other modes, which write the grants as
+  // share annotations, all or none.
+  repeated GrantResult user_grant_results = 2;
+  repeated GrantResult role_grant_results = 3;
 }
 
 // GetOrganizationRawRequest contains the name of the organization to retrieve as raw JSON.
