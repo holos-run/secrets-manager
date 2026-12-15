@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -220,4 +222,24 @@ func TestRoleBindingSubjects(t *testing.T) {
 		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace}}
 		requireAllowed(t, as(t, alice).Create(ctx, rb))
 	})
+}
+
+// TestConsoleReviewsNoOne checks that the console's ServiceAccount, with the
+// rules of every authorization mode installed, cannot ask what another
+// person may do: the shadow mode asks with a SelfSubjectAccessReview as the
+// person, which needs no rule.
+func TestConsoleReviewsNoOne(t *testing.T) {
+	requireEnv(t)
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: "oidc:someone@example.com",
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb: "get", Version: "v1", Resource: "secrets", Namespace: "default",
+			},
+		},
+	}
+	err := as(t, consoleUser).Create(context.Background(), review)
+	if !apierrors.IsForbidden(err) {
+		t.Fatalf("creating a SubjectAccessReview as the console: err = %v, want Forbidden", err)
+	}
 }
