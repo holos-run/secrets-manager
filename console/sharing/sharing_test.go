@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -411,6 +412,39 @@ func TestSaveExpiry(t *testing.T) {
 			}
 			if tt.from["example.com/note"] != "" && after.Annotations["example.com/note"] != "kept" {
 				t.Errorf("annotations = %v, want the others kept", after.Annotations)
+			}
+		})
+	}
+}
+
+// TestOwnLast checks that a save removes the person's own grants last.
+func TestOwnLast(t *testing.T) {
+	w, _, _ := writer(t, project)
+	group := func(name string) rbacv1.Subject {
+		return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "oidc:" + name}
+	}
+	for _, tt := range []struct {
+		name     string
+		subjects []rbacv1.Subject
+		want     []string
+	}{
+		{"none of the person's", []rbacv1.Subject{user("bob@example.com"), group("dev")}, []string{"oidc:bob@example.com", "oidc:dev"}},
+		{"the person's user", []rbacv1.Subject{user("alice@example.com"), user("bob@example.com"), user("carol@example.com")},
+			[]string{"oidc:bob@example.com", "oidc:carol@example.com", "oidc:alice@example.com"}},
+		{"one of the person's groups", []rbacv1.Subject{group("ops"), user("alice@example.com"), group("dev")},
+			[]string{"oidc:dev", "oidc:ops", "oidc:alice@example.com"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var removals []*Grant
+			for _, s := range tt.subjects {
+				removals = append(removals, &Grant{subject: s})
+			}
+			var got []string
+			for _, g := range w.ownLast(context.Background(), removals) {
+				got = append(got, g.subject.Name)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("order = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -285,6 +285,21 @@ func TestShareOwnGrant(t *testing.T) {
 		})
 	}
 
+	t.Run("henry removes himself and jill", func(t *testing.T) {
+		resp := save(henry)
+		want := map[string]consolev1.GrantState{henry: consolev1.GrantState_GRANT_STATE_REMOVED, jill: consolev1.GrantState_GRANT_STATE_REMOVED}
+		if got := grantState(resp.UserGrantResults); !equalStates(got, want) {
+			t.Errorf("results = %v, want %v", resp.UserGrantResults, want)
+		}
+		for _, principal := range []string{henry, jill} {
+			for _, role := range []string{"holos-project-owner", "holos-project-viewer"} {
+				name := bindings.GrantBindingName(role, userSubject(principal))
+				if _, err := admin.RbacV1().RoleBindings(f.projectNS).Get(ctx, name, metav1.GetOptions{}); err == nil {
+					t.Errorf("RoleBinding %s is still there", name)
+				}
+			}
+		}
+	})
 }
 
 // TestShareOrganization shares an organization as its owner and as others.

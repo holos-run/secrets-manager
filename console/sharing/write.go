@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -471,7 +472,7 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 	}
 
 	w.Write(ctx, writes, 0)
-	for _, g := range removals {
+	for _, g := range w.ownLast(ctx, removals) {
 		r := &consolev1.GrantResult{Grant: g.proto(), State: consolev1.GrantState_GRANT_STATE_REMOVED}
 		if err := w.remove(ctx, g); err != nil {
 			r.State = consolev1.GrantState_GRANT_STATE_FAILED
@@ -484,6 +485,32 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 		}
 	}
 	return userResults, roleResults
+}
+
+// ownLast returns the removals with those of the person's own grants, of
+// their user or of one of their groups, after the others: once a person
+// removes their own owner grant they may remove no other. Kubernetes keeps
+// no last owner, and neither does the console: a person who removes their
+// own owner grant loses their access. If the person cannot be read, the
+// order is kept.
+func (w *Writer) ownLast(ctx context.Context, removals []*Grant) []*Grant {
+	if len(removals) < 2 {
+		return removals
+	}
+	user, err := w.person(ctx)
+	if err != nil {
+		return removals
+	}
+	var others, own []*Grant
+	for _, g := range removals {
+		if g.subject.Kind == rbacv1.UserKind && g.subject.Name == user.Username ||
+			g.subject.Kind == rbacv1.GroupKind && slices.Contains(user.Groups, g.subject.Name) {
+			own = append(own, g)
+		} else {
+			others = append(others, g)
+		}
+	}
+	return append(others, own...)
 }
 
 // remove deletes the object of a grant, by its UID: a RoleBinding, which
