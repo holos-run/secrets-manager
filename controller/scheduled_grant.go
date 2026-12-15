@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -79,7 +80,8 @@ type ScheduledGrantReconciler struct {
 	Config
 	Client client.Client
 	// APIReader reads holos ClusterRoles, which the controller gets by name
-	// and does not cache, and RoleBindings just written.
+	// and does not cache, RoleBindings just written, and the ScheduledGrant
+	// just before its RoleBinding is written.
 	APIReader client.Reader
 	Recorder  events.EventRecorder
 	Clock     clock.PassiveClock
@@ -112,6 +114,9 @@ func (r *ScheduledGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		result, err = r.expire(ctx, &sg, status)
 	} else {
 		result, err = r.reconcile(ctx, &sg, status)
+	}
+	if errors.Is(err, errGrantGone) {
+		return ctrl.Result{}, nil
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -218,7 +223,8 @@ func (r *ScheduledGrantReconciler) requester(sg *secretsv1alpha1.ScheduledGrant)
 
 // grant checks the requester still holds the role and writes the RoleBinding.
 // It returns the RoleBinding, or nil with the reason and message it was not
-// written.
+// written. Just before it checks and writes, it reads the ScheduledGrant from
+// the API server, and returns errGrantGone if it has been cancelled.
 func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant, requester *authenticationv1.UserInfo) (*rbacv1.RoleBinding, string, string, error) {
 	name := scheduledGrantBindingName(sg.Name)
 
@@ -239,6 +245,9 @@ func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha
 		return nil, ReasonRoleNotFound, fmt.Sprintf("%s %s not found", sg.Spec.RoleRef.Kind, sg.Spec.RoleRef.Name), nil
 	}
 	if err != nil {
+		return nil, "", "", err
+	}
+	if err := r.live(ctx, sg); err != nil {
 		return nil, "", "", err
 	}
 	if denied, err := r.check(ctx, sg.Namespace, requester, rules); err != nil || denied != "" {
@@ -269,6 +278,28 @@ func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha
 	log.FromContext(ctx).Info("wrote the RoleBinding of a ScheduledGrant", "namespace", sg.Namespace,
 		"scheduledgrant", sg.Name, "rolebinding", rb.Name, "requester", requester.Username)
 	return &rb, "", "", nil
+}
+
+// errGrantGone is the error of a ScheduledGrant deleted, being deleted, or
+// deleted and created again since the cache read.
+var errGrantGone = errors.New("the ScheduledGrant is gone")
+
+// live reads the ScheduledGrant from the API server, and returns errGrantGone
+// if it is no longer the one read from the cache, or is being deleted: a
+// person who deletes a ScheduledGrant has cancelled it, and the cache may
+// not have seen that yet.
+func (r *ScheduledGrantReconciler) live(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant) error {
+	var live secretsv1alpha1.ScheduledGrant
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(sg), &live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errGrantGone
+		}
+		return err
+	}
+	if live.UID != sg.UID || !live.DeletionTimestamp.IsZero() {
+		return errGrantGone
+	}
+	return nil
 }
 
 // roleRules returns the rules of the ScheduledGrant's role and, for a

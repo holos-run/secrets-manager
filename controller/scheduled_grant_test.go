@@ -203,6 +203,48 @@ func TestScheduledGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("does not write the RoleBinding of a cancelled grant", func(t *testing.T) {
+		for name, cancel := range map[string]func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant){
+			"deleted": func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant) {
+				must(t, as(t, alice).Delete(ctx, sg.DeepCopy()))
+			},
+			"deleted and created again": func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant) {
+				must(t, as(t, alice).Delete(ctx, sg.DeepCopy()))
+				again := &secretsv1alpha1.ScheduledGrant{
+					ObjectMeta: metav1.ObjectMeta{Namespace: sg.Namespace, Name: sg.Name, Annotations: sg.Annotations},
+					Spec:       *sg.Spec.DeepCopy(),
+				}
+				must(t, as(t, alice).Create(ctx, again))
+			},
+			"being deleted": func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant) {
+				held := sg.DeepCopy()
+				held.Finalizers = []string{"example.com/hold"}
+				must(t, admin.Update(ctx, held))
+				must(t, as(t, alice).Delete(ctx, held))
+				t.Cleanup(func() {
+					must(t, admin.Get(ctx, client.ObjectKeyFromObject(held), held))
+					held.Finalizers = nil
+					must(t, admin.Update(ctx, held))
+				})
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newFixture(t)
+				sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, nil)
+				stale := sg.DeepCopy()
+				cancel(t, sg)
+
+				// The cache has not seen the change yet.
+				r := &ScheduledGrantReconciler{Config: testConfig, Client: staleGrant{mgr.GetClient(), stale}, APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
+				clk.SetTime(now)
+				if _, err := r.Reconcile(ctx, request(sg)); err != nil {
+					t.Fatalf("reconcile: %v", err)
+				}
+				requireNoBinding(t, sg)
+			})
+		}
+	})
+
 	// grantedThen grants a ScheduledGrant that expires in an hour, then
 	// calls leave, which leaves the kubernetes mode, and reconciles it at
 	// expires.
@@ -244,4 +286,19 @@ func TestScheduledGrant(t *testing.T) {
 			t.Errorf("want no status, got %+v", sg.Status)
 		}
 	})
+}
+
+// staleGrant is a client whose Get of one ScheduledGrant returns it as it
+// was, as a cache that has not seen a change of it does.
+type staleGrant struct {
+	client.Client
+	grant *secretsv1alpha1.ScheduledGrant
+}
+
+func (c staleGrant) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if sg, ok := obj.(*secretsv1alpha1.ScheduledGrant); ok && key == client.ObjectKeyFromObject(c.grant) {
+		c.grant.DeepCopyInto(sg)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }
