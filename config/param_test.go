@@ -148,4 +148,3 @@ func TestMissingParam(t *testing.T) {
 		requireAllowed(t, as(t, alice).Delete(ctx, held))
 	})
 }
-

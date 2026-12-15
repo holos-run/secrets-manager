@@ -11,7 +11,7 @@ import (
 const (
 	namespaceCreate    = "holos-secrets-manager-namespace-create"
 	namespaceUnmanaged = "holos-secrets-manager-namespace-unmanaged"
-	namespaceUpdate = "holos-secrets-manager-namespace-update"
+	namespaceUpdate    = "holos-secrets-manager-namespace-update"
 )
 
 func TestNamespaceCreate(t *testing.T) {
