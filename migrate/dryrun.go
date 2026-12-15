@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/controller"
 )
@@ -151,7 +152,7 @@ func planRoles(ctx context.Context, r client.Reader, c *Converter, s namespaceSt
 	var out []RoleChange
 	for i := range s.secrets {
 		secret := &s.secrets[i]
-		for _, tier := range []string{controller.SecretViewer, controller.SecretEditor} {
+		for _, tier := range []string{bindings.SecretViewer, bindings.SecretEditor} {
 			want := c.SecretRole(secret, tier)
 			role, ok := live[want.Name]
 			switch {

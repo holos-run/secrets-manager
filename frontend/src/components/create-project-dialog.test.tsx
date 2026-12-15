@@ -11,14 +11,16 @@ vi.mock('@/queries/organizations', () => ({
 vi.mock('@/queries/projects', () => ({
   useListProjects: vi.fn(),
   useCreateProject: vi.fn(),
+  useCheckProjectOwner: vi.fn(),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-router')>()
   return {
     ...actual,
-    useNavigate: () => vi.fn(),
+    useNavigate: () => navigate,
   }
 })
 
@@ -99,12 +101,14 @@ vi.mock('@/components/ui/select', () => ({
 }))
 
 import { useListOrganizations } from '@/queries/organizations'
-import { useCreateProject } from '@/queries/projects'
+import { useCheckProjectOwner, useCreateProject } from '@/queries/projects'
+import { finishSetup } from '@/lib/finish-setup'
 import { CreateProjectDialog } from './create-project-dialog'
 import { toast } from 'sonner'
 
 describe('CreateProjectDialog', () => {
   const mockMutateAsync = vi.fn()
+  const checkOwner = vi.fn()
   const onOpenChange = vi.fn()
 
   beforeEach(() => {
@@ -117,6 +121,7 @@ describe('CreateProjectDialog', () => {
       mutateAsync: mockMutateAsync,
       isPending: false,
     })
+    ;(useCheckProjectOwner as Mock).mockReturnValue(checkOwner)
   })
 
   it('renders org select, displayName, name, and description when open', () => {
@@ -219,6 +224,90 @@ describe('CreateProjectDialog', () => {
 
     await waitFor(() => {
       expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    })
+  })
+
+  describe('when the create is pending', () => {
+    const saved = { ...finishSetup }
+    beforeEach(() => {
+      finishSetup.intervalMs = 0
+      finishSetup.attempts = 3
+    })
+    afterEach(() => Object.assign(finishSetup, saved))
+
+    it('opens the project only once the owner role is there', async () => {
+      let finish: (value: boolean) => void = () => {}
+      mockMutateAsync.mockResolvedValueOnce({ name: 'new-project', pending: true })
+      checkOwner
+        .mockResolvedValueOnce(false)
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      render(<CreateProjectDialog open={true} onOpenChange={onOpenChange} defaultOrganization="my-org" />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my project/i), { target: { value: 'New Project' } })
+      fireEvent.submit(screen.getByRole('form'))
+
+      expect(await screen.findByText('Finishing setup…', { selector: 'p' })).toBeDefined()
+      await waitFor(() => expect(checkOwner).toHaveBeenCalledTimes(2))
+      expect(navigate).not.toHaveBeenCalled()
+
+      finish(true)
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(navigate).toHaveBeenCalledWith({
+        to: '/projects/$projectName/secrets',
+        params: { projectName: 'new-project' },
+      })
+      expect(toast.success).toHaveBeenCalledWith('Project created')
+      expect(mockMutateAsync).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not open a project whose setup does not finish', async () => {
+      mockMutateAsync.mockResolvedValue({ name: 'new-project', pending: true })
+      checkOwner.mockResolvedValue(false)
+      render(<CreateProjectDialog open={true} onOpenChange={onOpenChange} defaultOrganization="my-org" />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my project/i), { target: { value: 'New Project' } })
+      fireEvent.submit(screen.getByRole('form'))
+
+      expect(await screen.findByText(/setup is taking longer than expected/i)).toBeDefined()
+      expect(navigate).not.toHaveBeenCalled()
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    })
+
+    it('does not open the project after the dialog closes', async () => {
+      let finish: (value: boolean) => void = () => {}
+      mockMutateAsync.mockResolvedValueOnce({ name: 'new-project', pending: true })
+      checkOwner.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const onCreated = vi.fn()
+      const { rerender } = render(
+        <CreateProjectDialog open={true} onOpenChange={onOpenChange} defaultOrganization="my-org" onCreated={onCreated} />,
+      )
+
+      fireEvent.change(screen.getByPlaceholderText(/my project/i), { target: { value: 'New Project' } })
+      fireEvent.submit(screen.getByRole('form'))
+      await waitFor(() => expect(checkOwner).toHaveBeenCalledTimes(1))
+
+      rerender(<CreateProjectDialog open={false} onOpenChange={onOpenChange} defaultOrganization="my-org" onCreated={onCreated} />)
+      finish(true)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      expect(checkOwner).toHaveBeenCalledTimes(1)
+      expect(navigate).not.toHaveBeenCalled()
+      expect(onCreated).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    it('stops when the dialog unmounts', async () => {
+      mockMutateAsync.mockResolvedValueOnce({ name: 'new-project', pending: true })
+      checkOwner.mockReturnValue(new Promise(() => {}))
+      const { unmount } = render(<CreateProjectDialog open={true} onOpenChange={onOpenChange} defaultOrganization="my-org" />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my project/i), { target: { value: 'New Project' } })
+      fireEvent.submit(screen.getByRole('form'))
+      await waitFor(() => expect(checkOwner).toHaveBeenCalledTimes(1))
+      const signal: AbortSignal = checkOwner.mock.calls[0][1]
+
+      unmount()
+      expect(signal.aborted).toBe(true)
     })
   })
 })

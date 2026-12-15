@@ -6,15 +6,17 @@ import type { Mock } from 'vitest'
 
 vi.mock('@connectrpc/connect-query', async (importOriginal) => ({
   ...await importOriginal<typeof import('@connectrpc/connect-query')>(),
+  callUnaryMethod: vi.fn(),
   useMutation: vi.fn(() => ({})),
   useQuery: vi.fn(() => ({})),
+  useTransport: vi.fn(() => ({})),
 }))
 
 vi.mock('@/lib/auth', () => ({
   useAuth: vi.fn(),
 }))
 
-import { useMutation, useQuery } from '@connectrpc/connect-query'
+import { callUnaryMethod, useMutation, useQuery } from '@connectrpc/connect-query'
 import { SecretsService } from '@/gen/holos/console/v1/secrets_pb.js'
 import { useAuth } from '@/lib/auth'
 import { keys } from './keys'
@@ -25,6 +27,7 @@ import {
   useGetSecretMetadata,
   useGetSecretRaw,
   useListSecrets,
+  useRetryCreateSecret,
   useUpdateSecret,
   useUpdateSecretSharing,
 } from './secrets'
@@ -224,5 +227,19 @@ describe('secret mutations', () => {
     for (const [filters] of invalidateSpy.mock.calls) {
       expect(filters.refetchType).toBe('none')
     }
+  })
+})
+
+describe('useRetryCreateSecret', () => {
+  it('sends the create again by the UID of the secret, in the project, with the signal', async () => {
+    ;(callUnaryMethod as Mock).mockResolvedValue({ name: 'db', pending: false })
+    const { result } = renderHook(() => useRetryCreateSecret('my-project'))
+    const signal = new AbortController().signal
+    const params = { name: 'db', retryUid: 'uid-1', userGrants: [], roleGrants: [] }
+
+    await expect(result.current(params, signal)).resolves.toEqual({ name: 'db', pending: false })
+    expect(callUnaryMethod).toHaveBeenCalledWith(
+      expect.anything(), SecretsService.method.createSecret, { ...params, project: 'my-project' }, { signal },
+    )
   })
 })

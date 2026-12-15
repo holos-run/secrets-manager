@@ -108,7 +108,7 @@ func (r *NamespaceOwnerReconciler) bind(ctx context.Context, ns *corev1.Namespac
 			Name:     creator,
 		}},
 	}
-	if err := createBinding(ctx, r.Client, r.APIReader, rb, nil); err != nil {
+	if err := createBinding(ctx, r.Client, r.APIReader, rb, r.ExpiresAnnotation(), nil); err != nil {
 		return fmt.Errorf("binding %s to %s in %s: %w", role, creator, ns.Name, err)
 	}
 	return nil

@@ -1,18 +1,24 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
@@ -115,63 +121,143 @@ func (h *Handler) getSecretAsPerson(ctx context.Context, claims *rpc.Claims, pro
 	return secret, nil
 }
 
-// createSecretAsPerson creates a Secret as the person: a project editor may.
-// The person cannot write the share annotations, and sharing is a
-// RoleBinding in this mode, so the request may name only the grants that
-// need no annotation: the creator's own, which their project role already
-// holds, and the project's default sharing, which the controller applies to
-// every new Secret.
+// createSecretAsPerson creates a Secret as the person: a project editor
+// may, and may read it at once. Its creator annotation is the person's user
+// name, so a request they send again is known; the person writes no share
+// annotation. The grants of the request become RoleBindings of the Secret's
+// per-secret Roles, written as the person (writeGrantsAsPerson); the creator
+// becomes nothing more on the Secret than their project role already makes
+// them.
+//
+// A request sent again with the UID of the response, as the SPA sends it
+// while grants are pending, creates nothing: it writes the grants on that
+// Secret, if it is still there (createdSecret). One sent again by the
+// creator without it, with the same data, description and URL, finds the
+// Secret they created and writes the grants not written yet, in place of
+// AlreadyExists.
 func (h *Handler) createSecretAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.CreateSecretRequest) (*connect.Response[consolev1.CreateSecretResponse], error) {
 	cs, k8s, err := h.asPerson(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ns := h.k8s.Resolver.ProjectNamespace(msg.Project)
-	users := shareGrantsToAnnotations(msg.UserGrants)
-	roles := shareGrantsToAnnotations(msg.RoleGrants)
-	// Read the default sharing only for grants other than the creator's own.
-	if len(extraGrants(claims.Email, users, roles, nil, nil)) > 0 {
-		defaultUsers, defaultRoles, err := h.defaultGrantsAsPerson(ctx, cs, ns)
-		if err != nil {
-			return nil, authz.KubeError(err, h.scope(msg.Project), fmt.Sprintf("project %q", msg.Project), needEditor)
-		}
-		if extra := extraGrants(claims.Email, users, roles, defaultUsers, defaultRoles); len(extra) > 0 {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
-				"sharing a new Secret with %s is not available in the kubernetes authorization mode yet: create it without them, then have a project owner grant access with a RoleBinding",
-				strings.Join(extra, ", ")))
-		}
+	scope := h.scope(msg.Project)
+	user, err := authz.Username(ctx, cs)
+	if err != nil {
+		return nil, authz.KubeError(err, scope, secretName(msg.Name), needEditor)
 	}
-
-	annotations := map[string]string{}
+	annotations := map[string]string{h.k8s.Resolver.CreatorAnnotation(): user}
 	if msg.Description != nil && *msg.Description != "" {
 		annotations[h.k8s.Resolver.DescriptionAnnotation()] = *msg.Description
 	}
 	if msg.Url != nil && *msg.Url != "" {
 		annotations[h.k8s.Resolver.URLAnnotation()] = *msg.Url
 	}
-	data := mergeStringData(msg.Data, msg.StringData)
-	if _, err := k8s.create(ctx, ns, msg.Name, data, annotations); err != nil {
-		return nil, authz.KubeError(err, h.scope(msg.Project), secretName(msg.Name), needEditor)
+	var secret *corev1.Secret
+	retried := msg.RetryUid != ""
+	if retried {
+		secret, err = h.createdSecret(ctx, k8s, msg.Project, msg.Name, user, types.UID(msg.RetryUid))
+	} else {
+		data := mergeStringData(msg.Data, msg.StringData)
+		secret, err = k8s.create(ctx, h.k8s.Resolver.ProjectNamespace(msg.Project), msg.Name, data, annotations)
+		if apierrors.IsAlreadyExists(err) {
+			retried = true
+			secret, err = h.ownSecret(ctx, k8s, msg.Project, msg.Name, annotations, data, err)
+		}
+	}
+	if err != nil {
+		err = authz.KubeError(err, scope, secretName(msg.Name), needEditor)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			logAuditDenied(ctx, claims, msg.Name, msg.Project)
+		}
+		return nil, err
 	}
 
-	slog.InfoContext(ctx, "secret created",
-		slog.String("action", "secret_create"),
+	g := &grantWriter{
+		h: h, cs: cs, claims: claims, secret: secret, project: msg.Project,
+		prefix: h.authz.SubjectPrefix, now: time.Now(), retry: retried,
+	}
+	users, roles := g.plan(ctx, msg.UserGrants, msg.RoleGrants)
+	pending := g.write(ctx, h.authz.CreateTimeout())
+
+	logMsg, action := "secret created", "secret_create"
+	if retried {
+		logMsg, action = "secret create retried", "secret_create_retried"
+	}
+	slog.InfoContext(ctx, logMsg,
+		slog.String("action", action),
 		slog.String("resource_type", auditResourceType),
 		slog.String("authorization_mode", string(authz.ModeKubernetes)),
 		slog.String("secret", msg.Name),
 		slog.String("project", msg.Project),
 		slog.String("sub", claims.Sub),
 		slog.String("email", claims.Email),
+		slog.Bool("grants_pending", pending),
 	)
-	return connect.NewResponse(&consolev1.CreateSecretResponse{Name: msg.Name}), nil
+	return connect.NewResponse(&consolev1.CreateSecretResponse{
+		Name:             msg.Name,
+		Pending:          pending,
+		UserGrantResults: users,
+		RoleGrantResults: roles,
+		Uid:              string(secret.UID),
+	}), nil
 }
 
-// defaultGrantsAsPerson reads the default sharing of a project Namespace as
-// the person.
-func (h *Handler) defaultGrantsAsPerson(ctx context.Context, cs kubernetes.Interface, ns string) (users, roles []AnnotationGrant, err error) {
-	namespace, err := cs.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+// createdSecret returns the Secret a create that answered pending made, for
+// a request sent again with its UID: the managed Secret of the name, read as
+// the person, if it has that UID and the person created it. Otherwise it
+// answers NotFound: the Secret was deleted since, and perhaps created again.
+func (h *Handler) createdSecret(ctx context.Context, k8s *K8sClient, project, name, user string, uid types.UID) (*corev1.Secret, error) {
+	secret, err := k8s.GetManagedSecret(ctx, project, name)
+	var notManaged *resolver.NotManagedError
+	switch {
+	case apierrors.IsNotFound(err), errors.As(err, &notManaged):
+	case err != nil:
+		return nil, err
+	case secret.UID == uid && secret.DeletionTimestamp == nil && secret.Annotations[h.k8s.Resolver.CreatorAnnotation()] == user:
+		return secret, nil
+	}
+	return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("%s of the create sent again was deleted", secretName(name)))
+}
+
+// ownSecret returns the managed Secret of a name, read as the person, if it
+// is the one the request would have created: the person created it (its
+// creator annotation is theirs, in annotations), and it holds the request's
+// data, description and URL. Otherwise, and if the person may not read it or
+// the console does not manage it, it returns exists, the AlreadyExists error
+// of the person's create.
+func (h *Handler) ownSecret(ctx context.Context, k8s *K8sClient, project, name string, annotations map[string]string, data map[string][]byte, exists error) (*corev1.Secret, error) {
+	secret, err := k8s.GetManagedSecret(ctx, project, name)
+	var notManaged *resolver.NotManagedError
+	switch {
+	case apierrors.IsNotFound(err), apierrors.IsForbidden(err), errors.As(err, &notManaged):
+		return nil, exists
+	case err != nil:
+		return nil, err
+	}
+	r := h.k8s.Resolver
+	for _, key := range []string{r.CreatorAnnotation(), r.DescriptionAnnotation(), r.URLAnnotation()} {
+		if secret.Annotations[key] != annotations[key] {
+			return nil, exists
+		}
+	}
+	if secret.DeletionTimestamp != nil || !maps.EqualFunc(secret.Data, data, bytes.Equal) {
+		return nil, exists
+	}
+	return secret, nil
+}
+
+// defaultGrantsAsPerson reads, as the person, the default sharing of the
+// project of a new Secret that the controller applies to it: none unless the
+// project's default-sharing-since time is before the Secret's creation, as
+// the controller's DefaultSharingReconciler decides.
+func (h *Handler) defaultGrantsAsPerson(ctx context.Context, cs kubernetes.Interface, secret *corev1.Secret) (users, roles []AnnotationGrant, err error) {
+	namespace, err := cs.CoreV1().Namespaces().Get(ctx, secret.Namespace, metav1.GetOptions{})
 	if err != nil {
 		return nil, nil, err
+	}
+	since, err := time.Parse(time.RFC3339, namespace.Annotations[h.k8s.Resolver.DefaultSharingSinceAnnotation()])
+	if err != nil || !secret.CreationTimestamp.After(since) {
+		return nil, nil, nil
 	}
 	users, err = parseGrants(namespace.Annotations, h.k8s.Resolver.DefaultShareUsersAnnotation())
 	if err != nil {
@@ -181,22 +267,22 @@ func (h *Handler) defaultGrantsAsPerson(ctx context.Context, cs kubernetes.Inter
 	return users, roles, err
 }
 
-// extraGrants returns the principals of the grants of a new Secret that are
-// neither the creator's own nor one of the project's default grants.
-func extraGrants(creator string, users, roles, defaultUsers, defaultRoles []AnnotationGrant) []string {
-	var extra []string
+// OtherGrants returns the principals of the grants of a create request
+// other than the creator's own user grant, which the controller's owner
+// binding of the creator holds: the grants an organization or project
+// cannot carry at create in the kubernetes mode, where sharing it is a
+// RoleBinding its owners write.
+func OtherGrants(creator string, users, roles []*consolev1.ShareGrant) []string {
+	var other []string
 	for _, g := range users {
-		if strings.EqualFold(g.Principal, creator) || containsGrant(defaultUsers, g) {
-			continue
+		if !strings.EqualFold(g.Principal, creator) {
+			other = append(other, g.Principal)
 		}
-		extra = append(extra, g.Principal)
 	}
 	for _, g := range roles {
-		if !containsGrant(defaultRoles, g) {
-			extra = append(extra, "role "+g.Principal)
-		}
+		other = append(other, "role "+g.Principal)
 	}
-	return extra
+	return other
 }
 
 // containsGrant reports whether grants hold g: the same principal, without

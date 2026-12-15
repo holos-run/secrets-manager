@@ -61,6 +61,24 @@ func (r *Resolver) DescriptionAnnotation() string { return r.metadataKey("descri
 // URLAnnotation stores the URL associated with a secret.
 func (r *Resolver) URLAnnotation() string { return r.metadataKey("url") }
 
+// CreatorAnnotation names the Kubernetes user who created an organization or
+// project Namespace, or a Secret, in the kubernetes authorization mode. The
+// admission policies check it equals the user creating the object; the
+// controller binds the creator of a Namespace its owner.
+func (r *Resolver) CreatorAnnotation() string { return r.metadataKey("creator") }
+
+// ExpiresAnnotation holds, on a RoleBinding, the RFC 3339 time the
+// controller deletes it at.
+func (r *Resolver) ExpiresAnnotation() string { return r.metadataKey("expires") }
+
+// DefaultSharingSinceAnnotation marks, on a project Namespace, the RFC 3339
+// time the controller first reconciled the project in the shadow or
+// kubernetes mode. The project's default sharing applies only to Secrets
+// created after it.
+func (r *Resolver) DefaultSharingSinceAnnotation() string {
+	return r.metadataKey("default-sharing-since")
+}
+
 // ShareUsersAnnotation stores per-user sharing grants.
 func (r *Resolver) ShareUsersAnnotation() string { return r.metadataKey("share-users") }
 

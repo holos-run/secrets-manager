@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
+	"github.com/holos-run/secrets-manager/console/secrets"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
@@ -75,8 +79,9 @@ func (h *Handler) listProjectsAsPerson(ctx context.Context, claims *rpc.Claims, 
 
 // The roles a Forbidden needs, as the person is told.
 const (
-	needViewer = "project viewer"
-	needOwner  = "project owner"
+	needViewer   = "project viewer"
+	needOwner    = "project owner"
+	needOrgOwner = "organization owner"
 )
 
 var (
@@ -85,10 +90,6 @@ var (
 	// does not write yet.
 	errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
 		errors.New("sharing a project from the console is not available in the kubernetes authorization mode yet: project owners grant access with RoleBindings"))
-	// errCreateUnavailable is the answer to a request to create a project in
-	// the kubernetes mode.
-	errCreateUnavailable = connect.NewError(connect.CodeUnimplemented,
-		errors.New("creating a project from the console is not available in the kubernetes authorization mode yet"))
 )
 
 func projectName(name string) string { return fmt.Sprintf("project %q", name) }
@@ -198,6 +199,106 @@ func (h *Handler) deleteProjectAsPerson(ctx context.Context, claims *rpc.Claims,
 	}
 	h.audit(ctx, slog.LevelInfo, "project deleted", "project_delete", claims, name, "")
 	return connect.NewResponse(&consolev1.DeleteProjectResponse{}), nil
+}
+
+// createProjectAsPerson creates the project Namespace as the person, with
+// its labels, the organization's among them, and the creator annotation, the
+// person's user name, as the Namespace admission policy requires. RBAC
+// decides who may: holders of create namespaces (holos-namespace-creator)
+// who own the organization, that is hold create projects.secrets.holos.run
+// in its Namespace (holos-org-owner). The request may name no grant but the
+// creator's own: sharing a project is a RoleBinding its owners write.
+//
+// The controller then binds the creator holos-project-owner. The console
+// waits for the person to hold the owner tier, up to the Authorizer's
+// CreateTimeout, and answers with the project pending if they do not. A
+// request sent again by the creator, for the same organization, display name
+// and description, finds the Namespace they created and answers the same
+// way, in place of AlreadyExists: the console's ServiceAccount lists the
+// Namespace, which the person cannot read until they are bound, and compares
+// its creator annotation to the person.
+func (h *Handler) createProjectAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.CreateProjectRequest) (*connect.Response[consolev1.CreateProjectResponse], error) {
+	if msg.Organization == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("organization is required"))
+	}
+	if other := secrets.OtherGrants(claims.Email, msg.UserGrants, msg.RoleGrants); len(other) > 0 {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
+			"sharing a new project with %s is not available in the kubernetes authorization mode yet: create it without them, then grant access with a RoleBinding as its owner",
+			strings.Join(other, ", ")))
+	}
+	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scope := h.scope(msg.Name)
+	user, err := authz.Username(ctx, cs)
+	if err != nil {
+		return nil, authz.KubeError(err, scope, projectName(msg.Name), needOrgOwner)
+	}
+	ns := h.k8s.projectNamespace(msg.Name, msg.DisplayName, msg.Description, msg.Organization)
+	ns.Annotations[h.k8s.Resolver.CreatorAnnotation()] = user
+	created, err := cs.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+	retried := apierrors.IsAlreadyExists(err)
+	if retried {
+		created, err = h.ownProject(ctx, msg.Name, ns, err)
+	}
+	if err != nil {
+		err = authz.KubeError(err, scope, projectName(msg.Name), needOrgOwner)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			h.audit(ctx, slog.LevelWarn, "project create denied", "project_create_denied", claims, msg.Name, msg.Organization)
+		}
+		return nil, err
+	}
+
+	owner, err := h.authz.Reviews.AwaitProjectOwner(ctx, cs, created.Name, h.authz.CreateTimeout())
+	if err != nil {
+		// The project exists: the person sees it pending, and a request
+		// sent again asks again.
+		slog.WarnContext(ctx, "waiting for the owner role of a new project",
+			slog.String("project", msg.Name), slog.Any("error", err))
+	}
+	logMsg, action := "project created", "project_create"
+	if retried {
+		logMsg, action = "project create retried", "project_create_retried"
+	}
+	role := rbac.RoleUnspecified
+	if owner {
+		role = rbac.RoleOwner
+	} else {
+		logMsg, action = logMsg+", owner role pending", action+"_pending"
+		// Until the controller binds the person, a list keeps no denial of
+		// the Namespace, so it lists it once they are bound.
+		h.authz.Reviews.Pending(ctx, created.Name)
+	}
+	h.audit(ctx, slog.LevelInfo, logMsg, action, claims, msg.Name, msg.Organization)
+	return connect.NewResponse(&consolev1.CreateProjectResponse{
+		Name:    msg.Name,
+		Project: h.buildProject(created, nil, nil, role),
+		Pending: !owner,
+	}), nil
+}
+
+// ownProject returns the project Namespace of a name if it is the one want,
+// the Namespace of the person's create, would have been: its creator,
+// organization, display name and description are want's, and it is not
+// being deleted. Otherwise it returns exists, the AlreadyExists error of the
+// person's create.
+func (h *Handler) ownProject(ctx context.Context, name string, want *corev1.Namespace, exists error) (*corev1.Namespace, error) {
+	ns, err := h.k8s.findProject(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	r := h.k8s.Resolver
+	if ns == nil || ns.DeletionTimestamp != nil ||
+		ns.Labels[r.OrganizationLabel()] != want.Labels[r.OrganizationLabel()] {
+		return nil, exists
+	}
+	for _, key := range []string{r.CreatorAnnotation(), r.DisplayNameAnnotation(), r.DescriptionAnnotation()} {
+		if ns.Annotations[key] != want.Annotations[key] {
+			return nil, exists
+		}
+	}
+	return ns, nil
 }
 
 // audit logs an action on a project in the kubernetes mode.

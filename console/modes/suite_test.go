@@ -144,6 +144,18 @@ func install(ctx context.Context) error {
 			}
 		}
 	}
+	// alice may create organizations and projects, as the distribution binds
+	// the creator roles to the people who may.
+	for _, role := range []string{"holos-namespace-creator", "holos-org-creator"} {
+		_, err := admin.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-" + role},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+			Subjects:   []rbacv1.Subject{userSubject(alice)},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return err
+		}
+	}
 	// The cluster's edit role, which envtest leaves empty: its rules are
 	// aggregated by the controller manager, which envtest does not run.
 	_, err = admin.RbacV1().ClusterRoles().Create(ctx, &rbacv1.ClusterRole{
@@ -298,9 +310,11 @@ func consoleClient() kubernetes.Interface {
 // kubernetes mode that it must not, and fails it. In that mode the
 // ServiceAccount only lists Namespaces, to find organizations and projects,
 // and never touches a Secret or writes anything; and it lists them only as
-// the first call of a request, as a list RPC does, or after a review as the
+// the first call of a request, as a list RPC does, after a review as the
 // person allowed them to delete a Namespace, as DeleteOrganization does
-// before it counts the organization's projects. Anything else would tell a
+// before it counts the organization's projects, or after the API server
+// told the person a Namespace they create already exists, as a create sent
+// again does to find the one they created. Anything else would tell a
 // person what the API server would not.
 type guard struct {
 	mu      sync.Mutex
@@ -332,12 +346,13 @@ func (g *guard) check(t *testing.T) {
 }
 
 // calls is what one request has called as the person so far: whether it
-// made any call, and whether a review allowed the person to delete a
-// Namespace.
+// made any call, and whether the person was told what may let the
+// ServiceAccount list Namespaces: that a review allowed them to delete a
+// Namespace, or that a Namespace they create already exists.
 type calls struct {
-	mu            sync.Mutex
-	made          bool
-	allowedDelete bool
+	mu        sync.Mutex
+	made      bool
+	mayListOn bool
 }
 
 type callsKey struct{}
@@ -350,21 +365,22 @@ func callsFromContext(ctx context.Context) *calls {
 func (c *calls) mayList() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.made || c.allowedDelete
+	return !c.made || c.mayListOn
 }
 
-func (c *calls) record(allowedDelete bool) {
+func (c *calls) record(mayList bool) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.made = true
-	c.allowedDelete = c.allowedDelete || allowedDelete
+	c.mayListOn = c.mayListOn || mayList
 }
 
 // recordPerson records the calls a person's client makes in its request's
-// calls, and whether a review it asked allowed deleting a Namespace.
+// calls, and whether a review it asked allowed deleting a Namespace, or a
+// Namespace it created already exists.
 func recordPerson(next http.RoundTripper) http.RoundTripper {
 	return roundTripper(func(r *http.Request) (*http.Response, error) {
 		resp, err := next.RoundTrip(r)
@@ -373,7 +389,7 @@ func recordPerson(next http.RoundTripper) http.RoundTripper {
 			calls.record(false)
 			return resp, err
 		}
-		allowedDelete := false
+		mayList := r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces" && resp.StatusCode == http.StatusConflict
 		if strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews") && resp.StatusCode == http.StatusCreated {
 			body, err := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
@@ -386,9 +402,9 @@ func recordPerson(next http.RoundTripper) http.RoundTripper {
 				return nil, fmt.Errorf("decoding a review: %w", err)
 			}
 			a := review.Spec.ResourceAttributes
-			allowedDelete = review.Status.Allowed && a != nil && a.Verb == "delete" && a.Resource == "namespaces"
+			mayList = review.Status.Allowed && a != nil && a.Verb == "delete" && a.Resource == "namespaces"
 		}
-		calls.record(allowedDelete)
+		calls.record(mayList)
 		return resp, nil
 	})
 }
@@ -427,7 +443,14 @@ type console struct {
 	guard *guard
 	// shadow asks RBAC beside each decision in the shadow mode.
 	shadow *authz.Shadow
+	// authorizer is the handlers' Authorizer, nil in the annotations mode.
+	authorizer *authz.Authorizer
 }
+
+// testCreateWait is how long a create waits for the controller in the
+// tests, which mostly run without one: a create that waits answers pending
+// after it.
+const testCreateWait = 300 * time.Millisecond
 
 // newConsole builds the handlers as console.Server does, in mode.
 func newConsole(t *testing.T, mode authz.Mode) *console {
@@ -444,7 +467,11 @@ func newConsoleWith(t *testing.T, mode authz.Mode, clients kubeclient.Factory) *
 	if mode != authz.ModeAnnotations {
 		reviews := authz.NewReviewer()
 		c.shadow = authz.NewShadow(reviews)
-		a = &authz.Authorizer{Modes: authz.StaticModes(mode), Clients: clients, Reviews: reviews, Shadow: c.shadow}
+		a = &authz.Authorizer{
+			Modes: authz.StaticModes(mode), Clients: clients, Reviews: reviews, Shadow: c.shadow,
+			SubjectPrefix: "oidc:", CreateWait: testCreateWait,
+		}
+		c.authorizer = a
 		t.Cleanup(c.shadow.Wait)
 	}
 	if mode == authz.ModeKubernetes {

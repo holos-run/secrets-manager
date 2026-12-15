@@ -19,6 +19,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 vi.mock('@/queries/secrets', () => ({
   useListSecrets: vi.fn(),
   useCreateSecret: vi.fn(),
+  useRetryCreateSecret: vi.fn(),
   useDeleteSecret: vi.fn(),
 }))
 

@@ -1,7 +1,10 @@
-import { useMutation, useQuery } from '@connectrpc/connect-query'
+import { Code, ConnectError } from '@connectrpc/connect'
+import { callUnaryMethod, useMutation, useQuery, useTransport } from '@connectrpc/connect-query'
 import { useQueryClient } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
 import { ProjectService } from '@/gen/holos/console/v1/projects_pb.js'
+import { Role } from '@/gen/holos/console/v1/rbac_pb.js'
 import { useAuth } from '@/lib/auth'
 import { keys } from './keys'
 
@@ -36,6 +39,29 @@ export function useCreateProject() {
       await queryClient.invalidateQueries({ queryKey: keys.projects.list(organization).key })
     },
   })
+}
+
+/**
+ * useCheckProjectOwner returns a function that reads a project once, past the
+ * query cache, and reports whether the person holds its owner role, as a
+ * dialog does while a create of it is pending. A read the person is denied
+ * is false: the controller has not bound them yet. Once it is true the
+ * project lists are read again, to list it.
+ */
+export function useCheckProjectOwner() {
+  const transport = useTransport()
+  const queryClient = useQueryClient()
+  return useCallback(async (name: string, signal: AbortSignal) => {
+    try {
+      const response = await callUnaryMethod(transport, ProjectService.method.getProject, { name }, { signal })
+      if (response.project?.userRole !== Role.OWNER) return false
+    } catch (err) {
+      if (!signal.aborted && ConnectError.from(err).code === Code.PermissionDenied) return false
+      throw err
+    }
+    await queryClient.invalidateQueries({ queryKey: keys.projects.lists().key })
+    return true
+  }, [transport, queryClient])
 }
 
 export function useUpdateProject() {

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
@@ -91,8 +92,8 @@ func TestConvert(t *testing.T) {
 	earlier := now.Add(-time.Hour)
 	expiresLater := later.Format(time.RFC3339)
 	c := &Converter{Config: testConfig}
-	dbViewer := controller.SecretRoleName("db", controller.SecretViewer)
-	dbEditor := controller.SecretRoleName("db", controller.SecretEditor)
+	dbViewer := bindings.SecretRoleName("db", bindings.SecretViewer)
+	dbEditor := bindings.SecretRoleName("db", bindings.SecretEditor)
 
 	for name, tc := range map[string]struct {
 		resourceType string
@@ -320,11 +321,11 @@ func TestConvertObjects(t *testing.T) {
 			t.Fatalf("want one binding, got %d", len(objs.RoleBindings))
 		}
 		rb := objs.RoleBindings[0]
-		want := controller.SecretOwnerReference(&s, false)
+		want := bindings.SecretOwnerReference(s.Name, s.UID, false)
 		if len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != want.UID || *rb.OwnerReferences[0].BlockOwnerDeletion {
 			t.Errorf("want the binding owned by the Secret, not blocking its deletion, got %+v", rb.OwnerReferences)
 		}
-		if rb.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: controller.SecretRoleName("db", controller.SecretViewer)}) {
+		if rb.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName("db", bindings.SecretViewer)}) {
 			t.Errorf("want the viewer Role of db, got %+v", rb.RoleRef)
 		}
 	})

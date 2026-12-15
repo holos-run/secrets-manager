@@ -11,7 +11,10 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { useCreateOrganization } from '@/queries/organizations'
+import { FinishingSetup } from '@/components/finishing-setup'
+import { useDialogSignal } from '@/hooks/use-dialog-signal'
+import { useCheckOrganizationOwner, useCreateOrganization } from '@/queries/organizations'
+import { untilSettled } from '@/lib/finish-setup'
 import { toSlug } from '@/lib/slug'
 import { toast } from 'sonner'
 
@@ -27,8 +30,12 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
   const [nameEdited, setNameEdited] = useState(false)
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [finishing, setFinishing] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const { mutateAsync, isPending } = useCreateOrganization()
+  const checkOwner = useCheckOrganizationOwner()
+  const dialogSignal = useDialogSignal(open)
 
   const handleDisplayNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value
@@ -51,8 +58,21 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    setNotice(null)
+    const signal = dialogSignal()
     try {
       const response = await mutateAsync({ name, displayName, description })
+      if (signal.aborted) return
+      if (response.pending) {
+        // Created, but the controller has not made the creator its owner
+        // yet: read it until they are, while the dialog is open.
+        setFinishing(true)
+        const result = await untilSettled(() => checkOwner(response.name, signal), (owner) => owner, signal)
+        if (!result.settled) {
+          setNotice('The organization was created, but setup is taking longer than expected. It will be listed once your owner access is ready.')
+          return
+        }
+      }
       setName('')
       setDisplayName('')
       setDescription('')
@@ -61,9 +81,12 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
       toast.success('Organization created')
       onOpenChange(false)
     } catch (err) {
+      if (signal.aborted) return
       const message = err instanceof Error ? err.message : 'Failed to create organization'
       setError(message)
       toast.error(message)
+    } finally {
+      setFinishing(false)
     }
   }
 
@@ -78,6 +101,14 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
             {error && (
               <Alert variant="destructive">
                 <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            {finishing && (
+              <FinishingSetup>The organization was created. Waiting for your owner access to it.</FinishingSetup>
+            )}
+            {notice && (
+              <Alert>
+                <AlertDescription>{notice}</AlertDescription>
               </Alert>
             )}
             <div className="flex flex-col gap-1">
@@ -128,8 +159,8 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isPending || !name}>
-              {isPending ? 'Creating…' : 'Create'}
+            <Button type="submit" disabled={isPending || finishing || !name}>
+              {finishing ? 'Finishing setup…' : isPending ? 'Creating…' : 'Create'}
             </Button>
           </DialogFooter>
         </form>

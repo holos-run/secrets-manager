@@ -247,3 +247,52 @@ func TestReviewerCache(t *testing.T) {
 		}
 	})
 }
+
+// TestReviewerPending asserts that a Reviewer keeps no denial of a question
+// in a Namespace the person created and is not yet bound in, drops the
+// denials it kept, and keeps them again once PendingTTL passes.
+func TestReviewerPending(t *testing.T) {
+	const ns = "holos-org-new"
+	bound := false
+	cs, asked := reviewer(func(a authorizationv1.ResourceAttributes) bool { return bound })
+	clock := clocktesting.NewFakeClock(time.Now())
+	r := newReviewer(cache.NewLRUExpireCacheWithClock(reviewCacheSize, clock))
+	alice := withToken("example-token-alice")
+	member := Organization("get", ns)
+
+	allowed := func(want bool) {
+		t.Helper()
+		got, err := r.Allowed(alice, cs, member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("Allowed = %v, want %v", got, want)
+		}
+	}
+
+	allowed(false) // a list before the create answers pending keeps it
+	r.Pending(alice, ns)
+	allowed(false)
+	allowed(false)
+	if n := len(*asked); n != 3 {
+		t.Errorf("asked %d reviews, want the kept denial dropped and none kept while pending", n)
+	}
+	bound = true
+	allowed(true)
+
+	// Past PendingTTL a denial is kept again.
+	bound = false
+	r.Pending(alice, "holos-org-other")
+	clock.Step(PendingTTL + time.Second)
+	before := len(*asked)
+	other := Organization("get", "holos-org-other")
+	for range 2 {
+		if _, err := r.Allowed(alice, cs, other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(*asked) - before; n != 1 {
+		t.Errorf("asked %d reviews past PendingTTL, want the denial kept", n)
+	}
+}

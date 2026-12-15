@@ -70,6 +70,17 @@ var decisions = []decision{
 		annotations: connect.CodePermissionDenied, kubernetes: 0,
 		shadow: unexpectedMore,
 	},
+	{name: "organization creator creates an organization", person: alice, call: createOrganization},
+	{
+		name: "anyone creates an organization", person: gina, call: createOrganization,
+		annotations: 0, kubernetes: connect.CodePermissionDenied,
+		shadow: expectedLess,
+	},
+	{name: "organization owner creates a project", person: alice, call: createProject},
+	{
+		name: "organization editor creates a project", person: bob, call: createProject,
+		annotations: connect.CodePermissionDenied, kubernetes: connect.CodePermissionDenied,
+	},
 	{name: "project editor updates a Secret", person: bob, call: updateSecret("db")},
 	{name: "secret owner updates it", person: dave, call: updateSecret("db")},
 	{
@@ -185,6 +196,21 @@ func createSecret(creator string) func(context.Context, *console, *fixture) erro
 		}))
 		return err
 	}
+}
+
+// createOrganization creates an organization, as the console's dialog does.
+// In the kubernetes mode, with no controller to bind its creator, it is
+// pending, which is no error.
+func createOrganization(ctx context.Context, c *console, _ *fixture) error {
+	_, err := c.organizations.CreateOrganization(ctx, connect.NewRequest(&consolev1.CreateOrganizationRequest{Name: uniqueName("o")}))
+	return err
+}
+
+// createProject creates a project in the fixture's organization, as the
+// console's dialog does.
+func createProject(ctx context.Context, c *console, f *fixture) error {
+	_, err := c.projects.CreateProject(ctx, connect.NewRequest(&consolev1.CreateProjectRequest{Name: uniqueName("p"), Organization: f.org}))
+	return err
 }
 
 func updateSecret(name string) func(context.Context, *console, *fixture) error {

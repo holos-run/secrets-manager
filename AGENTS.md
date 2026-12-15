@@ -149,6 +149,7 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
   - `rpc/` - ConnectRPC handler implementations and auth interceptor
   - `oidc/` - Embedded Dex OIDC provider
   - `authz/` - Authorization modes (`annotations`, `shadow`, `kubernetes`): the mode marker and the `--authorization-mode` ceiling, SelfSubjectAccessReviews as the person (membership and role tiers, answers kept 30 seconds per ID token by `authz.Reviewer`), the shadow comparison and its metrics, and the mapping of Kubernetes API errors to Connect errors. See `docs/authorization-modes.md`
+  - `bindings/` - Names, subjects and owner references of per-secret RoleBindings, shared by the console, `controller/` and `migrate/`, and `bindings.Write`, which creates a RoleBinding and accepts an identical one, of the same expiry, that already exists
   - `kubeclient/` - The person's Kubernetes clients in the shadow and kubernetes modes: a `rest.Config` per verified ID token against the holos-authenticator Backend, cached until the token expires (at most 10,000 clients, least recently used dropped)
   - `modes/` - Envtest tests (no non-test code) that run the organization, project and secret handlers in all three modes against `config/rbac`, `config/deploy` and `config/policy`
   - `organizations/` - OrganizationService with K8s Namespace backend and annotation-based grants; `kubernetes.go` is the kubernetes mode, `shadow.go` the shadow comparison
@@ -212,7 +213,7 @@ The console authorizes in one of three modes (`console/authz`, `docs/authorizati
 
 - `annotations` (default): the share annotations below decide, and the console acts as its own ServiceAccount. Existing installs keep this behaviour, except that `CreateSecret` is allowed by the caller's project role alone (editor or owner): the grants a request names become the new Secret's share annotations and never authorize the create.
 - `shadow`: the share annotations decide; beside each decision the console asks RBAC with a SelfSubjectAccessReview as the person and counts `secrets_manager_authz_disagreements_total{rpc,direction,expected}` and `secrets_manager_authz_shadow_errors_total{rpc}`. A shadow failure never changes a decision.
-- `kubernetes`: every Secret and Namespace call runs as the person and the API server decides; the console's own checks are skipped. Organizations and projects are listed by the ServiceAccount and filtered by membership reviews as the person. Sharing RPCs return `FailedPrecondition` and creating organizations or projects `Unimplemented` until the console writes RoleBindings and creates as the person.
+- `kubernetes`: every Secret and Namespace call runs as the person and the API server decides; the console's own checks are skipped. Organizations and projects are listed by the ServiceAccount and filtered by membership reviews as the person. Creating an organization, project or Secret runs as the person (with the `holos.run/creator` annotation); the controller then binds the creator owner or makes the per-secret Roles, and the create waits up to 5 seconds (`authz.CreateWait`) for it, else answers `pending`, and the same request sent again by its creator answers again rather than `AlreadyExists`. A new Secret's grants become per-secret RoleBindings written as the person (`console/bindings`, subjects `--subject-prefix` + lowercased email or role, owner maps to editor), each with its own result; a grant the person may not give fails alone. Sharing RPCs return `FailedPrecondition`, and grants other than the creator's own on a new organization or project too, until the console writes those RoleBindings.
 
 In the annotations and shadow modes, a three-tier access control model is evaluated in order (highest role wins):
 
@@ -232,7 +233,7 @@ Namespace prefix scheme (three-part naming: `{namespace-prefix}{type-prefix}{nam
 
 The `--namespace-prefix` flag (default `"holos-"`) prefixes all console-managed namespace names, enabling multi-instance isolation in the same cluster (e.g., `prod-org-acme`, `ci-prj-api`).
 
-Organization creation is controlled by `--disable-org-creation`, `--org-creator-users`, and `--org-creator-roles` CLI flags. By default all authenticated principals can create organizations (implicit grant). Setting `--disable-org-creation` disables this implicit grant; explicit `--org-creator-users` and `--org-creator-roles` lists are still honored.
+In the annotations and shadow modes, organization creation is controlled by `--disable-org-creation`, `--org-creator-users`, and `--org-creator-roles` CLI flags; in the kubernetes mode they do not apply, and the bindings of `holos-org-creator` and `holos-namespace-creator` decide. By default all authenticated principals can create organizations (implicit grant). Setting `--disable-org-creation` disables this implicit grant; explicit `--org-creator-users` and `--org-creator-roles` lists are still honored.
 
 The `--roles-claim` flag (default `"groups"`) configures which OIDC token claim is used to extract role memberships. This allows integration with identity providers that use non-standard claim names (e.g., `realm_roles`).
 

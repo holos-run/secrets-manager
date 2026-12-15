@@ -6,6 +6,7 @@ import React from 'react'
 vi.mock('@/queries/organizations', () => ({
   useListOrganizations: vi.fn(),
   useCreateOrganization: vi.fn(),
+  useCheckOrganizationOwner: vi.fn(),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -50,12 +51,14 @@ vi.mock('@/components/ui/alert', () => ({
   AlertDescription: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
 }))
 
-import { useCreateOrganization } from '@/queries/organizations'
+import { useCheckOrganizationOwner, useCreateOrganization } from '@/queries/organizations'
+import { finishSetup } from '@/lib/finish-setup'
 import { CreateOrgDialog } from './create-org-dialog'
 import { toast } from 'sonner'
 
 describe('CreateOrgDialog', () => {
   const mockMutateAsync = vi.fn()
+  const checkOwner = vi.fn()
   const onOpenChange = vi.fn()
 
   beforeEach(() => {
@@ -64,6 +67,7 @@ describe('CreateOrgDialog', () => {
       mutateAsync: mockMutateAsync,
       isPending: false,
     })
+    ;(useCheckOrganizationOwner as Mock).mockReturnValue(checkOwner)
   })
 
   it('renders displayName, name, and description fields when open', () => {
@@ -162,6 +166,78 @@ describe('CreateOrgDialog', () => {
 
     await waitFor(() => {
       expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    })
+  })
+
+  describe('when the create is pending', () => {
+    const saved = { ...finishSetup }
+    beforeEach(() => {
+      finishSetup.intervalMs = 0
+      finishSetup.attempts = 3
+    })
+    afterEach(() => Object.assign(finishSetup, saved))
+
+    it('shows finishing setup and reads the organization until its owner role is there', async () => {
+      let finish: (value: boolean) => void = () => {}
+      mockMutateAsync.mockResolvedValueOnce({ name: 'new-org', pending: true })
+      checkOwner.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const onCreated = vi.fn()
+      render(<CreateOrgDialog open={true} onOpenChange={onOpenChange} onCreated={onCreated} />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my organization/i), { target: { value: 'New Org' } })
+      fireEvent.submit(screen.getByRole('form'))
+
+      expect(await screen.findByText('Finishing setup…', { selector: 'p' })).toBeDefined()
+      expect(screen.getByRole('button', { name: 'Finishing setup…' })).toHaveProperty('disabled', true)
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveProperty('disabled', false)
+      expect(onCreated).not.toHaveBeenCalled()
+
+      finish(true)
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(onCreated).toHaveBeenCalledWith('new-org')
+      expect(toast.success).toHaveBeenCalledWith('Organization created')
+      expect(mockMutateAsync).toHaveBeenCalledTimes(1)
+      expect(checkOwner).toHaveBeenCalledWith('new-org', expect.any(AbortSignal))
+    })
+
+    it('stays open with a notice when setup does not finish', async () => {
+      mockMutateAsync.mockResolvedValue({ name: 'new-org', pending: true })
+      checkOwner.mockResolvedValue(false)
+      const onCreated = vi.fn()
+      render(<CreateOrgDialog open={true} onOpenChange={onOpenChange} onCreated={onCreated} />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my organization/i), { target: { value: 'New Org' } })
+      fireEvent.submit(screen.getByRole('form'))
+
+      expect(await screen.findByText(/setup is taking longer than expected/i)).toBeDefined()
+      expect(mockMutateAsync).toHaveBeenCalledTimes(1)
+      expect(checkOwner).toHaveBeenCalledTimes(3)
+      expect(onCreated).not.toHaveBeenCalled()
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+      expect(screen.queryByText('Finishing setup…', { selector: 'p' })).toBeNull()
+    })
+
+    it('stops reading the organization once the dialog closes', async () => {
+      let finish: (value: boolean) => void = () => {}
+      mockMutateAsync.mockResolvedValueOnce({ name: 'new-org', pending: true })
+      checkOwner.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const onCreated = vi.fn()
+      const { rerender } = render(<CreateOrgDialog open={true} onOpenChange={onOpenChange} onCreated={onCreated} />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my organization/i), { target: { value: 'New Org' } })
+      fireEvent.submit(screen.getByRole('form'))
+      await waitFor(() => expect(checkOwner).toHaveBeenCalledTimes(1))
+      const signal: AbortSignal = checkOwner.mock.calls[0][1]
+
+      rerender(<CreateOrgDialog open={false} onOpenChange={onOpenChange} onCreated={onCreated} />)
+      expect(signal.aborted).toBe(true)
+      finish(true)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      expect(checkOwner).toHaveBeenCalledTimes(1)
+      expect(onCreated).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.error).not.toHaveBeenCalled()
     })
   })
 })

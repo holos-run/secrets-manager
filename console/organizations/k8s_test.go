@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/holos-run/secrets-manager/console/resolver"
-	"github.com/holos-run/secrets-manager/console/secrets"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/holos-run/secrets-manager/console/resolver"
+	"github.com/holos-run/secrets-manager/console/secrets"
 )
 
 func testResolver() *resolver.Resolver {

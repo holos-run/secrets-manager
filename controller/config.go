@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -11,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
@@ -21,7 +21,7 @@ const (
 
 	// DefaultSubjectPrefix starts the name of every person the authenticator
 	// maps, as the subjectPrefix of the policy param does.
-	DefaultSubjectPrefix = "oidc:"
+	DefaultSubjectPrefix = bindings.DefaultSubjectPrefix
 
 	// Name is the name the controller writes Events and holds its Lease as.
 	Name = "secrets-manager-controller"
@@ -67,7 +67,7 @@ func (c *Config) key(name string) string {
 
 // CreatorAnnotation names the user who created a Namespace, a Secret or a
 // ScheduledGrant. The admission policies check it equals the request's user.
-func (c *Config) CreatorAnnotation() string { return c.key("creator") }
+func (c *Config) CreatorAnnotation() string { return c.Resolver.CreatorAnnotation() }
 
 // CreatorGroupsAnnotation holds the groups of the creator of a Namespace or
 // ScheduledGrant, as a compact JSON list.
@@ -83,7 +83,7 @@ func (c *Config) SourceAnnotation() string { return c.key("source") }
 
 // ExpiresAnnotation holds, on a RoleBinding, the RFC 3339 time the
 // controller deletes it at.
-func (c *Config) ExpiresAnnotation() string { return c.key("expires") }
+func (c *Config) ExpiresAnnotation() string { return c.Resolver.ExpiresAnnotation() }
 
 // SecretAnnotation names, on a per-secret Role, the Secret the Role grants
 // access to. A label value holds only 63 characters, a Secret name 253.
@@ -101,7 +101,9 @@ func (c *Config) DefaultSharingAnnotation() string { return c.key("default-shari
 // time the controller first reconciled the project in the shadow or
 // kubernetes mode. The project's default sharing applies only to Secrets
 // created after it.
-func (c *Config) DefaultSharingSinceAnnotation() string { return c.key("default-sharing-since") }
+func (c *Config) DefaultSharingSinceAnnotation() string {
+	return c.Resolver.DefaultSharingSinceAnnotation()
+}
 
 // ModeAnnotation is the authorization mode marker on the policy param.
 func (c *Config) ModeAnnotation() string { return c.key("authorization-mode") }
@@ -171,7 +173,7 @@ func (c *Config) namespaceType(ctx context.Context, r client.Reader, name string
 // groups of people, of the authenticator, which the admission policies let
 // people name.
 func (c *Config) IsPerson(user string) bool {
-	return strings.HasPrefix(user, c.SubjectPrefix) && !strings.HasPrefix(user, "system:")
+	return bindings.IsPerson(c.SubjectPrefix, user)
 }
 
 // holosClusterRoles are the ClusterRoles the controller binds, as the
@@ -195,7 +197,7 @@ func isHolosRole(ref rbacv1.RoleRef) bool {
 	case "ClusterRole":
 		return slices.Contains(holosClusterRoles, ref.Name)
 	case "Role":
-		return secretRoleNamePattern.MatchString(ref.Name)
+		return bindings.SecretRoleNamePattern.MatchString(ref.Name)
 	}
 	return false
 }

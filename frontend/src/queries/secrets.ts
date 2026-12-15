@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@connectrpc/connect-query'
+import { callUnaryMethod, useMutation, useQuery, useTransport } from '@connectrpc/connect-query'
 import { useQueryClient } from '@tanstack/react-query'
 import type {
   QueryClient,
@@ -116,6 +116,30 @@ export function useGetSecretRaw(project: string, name: string, enabled = true) {
       enabled: enabled && isAuthenticated && !!project && !!name,
       select: (response) => response.raw,
     },
+  )
+}
+
+/** The grants of a create of a secret that answered pending, sent again. */
+export type RetryCreateSecretParams = {
+  name: string
+  retryUid: string
+  userGrants: GrantInput[]
+  roleGrants: GrantInput[]
+}
+
+/**
+ * useRetryCreateSecret returns a function that sends again a create of a
+ * secret of the project that answered pending, by the secret's UID, as a
+ * dialog does while its grants are pending. It never creates the secret
+ * again: it writes the grants still pending, and answers NotFound once the
+ * secret is deleted.
+ */
+export function useRetryCreateSecret(project: string) {
+  const transport = useTransport()
+  return useCallback(
+    (params: RetryCreateSecretParams, signal: AbortSignal) =>
+      callUnaryMethod(transport, SecretsService.method.createSecret, addProject(params, project), { signal }),
+    [transport, project],
   )
 }
 

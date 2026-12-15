@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
 )
@@ -104,8 +105,8 @@ func TestDryRun(t *testing.T) {
 		"# unchanged RoleBinding " + orgNS.Name + "/migration-holos-org-owner-",
 		"# delete RoleBinding " + orgNS.Name + "/migration-holos-org-viewer-",
 		"# create RoleBinding " + orgNS.Name + "/migration-holos-org-editor-",
-		"# create Role " + prj.Name + "/" + controller.SecretRoleName("db", controller.SecretViewer),
-		"# create RoleBinding " + prj.Name + "/migration-" + controller.SecretRoleName("db", controller.SecretEditor),
+		"# create Role " + prj.Name + "/" + bindings.SecretRoleName("db", bindings.SecretViewer),
+		"# create RoleBinding " + prj.Name + "/migration-" + bindings.SecretRoleName("db", bindings.SecretEditor),
 		"name: oidc:erin@example.com",
 		"narrowed carol@example.com owner: editor of the Secret",
 		"skipped dave@example.com viewer: expired",

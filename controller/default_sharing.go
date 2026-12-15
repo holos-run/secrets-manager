@@ -2,8 +2,8 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/projects"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
@@ -31,9 +32,11 @@ import (
 // project's owners chose the default sharing, and their change of the
 // default sharing annotations is in the audit log.
 //
-// A user grant binds the User of the subject prefix and the principal, and a
-// role grant the Group of the subject prefix and the principal, as the
-// authenticator names people and their groups. A viewer grant binds the
+// A user grant binds the User of the subject prefix and the lowercased
+// principal, and a role grant the Group of the subject prefix and the
+// lowercased principal, as the authenticator names people and their groups
+// (bindings.Subject), and as the console names the subject of a person's
+// grant of a new Secret, so a grant of both is one RoleBinding. A viewer grant binds the
 // viewer Role, and an editor or owner grant the editor Role: a per-secret
 // Role grants at most get, update and patch of the Secret, and deleting or
 // sharing a Secret is for the project's owners. A grant that has expired is
@@ -46,7 +49,10 @@ import (
 // was applied to, once every RoleBinding of it is written. A RoleBinding of
 // the name to write that is already there and is not the Secret's, of the
 // same role and subject, such as one written for an earlier Secret of the
-// same name, it deletes and writes again. A RoleBinding an owner deletes later is not written again,
+// same name, it deletes and writes again. One of the Secret that binds the
+// same role to the same subject with another expiry, which a person wrote
+// when they created the Secret, it leaves as it is, with a warning Event: the
+// person's grant stands. A RoleBinding an owner deletes later is not written again,
 // and a Secret created again under the same name gets the default sharing of
 // the project anew.
 //
@@ -92,7 +98,7 @@ func (r *DefaultSharingReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// written it for this Secret there is nothing to do; its change requeues
 	// the Secret.
 	var role rbacv1.Role
-	key := client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName(secret.Name, SecretViewer)}
+	key := client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName(secret.Name, bindings.SecretViewer)}
 	if err := r.Client.Get(ctx, key, &role); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -173,7 +179,7 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 		{rbacv1.GroupKind, secrets.DeduplicateGrants(roles)},
 	} {
 		for _, g := range set.grants {
-			tier := secretTier(g.Role)
+			tier := bindings.SecretTier(g.Role)
 			switch {
 			case tier == "":
 				r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidDefaultSharing", "DefaultSharing",
@@ -187,17 +193,22 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 				continue
 			}
 
-			subject := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: set.kind, Name: r.SubjectPrefix + g.Principal}
-			role := SecretRoleName(secret.Name, tier)
+			subject, err := bindings.Subject(r.SubjectPrefix, set.kind, g.Principal)
+			if err != nil {
+				r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidDefaultSharing", "DefaultSharing",
+					"default grant to %q not applied to Secret %s: %v", g.Principal, secret.Name, err)
+				continue
+			}
+			role := bindings.SecretRoleName(secret.Name, tier)
 			rb := &rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: secret.Namespace,
-					Name:      secretBindingName(role, subject),
+					Name:      bindings.SecretBindingName(role, subject),
 					Annotations: map[string]string{
 						r.GrantedByAnnotation(): r.ControllerUser,
 						r.SourceAnnotation():    SourceDefaultSharing,
 					},
-					OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(secret, false)},
+					OwnerReferences: []metav1.OwnerReference{bindings.SecretOwnerReference(secret.Name, secret.UID, false)},
 				},
 				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
 				Subjects: []rbacv1.Subject{subject},
@@ -205,10 +216,21 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 			if g.Exp != nil {
 				rb.Annotations[r.ExpiresAnnotation()] = time.Unix(*g.Exp, 0).UTC().Format(time.RFC3339)
 			}
-			if err := createBinding(ctx, r.Client, r.APIReader, rb, func(rb *rbacv1.RoleBinding) bool {
+			err = createBinding(ctx, r.Client, r.APIReader, rb, r.ExpiresAnnotation(), func(rb *rbacv1.RoleBinding) bool {
 				owner := secretOwner(rb.OwnerReferences, secret.Name)
 				return owner != nil && owner.UID == secret.UID
-			}); err != nil {
+			})
+			if errors.Is(err, errOtherExpiry) {
+				// A person granted the role to the subject with another
+				// expiry: their grant stands.
+				logger.Info("not applying a default grant: a person's grant of the role to the subject has another expiry",
+					"namespace", rb.Namespace, "rolebinding", rb.Name, "role", role, "subject", subject.Name)
+				r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "DefaultSharingNotApplied", "DefaultSharing",
+					"default grant of %s to %s not applied to Secret %s: RoleBinding %s binds it with another expiry",
+					tier, subject.Name, secret.Name, rb.Name)
+				continue
+			}
+			if err != nil {
 				return fmt.Errorf("writing default grant of %s to %s %s: %w", role, subject.Kind, subject.Name, err)
 			}
 			logger.Info("applied default sharing", "namespace", rb.Namespace, "rolebinding", rb.Name,
@@ -216,18 +238,6 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 		}
 	}
 	return nil
-}
-
-// secretTier returns the per-secret Role tier of a console role name.
-func secretTier(role string) string {
-	switch strings.ToLower(role) {
-	case "viewer":
-		return SecretViewer
-	case "editor", "owner":
-		return SecretEditor
-	default:
-		return ""
-	}
 }
 
 // DefaultSharingSinceReconciler stamps each project Namespace, once, with the

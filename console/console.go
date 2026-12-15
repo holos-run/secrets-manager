@@ -37,6 +37,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/kubeclient"
 	"github.com/holos-run/secrets-manager/console/oidc"
 	"github.com/holos-run/secrets-manager/console/organizations"
@@ -159,6 +160,12 @@ type Config struct {
 	// spec.oidc.requireEmailVerified, which refuses such a token on every
 	// call made with it. It has no effect in the other modes.
 	RequireEmailVerified bool
+
+	// SubjectPrefix starts the Kubernetes user and group names of people, the
+	// subjectPrefix of the policy param. In the kubernetes mode a grant the
+	// console writes binds the User or Group of the prefix and the
+	// lowercased email or role. Default: "oidc:".
+	SubjectPrefix string
 }
 
 // DefaultPolicyParam is the policy param ConfigMap of config/policy, as the
@@ -209,7 +216,11 @@ func (s *Server) authorizer(ctx context.Context, cs kubernetes.Interface) (*auth
 		slog.String("backend", s.cfg.KubernetesBackendURL),
 	)
 	reviews := authz.NewReviewer()
-	return &authz.Authorizer{Modes: modes, Clients: clients, Reviews: reviews, Shadow: authz.NewShadow(reviews)}, nil
+	prefix := s.cfg.SubjectPrefix
+	if prefix == "" {
+		prefix = bindings.DefaultSubjectPrefix
+	}
+	return &authz.Authorizer{Modes: modes, Clients: clients, Reviews: reviews, Shadow: authz.NewShadow(reviews), SubjectPrefix: prefix}, nil
 }
 
 // requireVerifiedEmail returns when the auth interceptor refuses an ID token

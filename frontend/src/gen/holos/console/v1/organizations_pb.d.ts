@@ -190,7 +190,7 @@ export declare type CreateOrganizationRequest = Message<"holos.console.v1.Create
 export declare const CreateOrganizationRequestSchema: GenMessage<CreateOrganizationRequest>;
 
 /**
- * CreateOrganizationResponse contains the name of the created organization.
+ * CreateOrganizationResponse contains the created organization.
  *
  * @generated from message holos.console.v1.CreateOrganizationResponse
  */
@@ -201,6 +201,25 @@ export declare type CreateOrganizationResponse = Message<"holos.console.v1.Creat
    * @generated from field: string name = 1;
    */
   name: string;
+
+  /**
+   * organization is the created organization. Its user_role is the
+   * creator's role in it, unspecified while pending.
+   *
+   * @generated from field: holos.console.v1.Organization organization = 2;
+   */
+  organization?: Organization | undefined;
+
+  /**
+   * pending is true when the organization was created but its creator does
+   * not hold its owner role yet. In the kubernetes authorization mode the
+   * controller binds the creator owner, and the console waits a few seconds
+   * for it. Sending the same request again as its creator returns the
+   * organization again, not AlreadyExists, pending or not.
+   *
+   * @generated from field: bool pending = 3;
+   */
+  pending: boolean;
 };
 
 /**

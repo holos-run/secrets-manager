@@ -1,21 +1,19 @@
 package migrate
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
@@ -207,15 +205,15 @@ func (cv *conversion) grant(t target, key, kind string, g secrets.AnnotationGran
 		finding(Changed, "holos-project-%s grants get, list and watch of every Secret in the project, which "+
 			"return their data; the annotation grant gave a Secret's data only with a grant on the Secret", role)
 	default:
-		tier := controller.SecretViewer
-		if role != controller.SecretViewer {
-			tier = controller.SecretEditor
+		tier := bindings.SecretViewer
+		if role != bindings.SecretViewer {
+			tier = bindings.SecretEditor
 		}
 		if role == "owner" {
 			finding(Narrowed, "editor of the Secret: get, update and patch; deleting and sharing a Secret "+
 				"are for the project's owners")
 		}
-		ref = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: controller.SecretRoleName(t.secret.Name, tier)}
+		ref = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName(t.secret.Name, tier)}
 	}
 	if subject.Name != cv.SubjectPrefix+g.Principal {
 		finding(Changed, "lowercased to %s: Kubernetes compares user and group names exactly", subject.Name)
@@ -238,18 +236,11 @@ func (cv *conversion) grant(t target, key, kind string, g secrets.AnnotationGran
 
 // subject returns the subject of a principal, or why it has none.
 func (cv *conversion) subject(kind, principal string) (rbacv1.Subject, string) {
-	switch {
-	case principal == "":
-		return rbacv1.Subject{}, "empty principal"
-	case strings.ContainsFunc(principal, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
-		return rbacv1.Subject{}, "white space or a control character in the principal, which no person's name has"
+	subject, err := bindings.Subject(cv.SubjectPrefix, kind, principal)
+	if err != nil {
+		return rbacv1.Subject{}, err.Error()
 	}
-	name := cv.SubjectPrefix + strings.ToLower(principal)
-	if !cv.IsPerson(name) {
-		return rbacv1.Subject{}, fmt.Sprintf("%s is not a person's name, which starts with %q and not with system:",
-			name, cv.SubjectPrefix)
-	}
-	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: kind, Name: name}, ""
+	return subject, ""
 }
 
 func (cv *conversion) binding(t target, ref rbacv1.RoleRef, subject rbacv1.Subject, exp *time.Time) {
@@ -299,7 +290,7 @@ func (cv *conversion) scheduledGrant(t target, ref rbacv1.RoleRef, subject rbacv
 	if exp != nil {
 		key += ":" + strconv.FormatInt(exp.Unix(), 10)
 	}
-	cv.scheduledGrantNamed(t, NamePrefix+ref.Name+"-"+hash(key), ref, subject, nbf, exp)
+	cv.scheduledGrantNamed(t, NamePrefix+ref.Name+"-"+bindings.Hash(key), ref, subject, nbf, exp)
 }
 
 // scheduledGrantNamed adds the ScheduledGrant of a grant under a name. One
@@ -344,7 +335,7 @@ func (cv *conversion) objectMeta(t target, name string) metav1.ObjectMeta {
 		Annotations: map[string]string{cv.SourceAnnotation(): controller.SourceMigration},
 	}
 	if t.secret != nil {
-		m.OwnerReferences = []metav1.OwnerReference{controller.SecretOwnerReference(t.secret, false)}
+		m.OwnerReferences = []metav1.OwnerReference{bindings.SecretOwnerReference(t.secret.Name, t.secret.UID, false)}
 	}
 	return m
 }
@@ -371,14 +362,7 @@ const NamePrefix = "migration-"
 // to a subject: migration-<role>-<hash of the subject>, so the binding of a
 // role to a subject has one name, and conversion finds it again.
 func BindingName(role string, subject rbacv1.Subject) string {
-	return NamePrefix + role + "-" + hash(subject.Kind+":"+subject.Name)
-}
-
-// hash returns the first 128 bits of the SHA-256 of s in hex, as the names
-// of the per-secret Roles hold.
-func hash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:16])
+	return NamePrefix + role + "-" + bindings.Hash(subject.Kind+":"+subject.Name)
 }
 
 // roleOf returns the console role of a grant, lowercased, and whether it is

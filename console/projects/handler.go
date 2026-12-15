@@ -187,7 +187,7 @@ func (h *Handler) CreateProject(
 
 	mode := h.authz.Mode()
 	if mode == authz.ModeKubernetes {
-		return nil, errCreateUnavailable
+		return h.createProjectAsPerson(ctx, claims, req.Msg)
 	}
 
 	// Check create access: user must be owner on at least one existing project
@@ -239,7 +239,7 @@ func (h *Handler) CreateProject(
 	// Ensure creator is included as owner
 	shareUsers = ensureCreatorOwner(shareUsers, claims.Email)
 
-	_, err = h.k8s.CreateProject(ctx, req.Msg.Name, req.Msg.DisplayName, req.Msg.Description, req.Msg.Organization, shareUsers, shareRoles)
+	created, err := h.k8s.CreateProject(ctx, req.Msg.Name, req.Msg.DisplayName, req.Msg.Description, req.Msg.Organization, shareUsers, shareRoles)
 	if err != nil {
 		return nil, mapK8sError(err)
 	}
@@ -254,7 +254,8 @@ func (h *Handler) CreateProject(
 	)
 
 	return connect.NewResponse(&consolev1.CreateProjectResponse{
-		Name: req.Msg.Name,
+		Name:    req.Msg.Name,
+		Project: h.buildProject(created, shareUsers, shareRoles, rbac.RoleOwner),
 	}), nil
 }
 

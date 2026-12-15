@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
@@ -382,7 +383,7 @@ func (r *ScheduledGrantReconciler) grant(ctx context.Context, sg *secretsv1alpha
 		rb.Annotations[r.ExpiresAnnotation()] = sg.Spec.Expires.UTC().Format(time.RFC3339)
 	}
 	if secret != nil {
-		rb.OwnerReferences = []metav1.OwnerReference{SecretOwnerReference(secret, false)}
+		rb.OwnerReferences = []metav1.OwnerReference{bindings.SecretOwnerReference(secret.Name, secret.UID, false)}
 	}
 	if err := r.Client.Create(ctx, &rb); err != nil {
 		return nil, "", "", fmt.Errorf("writing RoleBinding %s/%s: %w", sg.Namespace, name, err)

@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
+	"github.com/holos-run/secrets-manager/console/secrets"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
 )
 
@@ -76,9 +79,10 @@ func namespaceNames(namespaces []*corev1.Namespace) []string {
 
 // The roles a Forbidden needs, as the person is told.
 const (
-	needViewer = "organization viewer"
-	needEditor = "organization editor"
-	needOwner  = "organization owner"
+	needCreator = "organization creator"
+	needViewer  = "organization viewer"
+	needEditor  = "organization editor"
+	needOwner   = "organization owner"
 )
 
 var (
@@ -87,10 +91,6 @@ var (
 	// which the console does not write yet.
 	errSharingUnavailable = connect.NewError(connect.CodeFailedPrecondition,
 		errors.New("sharing an organization from the console is not available in the kubernetes authorization mode yet: organization owners grant access with RoleBindings"))
-	// errCreateUnavailable is the answer to a request to create an
-	// organization in the kubernetes mode.
-	errCreateUnavailable = connect.NewError(connect.CodeUnimplemented,
-		errors.New("creating an organization from the console is not available in the kubernetes authorization mode yet"))
 )
 
 func organizationName(name string) string { return fmt.Sprintf("organization %q", name) }
@@ -195,6 +195,103 @@ func (h *Handler) deleteOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 	}
 	audit(ctx, slog.LevelInfo, "organization deleted", "organization_delete", claims, name)
 	return connect.NewResponse(&consolev1.DeleteOrganizationResponse{}), nil
+}
+
+// createOrganizationAsPerson creates the organization Namespace as the
+// person, with its labels and the creator annotation, the person's user name,
+// as the Namespace admission policy requires. RBAC decides who may: holders
+// of create namespaces (holos-namespace-creator) and of create
+// organizations.secrets.holos.run (holos-org-creator); the
+// --disable-org-creation and --org-creator-* flags do not apply. The request
+// may name no grant but the creator's own: sharing an organization is a
+// RoleBinding its owners write.
+//
+// The controller then binds the creator holos-org-owner. The console waits
+// for the person to hold the owner tier, up to the Authorizer's
+// CreateTimeout, and answers with the organization pending if they do not.
+// A request sent again by the creator, of the same display name and
+// description, finds the Namespace they created and answers the same way, in
+// place of AlreadyExists: the console's ServiceAccount lists the Namespace,
+// which the person cannot read until they are bound, and compares its
+// creator annotation to the person.
+func (h *Handler) createOrganizationAsPerson(ctx context.Context, claims *rpc.Claims, msg *consolev1.CreateOrganizationRequest) (*connect.Response[consolev1.CreateOrganizationResponse], error) {
+	if other := secrets.OtherGrants(claims.Email, msg.UserGrants, msg.RoleGrants); len(other) > 0 {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
+			"sharing a new organization with %s is not available in the kubernetes authorization mode yet: create it without them, then grant access with a RoleBinding as its owner",
+			strings.Join(other, ", ")))
+	}
+	cs, err := h.authz.Clientset(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scope := h.scope(msg.Name)
+	user, err := authz.Username(ctx, cs)
+	if err != nil {
+		return nil, authz.KubeError(err, scope, organizationName(msg.Name), needCreator)
+	}
+	ns := h.k8s.organizationNamespace(msg.Name, msg.DisplayName, msg.Description)
+	ns.Annotations[h.k8s.resolver.CreatorAnnotation()] = user
+	created, err := cs.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+	retried := apierrors.IsAlreadyExists(err)
+	if retried {
+		created, err = h.ownOrganization(ctx, msg.Name, ns, err)
+	}
+	if err != nil {
+		err = authz.KubeError(err, scope, organizationName(msg.Name), needCreator)
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			audit(ctx, slog.LevelWarn, "organization create denied", "organization_create_denied", claims, msg.Name)
+		}
+		return nil, err
+	}
+
+	owner, err := h.authz.Reviews.AwaitOrganizationOwner(ctx, cs, created.Name, h.authz.CreateTimeout())
+	if err != nil {
+		// The organization exists: the person sees it pending, and a
+		// request sent again asks again.
+		slog.WarnContext(ctx, "waiting for the owner role of a new organization",
+			slog.String("organization", msg.Name), slog.Any("error", err))
+	}
+	logMsg, action := "organization created", "organization_create"
+	if retried {
+		logMsg, action = "organization create retried", "organization_create_retried"
+	}
+	role := rbac.RoleUnspecified
+	if owner {
+		role = rbac.RoleOwner
+	} else {
+		logMsg, action = logMsg+", owner role pending", action+"_pending"
+		// Until the controller binds the person, a list keeps no denial of
+		// the Namespace, so it lists it once they are bound.
+		h.authz.Reviews.Pending(ctx, created.Name)
+	}
+	audit(ctx, slog.LevelInfo, logMsg, action, claims, msg.Name)
+	return connect.NewResponse(&consolev1.CreateOrganizationResponse{
+		Name:         msg.Name,
+		Organization: buildOrganization(h.k8s, created, nil, nil, role),
+		Pending:      !owner,
+	}), nil
+}
+
+// ownOrganization returns the organization Namespace of a name if it is the
+// one want, the Namespace of the person's create, would have been: its
+// creator, display name and description are want's, and it is not being
+// deleted. Otherwise it returns exists, the AlreadyExists error of the
+// person's create.
+func (h *Handler) ownOrganization(ctx context.Context, name string, want *corev1.Namespace, exists error) (*corev1.Namespace, error) {
+	ns, err := h.k8s.findOrganization(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if ns == nil || ns.DeletionTimestamp != nil {
+		return nil, exists
+	}
+	r := h.k8s.resolver
+	for _, key := range []string{r.CreatorAnnotation(), r.DisplayNameAnnotation(), r.DescriptionAnnotation()} {
+		if ns.Annotations[key] != want.Annotations[key] {
+			return nil, exists
+		}
+	}
+	return ns, nil
 }
 
 // audit logs an action on an organization in the kubernetes mode.

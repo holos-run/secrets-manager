@@ -91,6 +91,22 @@ func KubeError(err error, in Scope, what, need string) error {
 	return connect.NewError(connect.CodeUnavailable, errors.New("the Kubernetes API could not be reached"))
 }
 
+// AdmissionDenial returns the message of a refusal by an admission policy
+// or webhook of a call the console made as the person, without the
+// Namespace's name, and true; or false for any other error. The message
+// says what to change, where KubeError would name the role a Forbidden
+// needs, which a refusal by admission does not tell.
+func AdmissionDenial(err error, in Scope) (string, bool) {
+	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+		return "", false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "ValidatingAdmissionPolicy ") && !strings.Contains(msg, "admission webhook ") {
+		return "", false
+	}
+	return in.hide(msg), true
+}
+
 // hide replaces the Namespace's name in msg with what it is to the person,
 // or with "the Namespace" if the Scope does not say.
 func (s Scope) hide(msg string) string {

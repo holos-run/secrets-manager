@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/secrets"
 	"github.com/holos-run/secrets-manager/controller"
 )
@@ -28,11 +29,11 @@ func settled(t *testing.T, namespace string) {
 	t.Helper()
 	versions := func(ctx context.Context, c client.Reader) (map[string]string, error) {
 		out := map[string]string{}
-		var bindings rbacv1.RoleBindingList
-		if err := c.List(ctx, &bindings, client.InNamespace(namespace)); err != nil {
+		var roleBindings rbacv1.RoleBindingList
+		if err := c.List(ctx, &roleBindings, client.InNamespace(namespace)); err != nil {
 			return nil, err
 		}
-		for _, rb := range bindings.Items {
+		for _, rb := range roleBindings.Items {
 			out["RoleBinding "+rb.Name] = rb.ResourceVersion
 		}
 		var grants secretsv1alpha1.ScheduledGrantList
@@ -135,8 +136,8 @@ func TestReconciler(t *testing.T) {
 		}
 		if got, want := grantsIn(t, prj.Name), []string{
 			"holos-project-owner User oidc:alice@example.com",
-			controller.SecretRoleName("db", controller.SecretEditor) + " User oidc:alice@example.com",
-			controller.SecretRoleName("db", controller.SecretViewer) + " User oidc:carol@example.com",
+			bindings.SecretRoleName("db", bindings.SecretEditor) + " User oidc:alice@example.com",
+			bindings.SecretRoleName("db", bindings.SecretViewer) + " User oidc:carol@example.com",
 		}; !slices.Equal(got, want) {
 			t.Errorf("project:\n got %v\nwant %v", got, want)
 		}
@@ -440,9 +441,9 @@ func (c staleMode) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 func versionsOf(t *testing.T, namespace string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	var bindings rbacv1.RoleBindingList
-	must(t, admin.List(context.Background(), &bindings, client.InNamespace(namespace)))
-	for _, rb := range bindings.Items {
+	var roleBindings rbacv1.RoleBindingList
+	must(t, admin.List(context.Background(), &roleBindings, client.InNamespace(namespace)))
+	for _, rb := range roleBindings.Items {
 		out[rb.Name] = rb.ResourceVersion
 	}
 	var grants secretsv1alpha1.ScheduledGrantList
