@@ -74,8 +74,8 @@ type Change struct {
 	binding   *rbacv1.RoleBinding
 	scheduled *secretsv1alpha1.ScheduledGrant
 	note      string
-	// replaces is a grant the console manages of the binding's name, which
-	// binds the same role to the same subject with another expiry: its
+	// replaces is a RoleBinding the console manages that binds the same
+	// role to the same subject, without case, with another expiry: its
 	// expiry is patched in place.
 	replaces *Grant
 }
@@ -85,7 +85,9 @@ func (c *Change) Pending() bool {
 	return c.Result.State == consolev1.GrantState_GRANT_STATE_PENDING
 }
 
-// key identifies a grant: its role, subject and times.
+// key identifies a grant: its role, subject and times. The subject's name
+// is lowercased: Change lowercases a principal, as the authenticator names
+// people, and a binding written another way may not be.
 type key struct {
 	role, kind, name string
 	nbf, exp         int64
@@ -94,7 +96,7 @@ type key struct {
 const noTime = int64(-1) << 62
 
 func keyOf(ref rbacv1.RoleRef, subject rbacv1.Subject, nbf, exp *int64) key {
-	k := key{role: ref.Name, kind: subject.Kind, name: subject.Name, nbf: noTime, exp: noTime}
+	k := key{role: ref.Name, kind: subject.Kind, name: strings.ToLower(subject.Name), nbf: noTime, exp: noTime}
 	if nbf != nil {
 		k.nbf = *nbf
 	}
@@ -412,12 +414,13 @@ func (c *Change) name() string {
 
 // Save makes the grants of a target those of the request: users and roles
 // are the user and role grants the person wants, and existing the grants of
-// the target now, as Grants reads them. A grant of the request that existing
-// holds already, managed or not, is kept; one that differs from a managed
-// RoleBinding only in its expiry patches that binding's expiry in place;
-// any other is written; and a grant of existing the console manages that
-// the request does not name is removed, after the writes, so a grant
-// changed is never missing in between. Read-only grants are never removed.
+// the target now, as Grants reads them. Principals match without case. A
+// grant of the request that existing holds already, managed or not, is kept;
+// one that differs from a managed RoleBinding only in its expiry patches
+// that binding's expiry in place; any other is written; and a grant of
+// existing the console manages that the request does not name is removed,
+// after the writes, so a grant changed is never missing in between.
+// Read-only grants are never removed.
 //
 // It returns a result for each grant of the request, in order, then one for
 // each grant removed, of the user and of the role grants. Each grant
@@ -460,8 +463,9 @@ func (w *Writer) Save(ctx context.Context, users, roles []*consolev1.ShareGrant,
 			continue
 		}
 		if c.binding != nil {
+			same := keyOf(c.binding.RoleRef, c.binding.Subjects[0], nil, nil)
 			for i, g := range removals {
-				if !g.scheduled && g.name == c.binding.Name {
+				if !g.scheduled && keyOf(g.ref, g.subject, nil, nil) == same {
 					c.replaces = g
 					removals = append(removals[:i], removals[i+1:]...)
 					break

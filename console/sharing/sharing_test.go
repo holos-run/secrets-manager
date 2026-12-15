@@ -417,6 +417,39 @@ func TestSaveExpiry(t *testing.T) {
 	}
 }
 
+// TestSaveCase checks that a grant of the request matches a managed binding
+// whose subject is not lowercased, which the console keeps, and patches.
+func TestSaveCase(t *testing.T) {
+	ctx := context.Background()
+	exp := now.Add(time.Hour)
+	mixed := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:Dave@Example.com"}
+	for _, tt := range []struct {
+		name string
+		exp  *int64
+		want string
+	}{
+		{"kept", nil, ""},
+		{"expiry changed", ptr.To(exp.Unix()), exp.Format(time.RFC3339)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rb := binding("dave-viewer", "holos-project-viewer", managed, nil, mixed)
+			w, cs, _ := writer(t, project, &rb)
+			grants := config.Grants(&Objects{RoleBindings: []rbacv1.RoleBinding{rb}}, project)
+			users, _ := w.Save(ctx, []*consolev1.ShareGrant{{Principal: "Dave@Example.com", Role: consolev1.Role_ROLE_VIEWER, Exp: tt.exp}}, nil, grants)
+			if got := states(users); !maps.Equal(got, map[string]consolev1.GrantState{"Dave@Example.com": consolev1.GrantState_GRANT_STATE_WRITTEN}) {
+				t.Fatalf("results = %v, want dave's grant kept", users)
+			}
+			rbs, err := cs.RbacV1().RoleBindings(ns).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rbs.Items) != 1 || rbs.Items[0].Name != "dave-viewer" || rbs.Items[0].Annotations["holos.run/expires"] != tt.want {
+				t.Errorf("RoleBindings = %v, want dave-viewer alone, expires %q", rbs.Items, tt.want)
+			}
+		})
+	}
+}
+
 // TestOwnLast checks that a save removes the person's own grants last.
 func TestOwnLast(t *testing.T) {
 	w, _, _ := writer(t, project)
