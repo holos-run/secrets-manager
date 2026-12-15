@@ -92,6 +92,15 @@ reconcile writes nothing. Two grants of different roles or subjects under one
 name, which only a collision of the hash gives, are never merged: the second
 is a conflict, reported and not written.
 
+In the kubernetes mode the console writes an owner's grant of an
+organization or project under the same name, as the person, with the
+managed-by label and no source annotation, which only the controller may
+write ([authorization-modes.md](authorization-modes.md#sharing)), and a
+Secret's grant under the name of the per-secret RoleBinding. After a
+rollback to the shadow mode the annotations ask for that grant, and `Plan`
+reports the person's binding of its name as a conflict, below, and leaves
+it in force: it binds the same role to the same subject.
+
 `Plan` touches only objects of the migration source: RoleBindings whose
 `holos.run/source` is `migration`, which the provenance policy lets only the
 controller write, and ScheduledGrants whose creator is the controller and
