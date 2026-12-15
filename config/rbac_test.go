@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -9,12 +10,14 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
 	controllerRBACPolicy = "holos-secrets-manager-controller-rbac"
 	provenancePolicy     = "holos-secrets-manager-rolebinding-provenance"
 	subjectsPolicy       = "holos-secrets-manager-rolebinding-subjects"
+	updatePolicy         = "holos-secrets-manager-rolebinding-update"
 )
 
 func secretRole(namespace, name string, resourceNames []string, verbs ...string) *rbacv1.Role {
@@ -143,6 +146,130 @@ func TestRoleBindingProvenance(t *testing.T) {
 	})
 }
 
+// TestRoleBindingUpdate checks that a person changes a RoleBinding of a
+// holos role in place only in its expiry, and only of a role they hold.
+func TestRoleBindingUpdate(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	const (
+		expires = domain + "/expires"
+		message = "only in its " + expires + " annotation"
+	)
+	// shared returns a RoleBinding alice shared with carol, with the
+	// console's managed-by label and an expiry.
+	shared := func(t *testing.T, namespace, role string) *rbacv1.RoleBinding {
+		t.Helper()
+		rb := roleBinding(namespace, "ClusterRole", role, carol)
+		rb.Labels = map[string]string{managedByLabel: domain}
+		rb.Annotations = map[string]string{expires: "2099-01-01T00:00:00Z"}
+		requireAllowed(t, as(t, alice).Create(ctx, rb))
+		return rb
+	}
+	patch := func(user string, rb *rbacv1.RoleBinding, change func(*rbacv1.RoleBinding)) error {
+		changed := rb.DeepCopy()
+		change(changed)
+		return as(t, user).Patch(ctx, changed, client.MergeFrom(rb))
+	}
+
+	for _, tt := range []struct {
+		name   string
+		change func(*rbacv1.RoleBinding)
+		// policies are those that may refuse the change, none if it is
+		// allowed.
+		policies []string
+	}{
+		{name: "expiry changed", change: func(rb *rbacv1.RoleBinding) { rb.Annotations[expires] = "2098-01-01T00:00:00Z" }},
+		{name: "expiry removed", change: func(rb *rbacv1.RoleBinding) { delete(rb.Annotations, expires) }},
+		{name: "label added", policies: []string{updatePolicy},
+			change: func(rb *rbacv1.RoleBinding) { rb.Labels["example.com/team"] = "platform" }},
+		{name: "managed-by label removed", policies: []string{updatePolicy},
+			change: func(rb *rbacv1.RoleBinding) { delete(rb.Labels, managedByLabel) }},
+		{name: "other annotation added", policies: []string{updatePolicy},
+			change: func(rb *rbacv1.RoleBinding) { rb.Annotations["example.com/note"] = "x" }},
+		{name: "source annotation added", policies: []string{updatePolicy, provenancePolicy},
+			change: func(rb *rbacv1.RoleBinding) { rb.Annotations[domain+"/source"] = "migration" }},
+		{name: "subject changed", policies: []string{updatePolicy},
+			change: func(rb *rbacv1.RoleBinding) { rb.Subjects[0].Name = bob }},
+		{name: "subject added", policies: []string{updatePolicy},
+			change: func(rb *rbacv1.RoleBinding) {
+				rb.Subjects = append(rb.Subjects, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: bob})
+			}},
+		{name: "owner added", policies: []string{updatePolicy},
+			change: func(rb *rbacv1.RoleBinding) {
+				rb.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Secret", Name: "db", UID: "0123"}}
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			for _, rb := range []*rbacv1.RoleBinding{
+				shared(t, f.projectNamespace, "holos-project-viewer"),
+				shared(t, f.orgNamespace, "holos-org-viewer"),
+			} {
+				err := patch(alice, rb, tt.change)
+				switch {
+				case len(tt.policies) == 0:
+					requireAllowed(t, err)
+				case len(tt.policies) == 1:
+					requireDenied(t, err, tt.policies[0], message)
+				default:
+					requireDeniedByOneOf(t, err, tt.policies, "")
+				}
+			}
+		})
+	}
+
+	t.Run("only by those who hold the role", func(t *testing.T) {
+		// carol views the project and may patch its RoleBindings, by a
+		// Role an administrator made: the API server's escalation check
+		// refuses her a change of a binding of a role she does not hold.
+		f := newFixture(t)
+		bind(t, f.projectNamespace, carol, "holos-project-viewer")
+		requireAllowed(t, admin.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "binding-patcher"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{rbacv1.GroupName},
+				Resources: []string{"rolebindings"},
+				Verbs:     []string{"get", "patch"},
+			}},
+		}))
+		requireAllowed(t, admin.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: "binding-patcher"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "binding-patcher"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol}},
+		}))
+		owner := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-owner", bob)
+		requireAllowed(t, as(t, alice).Create(ctx, owner))
+		viewer := shared(t, f.projectNamespace, "holos-project-viewer")
+
+		err := patch(carol, owner, func(rb *rbacv1.RoleBinding) {
+			rb.Annotations = map[string]string{expires: "2098-01-01T00:00:00Z"}
+		})
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "not currently held") {
+			t.Fatalf("want the escalation check to refuse carol, got: %v", err)
+		}
+		requireAllowed(t, patch(carol, viewer, func(rb *rbacv1.RoleBinding) { rb.Annotations[expires] = "2098-01-01T00:00:00Z" }))
+	})
+
+	t.Run("editors may not patch", func(t *testing.T) {
+		f := newFixture(t)
+		bind(t, f.projectNamespace, bob, "holos-project-editor")
+		rb := shared(t, f.projectNamespace, "holos-project-viewer")
+		err := patch(bob, rb, func(rb *rbacv1.RoleBinding) { delete(rb.Annotations, expires) })
+		if !apierrors.IsForbidden(err) {
+			t.Fatalf("want Forbidden, got: %v", err)
+		}
+	})
+
+	t.Run("any change allowed for the controller", func(t *testing.T) {
+		f := newFixture(t)
+		rb := shared(t, f.projectNamespace, "holos-project-viewer")
+		requireAllowed(t, patch(controllerUser, rb, func(rb *rbacv1.RoleBinding) {
+			rb.Labels["example.com/team"] = "platform"
+			rb.Annotations[domain+"/source"] = "migration"
+		}))
+	})
+}
+
 func TestRoleBindingSubjects(t *testing.T) {
 	requireEnv(t)
 	ctx := context.Background()
@@ -191,10 +318,11 @@ func TestRoleBindingSubjects(t *testing.T) {
 		}))
 		rb := roleBinding(f.projectNamespace, "ClusterRole", "holos-project-viewer", carol)
 		requireAllowed(t, as(t, alice).Create(ctx, rb))
-		rb.Labels = map[string]string{"example.com/team": "platform"}
+		rb.Annotations = map[string]string{domain + "/expires": "2099-01-01T00:00:00Z"}
 		requireAllowed(t, as(t, henry).Update(ctx, rb))
+		// holos-secrets-manager-rolebinding-update refuses the change too.
 		rb.Subjects = append(rb.Subjects, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace})
-		requireDenied(t, as(t, henry).Update(ctx, rb), subjectsPolicy, message)
+		requireDeniedByOneOf(t, as(t, henry).Update(ctx, rb), []string{subjectsPolicy, updatePolicy}, "")
 	})
 
 	t.Run("group subject allowed", func(t *testing.T) {

@@ -1,0 +1,98 @@
+# holos-secrets-manager-rolebinding-update lets a person change a RoleBinding
+# of a holos role, a holos ClusterRole or a per-secret Role, in organization
+# and project Namespaces only in its expires annotation. holos-org-owner and
+# holos-project-owner hold patch on RoleBindings so that an owner changes the
+# expiry of a grant in place: deleting the binding and writing it again
+# would take the grant away in between, and an owner who changes the expiry
+# of their own owner grant would lose the right to write it again. Any other
+# change, of the subjects, the labels, the other annotations, the owners or
+# the finalizers, is a new grant: a person deletes the binding and writes
+# another. The API server's escalation check applies to an update as to a
+# create, so a person changes only a binding of a role they hold. The
+# console, the controller and the control plane are exempt, as in
+# holos-secrets-manager-rolebinding-subjects.
+#
+# Its binding selects organization and project Namespaces by their labels, so
+# a missing param refuses RoleBinding writes there, and nowhere else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-rolebinding-update
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["rolebindings"]
+  variables:
+    - name: expires
+      expression: params.data.metadataDomain + '/expires'
+    - name: isConsole
+      expression: request.userInfo.username == params.data.consoleServiceAccount
+    - name: isController
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+    - name: isControlPlane
+      expression: >-
+        request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
+        request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
+    - name: isPerson
+      expression: '!(variables.isConsole || variables.isController || variables.isControlPlane)'
+    - name: holosClusterRoles
+      expression: >-
+        ['holos-project-viewer', 'holos-project-editor', 'holos-project-owner',
+        'holos-org-viewer', 'holos-org-editor', 'holos-org-owner']
+    - name: isHolosRole
+      expression: >-
+        object.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+        (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in variables.holosClusterRoles ||
+        object.roleRef.kind == 'Role' && object.roleRef.name.matches('^holos-secret-[a-z0-9]+-(viewer|editor)$'))
+    - name: oldAnnotations
+      expression: oldObject.metadata.?annotations.orValue({})
+    - name: newAnnotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: onlyExpiry
+      expression: >-
+        object.?subjects.orValue([]) == oldObject.?subjects.orValue([]) &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+        variables.oldAnnotations.all(k, k == variables.expires || variables.newAnnotations[?k] == variables.oldAnnotations[?k]) &&
+        variables.newAnnotations.all(k, k == variables.expires || k in variables.oldAnnotations)
+  validations:
+    - expression: '!variables.isPerson || !variables.isHolosRole || variables.onlyExpiry'
+      messageExpression: >-
+        'a person may change a RoleBinding of a holos role only in its ' +
+        variables.expires + ' annotation; delete it and write another for
+        any other change'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-rolebinding-update
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-rolebinding-update
+  validationActions: [Deny]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: holos.run
+      matchExpressions:
+        - key: holos.run/resource-type
+          operator: In
+          values: [organization, project]

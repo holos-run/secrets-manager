@@ -276,7 +276,7 @@ func TestHolosClusterRoleNames(t *testing.T) {
 	}
 	sort.Strings(want)
 
-	for _, file := range []string{"controller_rbac.yaml", "rolebinding_subjects.yaml"} {
+	for _, file := range []string{"controller_rbac.yaml", "rolebinding_subjects.yaml", "rolebinding_update.yaml"} {
 		var got []string
 		evaluate(t, policyVariable(t, filepath.Join("policy", file), "holosClusterRoles"), &got)
 		sort.Strings(got)

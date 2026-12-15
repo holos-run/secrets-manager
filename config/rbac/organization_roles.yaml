@@ -34,7 +34,9 @@ rules:
     verbs: ["get"]
 ---
 # An organization owner also shares the organization by writing RoleBindings
-# and ScheduledGrants in its Namespace, deletes the organization Namespace,
+# and ScheduledGrants in its Namespace, and patching a RoleBinding to change
+# its expiry, the only change holos-secrets-manager-rolebinding-update lets a
+# person make; deletes the organization Namespace,
 # and may create projects in it: create projects.secrets.holos.run in the
 # organization Namespace is what the Namespace admission policy checks before
 # it admits a project naming the organization. Bound with a RoleBinding in the
@@ -55,7 +57,7 @@ rules:
     verbs: ["get", "update", "patch", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
   - apiGroups: ["secrets.holos.run"]
     resources: ["scheduledgrants"]
     verbs: ["get", "list", "watch", "create", "delete"]

@@ -304,6 +304,28 @@ func requireAllowed(t *testing.T, err error) {
 	}
 }
 
+// requireDeniedByOneOf fails the test unless one of the named admission
+// policies refused the request, with a message containing message, if any.
+// The API server reports the first policy that refuses a request, and
+// evaluates the policies in no set order.
+func requireDeniedByOneOf(t *testing.T, err error, policies []string, message string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("want denied by one of %v, got allowed", policies)
+	}
+	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+		t.Fatalf("want denied by one of %v, got: %v", policies, err)
+	}
+	if !slices.ContainsFunc(policies, func(p string) bool {
+		return strings.Contains(err.Error(), fmt.Sprintf("ValidatingAdmissionPolicy '%s'", p))
+	}) {
+		t.Fatalf("want denied by one of %v, got: %v", policies, err)
+	}
+	if !strings.Contains(err.Error(), message) {
+		t.Fatalf("want denied with %q, got: %v", message, err)
+	}
+}
+
 // requireDenied fails the test unless the named admission policy refused
 // the request with a message containing message, so a test cannot pass on a
 // refusal by another validation of the same policy.
