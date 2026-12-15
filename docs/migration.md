@@ -20,6 +20,10 @@ for anyone who calls the Kubernetes API, with kubectl or otherwise. Entering
 the shadow mode is the change a board approves, and `migrate --dry-run` is
 its evidence.
 
+How the console decides in each mode, the console's `--authorization-mode`
+ceiling, and the shadow mode's disagreement metrics are in
+[authorization-modes.md](authorization-modes.md).
+
 The code is in `migrate/`. `Converter.Convert` turns the annotations of one
 Namespace and its Secrets into objects, `Converter.Plan` compares them with
 the live objects, `Reconciler` applies the plan in the controller, and

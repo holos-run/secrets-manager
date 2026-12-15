@@ -1,0 +1,213 @@
+# Console authorization modes
+
+The console authorizes requests in one of three modes. The controller and
+the migration follow the same mode ([migration.md](migration.md),
+[controller.md](controller.md)); this page is the console's side. The code
+is in `console/authz` (modes, reviews, shadow comparisons and error
+mapping), `console/kubeclient` (the person's clients) and the
+`kubernetes.go` and `shadow.go` files of `console/secrets`,
+`console/projects` and `console/organizations`.
+
+| Mode | Who decides | How the console calls the API |
+|------|-------------|-------------------------------|
+| `annotations` (default) | the share annotations, in the console | as its own ServiceAccount |
+| `shadow` | the share annotations, in the console; RBAC is asked beside each decision and the disagreements counted | as its own ServiceAccount; the reviews as the person |
+| `kubernetes` | the API server, by RBAC | as the person, for every Secret and Namespace read and write |
+
+The annotations mode is the console as it was before the modes: the handlers
+get a nil `*authz.Authorizer`, the console reads no marker, and nothing in
+this page applies to it.
+
+## The flag is a ceiling
+
+The console runs in the lesser of two modes, in the order
+`annotations < shadow < kubernetes`:
+
+- `--authorization-mode`, the ceiling an operator deploys
+  (default `annotations`);
+- the mode marker, the `<metadata-domain>/authorization-mode` annotation of
+  the policy param, `--policy-namespace`/`--policy-param` (default
+  `secrets-manager/secrets-manager-policy`), which the console reads with its
+  own ServiceAccount. A missing ConfigMap, a missing annotation or an
+  unknown value reads as `annotations`.
+
+`authz.NewModes` reads the marker at start. In the `kubernetes` mode the
+console refuses to start unless the marker says `kubernetes`; in `shadow` and
+`kubernetes` it refuses to start if it cannot read the marker. While it runs,
+`Modes.Run` reads the marker again every 10 seconds (`markerInterval` in
+`console/console.go`): a marker that goes down takes effect within that
+interval, and one that goes up never takes the console past the flag. A read
+that fails keeps the current mode and logs a warning. Each request reads the
+mode once, so a change never applies halfway through one.
+
+The shadow and kubernetes modes also need:
+
+- `--kubernetes-backend-url`, the https URL of the holos-authenticator
+  Backend, which accepts the person's OIDC ID token as a bearer token and
+  passes the request on to the API server as that person;
+- `--kubernetes-backend-ca-file`, optional, the CA of the Backend's serving
+  certificate (otherwise the system roots);
+- an OIDC issuer and client ID.
+
+In these modes the auth interceptor also requires the ID token's
+`email_verified` claim to be the JSON boolean `true` (a string `"true"` is
+refused) and returns `Unauthenticated` otherwise
+(`rpc.RequireVerifiedEmail`). It keeps the raw token and its expiry in the
+context (`rpc.IDTokenFromContext`) for the person's client.
+
+## The person's client
+
+`kubeclient.Backend` builds a `rest.Config` per ID token: the Backend's host
+and CA, and the token as `BearerToken`. Clients are cached by the SHA-256 of
+the token until the token expires, and expired entries are swept at most
+once a minute. A token with less than a minute left
+(`kubeclient.MinRemaining`) is refused, and the request gets
+`Unauthenticated`, so a call never starts with a token that may expire on its
+way. The cache holds clients only: no Secret data is cached, and no token or
+Secret data is logged.
+
+## The kubernetes mode
+
+Every Secret and Namespace read and write runs as the person; the console's
+own RBAC checks are skipped. The console's ServiceAccount
+(`config/deploy/console/kubernetes`) only lists Namespaces, to find
+organizations and projects, and reads the policy param.
+
+| RPC | As the person | Notes |
+|-----|---------------|-------|
+| `ListOrganizations`, `ListProjects` | membership reviews | The ServiceAccount lists the labelled Namespaces; each is kept if a SelfSubjectAccessReview of `get organizations.secrets.holos.run` (or `projects`) in it is allowed. Further reviews give the role badge (below), at most 8 Namespaces at once. Responses carry no annotation grants; a project keeps its default sharing. |
+| `GetOrganization(Raw)`, `GetProject(Raw)` | get the Namespace | role badge by the same reviews |
+| `UpdateOrganization`, `UpdateProject` | update the Namespace | `holos-org-editor` may update an organization; only `holos-project-owner` updates a project Namespace |
+| `UpdateProjectDefaultSharing` | update the Namespace | the admission policy lets only holders of `update projects.secrets.holos.run`, project owners, change it |
+| `DeleteOrganization`, `DeleteProject` | delete the Namespace | no holos role grants it: only someone with delete on Namespaces from elsewhere, such as a cluster administrator. An organization with projects is still refused. |
+| `CreateOrganization`, `CreateProject` | — | `Unimplemented`: creating as the person is a later item |
+| `Update*Sharing` | — | `FailedPrecondition`: sharing is a RoleBinding in this mode, which the console does not write yet |
+| `ListSecrets` | list Secrets | a plain list; every listed Secret is accessible, since RBAC cannot grant write without read |
+| `GetSecret`, `GetSecretRaw` | get the Secret | a project viewer, or a viewer of the Secret through its per-secret Role |
+| `CreateSecret` | create the Secret | a project editor. The request may name only the creator's own grant and grants identical to the project's default sharing (which the controller applies); anything else is `FailedPrecondition`. No share annotations are written. |
+| `UpdateSecret` | update the Secret | a project editor, or an editor of the Secret |
+| `DeleteSecret` | delete the Secret | a project owner |
+
+### Membership and role badges
+
+`config/rbac` has no object for an organization or project, so membership is
+a virtual resource in the `secrets.holos.run` group that only the holos roles
+grant. `authz.ProjectRole` and `authz.OrganizationRole` ask, in order:
+
+| Tier | Project | Organization |
+|------|---------|--------------|
+| member | `get projects.secrets.holos.run` | `get organizations.secrets.holos.run` |
+| owner | `update projects.secrets.holos.run` | `create projects.secrets.holos.run` in the Namespace |
+| editor | `create secrets` | `update namespaces/<ns>` |
+
+A person who is not a member has no role, even with the cluster's `edit` or
+`admin` bound in the Namespace. Organization roles never raise a project's
+badge (ADR 007).
+
+### Errors
+
+`authz.KubeError` maps an API error to a Connect error the person can act on,
+naming the tier that would allow the request and never an `oidc:` subject or
+a Namespace name:
+
+| API error | Connect code and message |
+|-----------|--------------------------|
+| Forbidden | `PermissionDenied`, `permission denied: requires project editor` (the tier of the request) |
+| Unauthorized | `Unauthenticated`, sign in again |
+| NotFound | `NotFound`, `secret "db" not found` |
+| AlreadyExists | `AlreadyExists` |
+| Conflict | `Aborted`, try again |
+| Invalid, BadRequest | `InvalidArgument`, with the API server's reason (admission policy messages) |
+| TooManyRequests, ServiceUnavailable, timeouts | `Unavailable` |
+| a token missing or about to expire | `Unauthenticated` |
+| the Backend cannot be reached | `Unavailable` |
+| a Namespace that is not a holos organization or project | `NotFound` |
+
+## The shadow mode
+
+The share annotations decide, exactly as in the annotations mode. Beside each
+decision the handler sends an `authz.Check` to `Authorizer.Compare`: the RPC,
+the object, the annotations' decision, and the questions RBAC is asked. The
+`Shadow` asks them with SelfSubjectAccessReviews as the person, through the
+Backend, in the background after the request has its answer: at most 64
+requests' reviews at once (more are dropped and counted as errors), and 10
+seconds for each request's reviews. A failure never changes a decision.
+
+| RPC | Question |
+|-----|----------|
+| `ListSecrets` | `list secrets` in the project; the annotations allow it when the project's grants cascade list or one listed Secret is accessible |
+| `GetSecret`, `GetSecretRaw` | `get secrets/<name>` |
+| `CreateSecret` | `create secrets` |
+| `UpdateSecret` | `update secrets/<name>` |
+| `DeleteSecret` | `delete secrets/<name>` |
+| `UpdateSharing`, `Update*Sharing` | `create rolebindings` |
+| `ListProjects`, `ListOrganizations` | the membership question of each Namespace listed |
+| `GetProject(Raw)`, `GetOrganization(Raw)` | `get namespaces/<ns>` |
+| `UpdateProject`, `UpdateOrganization` | `update namespaces/<ns>` |
+| `DeleteProject`, `DeleteOrganization` | `delete namespaces/<ns>` |
+| `UpdateProjectDefaultSharing` | `update projects.secrets.holos.run` |
+| `CreateProject` | `create namespaces` and `create projects.secrets.holos.run` in the organization |
+| `CreateOrganization` | `create namespaces` and `create organizations.secrets.holos.run` |
+
+The console's ServiceAccount needs no rule for this: every authenticated user
+may create a SelfSubjectAccessReview, so `config/deploy/console/shadow` holds
+exactly the rules of the annotations mode.
+
+### Metrics
+
+| Metric | Labels | Counts |
+|--------|--------|--------|
+| `secrets_manager_authz_shadow_checks_total` | `rpc` | decisions sent to RBAC |
+| `secrets_manager_authz_disagreements_total` | `rpc`, `direction`, `expected` | decisions RBAC would have made otherwise |
+| `secrets_manager_authz_shadow_errors_total` | `rpc` | decisions that could not be compared: no person's client, a failed review, or too many in flight |
+
+`direction` is `rbac_allows_more` (the annotations denied, RBAC would allow)
+or `rbac_allows_less` (the annotations allowed, RBAC would deny). Each
+disagreement is also logged at debug level, `authorization disagreement`,
+with the RPC, Namespace, object, direction, whether it is expected, the
+person's email and the questions; never Secret data or a token.
+
+### Expected disagreements
+
+A disagreement is `expected="true"` when the move to RBAC itself causes it.
+For organizations and projects, that is when the person's role, by the share
+annotations, lies between the lowest role that allows the request under the
+annotations and under `config/rbac` (`authz.Check.Expect`):
+
+| Request | Annotations | config/rbac | Expected disagreement |
+|---------|-------------|-------------|-----------------------|
+| update a project | editor | owner | a project editor: less |
+| delete a project or organization | owner | none | an owner: less |
+| create a project in an organization | owner of any project, or of the organization | organization owner (with `holos-namespace-creator`) | a project owner who does not own the organization: less |
+| create an organization | everyone, unless `--disable-org-creation` | `holos-org-creator` and `holos-namespace-creator` | anyone not named by `--org-creator-users`/`--org-creator-roles`: less |
+
+For Secrets, the project roles of `config/rbac` read and list every Secret of
+the project for a viewer, write for an editor, and delete and share for an
+owner, where the annotations cascade only list, write, and delete and share;
+the per-secret Roles carry a Secret's own grants to get and update it, but
+not to delete or share it. So RBAC allowing more is expected when the
+person's project role reaches the verb's tier (a project viewer reading a
+Secret), and allowing less when it does not and the per-secret Roles do not
+carry the verb (the owner of one Secret deleting it, sharing it or listing
+the project).
+
+Any other disagreement is `expected="false"` and worth a look before the
+install moves to the kubernetes mode: someone with the cluster's `edit` role
+reading a Secret the annotations do not share with them, a converted grant
+that is missing, or an organization owner who could not create a project
+because `holos-namespace-creator` is not bound to them.
+
+## Tests
+
+`console/modes` runs the handlers against envtest with `config/rbac`,
+`config/deploy` and `config/policy` installed, in all three modes. The
+Backend is absent there: the person's client impersonates
+`oidc:<email>` with the groups `oidc:<role>`, as the Backend would. In the
+kubernetes mode a guard on the ServiceAccount's transport fails any request
+other than listing Namespaces. `TestDecisions` lists the requests whose
+outcome changes between the modes, and in the shadow mode checks the
+disagreement each one counts.
+
+```bash
+KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race -run 'TestDecisions|TestShadow' ./console/modes
+```
