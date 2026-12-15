@@ -421,17 +421,24 @@ type fixture struct {
 // owner of each as the controller would.
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	ctx := context.Background()
-	f := fixture{org: uniqueName("acme"), project: uniqueName("api")}
+	return newNamedFixture(t, uniqueName("acme"), uniqueName("api"))
+}
 
-	org := organizationNamespace(f.org, alice)
-	requireAllowed(t, as(t, alice).Create(ctx, org))
-	f.orgNamespace = org.Name
+// newNamedFixture is newFixture with the names of the organization and the
+// project.
+func newNamedFixture(t *testing.T, org, project string) fixture {
+	t.Helper()
+	ctx := context.Background()
+	f := fixture{org: org, project: project}
+
+	orgNS := organizationNamespace(f.org, alice)
+	requireAllowed(t, as(t, alice).Create(ctx, orgNS))
+	f.orgNamespace = orgNS.Name
 	bind(t, f.orgNamespace, alice, "holos-org-owner")
 
-	project := projectNamespace(f.project, f.org, alice)
-	requireAllowed(t, as(t, alice).Create(ctx, project))
-	f.projectNamespace = project.Name
+	projectNS := projectNamespace(f.project, f.org, alice)
+	requireAllowed(t, as(t, alice).Create(ctx, projectNS))
+	f.projectNamespace = projectNS.Name
 	bind(t, f.projectNamespace, alice, "holos-project-owner")
 	return f
 }

@@ -6,8 +6,9 @@
 #     Namespace becomes an organization or project, stops being one, or
 #     changes owner, after it is created;
 #   - on an organization or project Namespace, the share annotations change
-#     only by the console's ServiceAccount and the platform ServiceAccounts
-#     of the param, and the default sharing annotations also by holders of
+#     only by the console's ServiceAccount, and by the platform
+#     ServiceAccounts of the param on a Namespace its platformNamespaces
+#     names, and the default sharing annotations also by holders of
 #     update projects.secrets.holos.run in the project (holos-project-owner);
 #   - on an organization or project Namespace, other annotations in the
 #     metadata domain are controller markers, such as owner-bound and
@@ -18,12 +19,14 @@
 #     display name, the description and, as above, default sharing.
 #
 # A person here is any user but the console's and the controller's
-# ServiceAccounts, the platform ServiceAccounts of the param and the control
-# plane: system:masters, nodes, kube-system ServiceAccounts and the
-# controller manager, scheduler and API server. A platform, such as Argo CD
-# syncing organizations and projects from git, so owns their grants and its
-# own labels and annotations, such as its tracking ones, but not the holos
-# labels, the creator or the controller markers.
+# ServiceAccounts, a platform ServiceAccount of the param updating a Namespace
+# the param names, and the control plane: system:masters, nodes, kube-system
+# ServiceAccounts and the controller manager, scheduler and API server. A
+# platform, such as Argo CD syncing organizations and projects from git, so
+# owns the grants, owners, finalizers and other labels and annotations, such
+# as its tracking ones and the Pod Security labels, of the Namespaces the
+# param names, but not their holos labels, creator or controller markers;
+# on every other organization or project, such as a person's, it is a person.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -53,16 +56,26 @@ spec:
       expression: >-
         request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
         request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
-    # platformServiceAccounts parses the param's list: ServiceAccount user
-    # names separated by commas or white space. A test keeps it the same in
-    # every policy that reads it.
+    # platformServiceAccounts and platformNamespaces parse the param's
+    # lists: ServiceAccount user names, system:serviceaccount:<namespace>:<name>,
+    # and Namespace names, separated by commas or white space. A test keeps
+    # them the same in every policy that reads them.
     - name: platformServiceAccounts
       expression: >-
         params.data.?platformServiceAccounts.orValue('')
         .replace(',', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
-        .split(' ').filter(s, s.startsWith('system:serviceaccount:'))
+        .split(' ').filter(s, s.startsWith('system:serviceaccount:') && s.split(':').size() == 4)
+    - name: platformNamespaces
+      expression: >-
+        params.data.?platformNamespaces.orValue('')
+        .replace(',', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+        .split(' ').filter(s, s != '')
+    # isPlatform: a platform ServiceAccount of the param, in a Namespace the
+    # param names. Anywhere else the platform is checked as a person.
     - name: isPlatform
-      expression: request.userInfo.username in variables.platformServiceAccounts
+      expression: >-
+        request.userInfo.username in variables.platformServiceAccounts &&
+        object.metadata.name in variables.platformNamespaces
     - name: isPerson
       expression: '!(variables.isConsole || variables.isController || variables.isPlatform || variables.isControlPlane)'
     - name: oldLabels
@@ -117,8 +130,9 @@ spec:
         !variables.isHolos || variables.isConsole || variables.isPlatform ||
         !variables.changedAnnotations.exists(k, k in variables.shareAnnotations)
       message: >-
-        the share annotations are written only by the console's ServiceAccount
-        and the platform ServiceAccounts of the param
+        the share annotations are written only by the console's ServiceAccount,
+        and by the platform ServiceAccounts of the param on the Namespaces it
+        names
       reason: Forbidden
     - expression: >-
         !variables.isHolos || variables.isConsole || variables.isPlatform ||

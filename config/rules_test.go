@@ -20,6 +20,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
 	"github.com/holos-run/secrets-manager/controller"
@@ -450,63 +451,104 @@ func TestHardcodedValues(t *testing.T) {
 }
 
 // platformPolicies are the policy files that exempt the platform
-// ServiceAccounts the param names.
+// ServiceAccounts the param names, in the Namespaces it names.
 var platformPolicies = []string{"namespace_create.yaml", "namespace_update.yaml", "secret.yaml"}
 
-// TestPlatformServiceAccountsVariable keeps the parsing of the param's
-// platformServiceAccounts the same in every policy that reads it, and checks
-// what it parses: ServiceAccount user names separated by commas or white
-// space, and nothing else.
-func TestPlatformServiceAccountsVariable(t *testing.T) {
-	const name = "platformServiceAccounts"
-	want := policyVariable(t, filepath.Join("policy", platformPolicies[0]), name)
-	for _, file := range platformPolicies[1:] {
-		if got := policyVariable(t, filepath.Join("policy", file), name); got != want {
-			t.Errorf("%s %s:\n%s\nwant the same as %s:\n%s", file, name, got, platformPolicies[0], want)
-		}
-	}
-
-	env, err := cel.NewEnv(cel.Variable("params", cel.DynType), ext.Strings(), cel.OptionalTypes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ast, iss := env.Compile(want)
-	if iss.Err() != nil {
-		t.Fatal(iss.Err())
-	}
-	prg, err := env.Program(ast)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+// TestPlatformVariables keeps the parsing of the param's
+// platformServiceAccounts and platformNamespaces the same in every policy
+// that reads them, and checks what each parses: names separated by commas or
+// white space; for platformServiceAccounts, only ServiceAccount user names,
+// system:serviceaccount:<namespace>:<name>. Other Unicode white space does not
+// separate names, so a list that uses it names nothing it meant to.
+func TestPlatformVariables(t *testing.T) {
 	const (
-		argocd = "system:serviceaccount:argocd:argocd-application-controller"
-		holos  = "system:serviceaccount:holos-system:holos-controller"
+		argocd    = "system:serviceaccount:argocd:argocd-application-controller"
+		holos     = "system:serviceaccount:holos-system:holos-controller"
+		orgNS     = "seabank-org-platform"
+		projectNS = "seabank-prj-platform"
 	)
-	for _, tc := range []struct {
-		name string
-		data map[string]string
-		want []string
+	type parseCase struct {
+		name  string
+		value *string
+		want  []string
+	}
+	for _, v := range []struct {
+		name  string
+		cases []parseCase
 	}{
-		{name: "absent", data: map[string]string{}, want: []string{}},
-		{name: "empty", data: map[string]string{name: ""}, want: []string{}},
-		{name: "one", data: map[string]string{name: argocd}, want: []string{argocd}},
-		{name: "commas", data: map[string]string{name: argocd + "," + holos}, want: []string{argocd, holos}},
-		{name: "white space", data: map[string]string{name: " " + argocd + "\n\t" + holos + "\r\n"}, want: []string{argocd, holos}},
-		{name: "commas and white space", data: map[string]string{name: argocd + " ,\n" + holos + ",,"}, want: []string{argocd, holos}},
-		{name: "people and other users ignored", data: map[string]string{name: "oidc:alice@example.com system:admin " + argocd + " system:serviceaccounts"}, want: []string{argocd}},
+		{
+			name: "platformServiceAccounts",
+			cases: []parseCase{
+				{name: "absent", want: []string{}},
+				{name: "empty", value: ptr.To(""), want: []string{}},
+				{name: "one", value: ptr.To(argocd), want: []string{argocd}},
+				{name: "commas", value: ptr.To(argocd + "," + holos), want: []string{argocd, holos}},
+				{name: "white space", value: ptr.To(" " + argocd + "\n\t" + holos + "\r\n"), want: []string{argocd, holos}},
+				{name: "commas and white space", value: ptr.To(argocd + " ,\n" + holos + ",,"), want: []string{argocd, holos}},
+				{
+					name:  "people and other users ignored",
+					value: ptr.To("oidc:alice@example.com system:admin " + argocd + " system:serviceaccounts system:serviceaccounts:argocd"),
+					want:  []string{argocd},
+				},
+				{
+					name:  "near misses ignored",
+					value: ptr.To("system:serviceaccount:argocd system:serviceaccount:argocd:argocd-application-controller:extra System:serviceaccount:argocd:argocd-server " + holos),
+					want:  []string{holos},
+				},
+				{name: "other unicode white space separates nothing", value: ptr.To(argocd + "\u00a0" + holos), want: []string{}},
+			},
+		},
+		{
+			name: "platformNamespaces",
+			cases: []parseCase{
+				{name: "absent", want: []string{}},
+				{name: "empty", value: ptr.To(""), want: []string{}},
+				{name: "one", value: ptr.To(orgNS), want: []string{orgNS}},
+				{name: "commas", value: ptr.To(orgNS + "," + projectNS), want: []string{orgNS, projectNS}},
+				{name: "white space", value: ptr.To(" " + orgNS + "\n\t" + projectNS + "\r\n"), want: []string{orgNS, projectNS}},
+				{name: "commas and white space", value: ptr.To(orgNS + " ,\n" + projectNS + ",,"), want: []string{orgNS, projectNS}},
+				{name: "other unicode white space separates nothing", value: ptr.To(orgNS + "\u00a0" + projectNS), want: []string{orgNS + "\u00a0" + projectNS}},
+			},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			val, _, err := prg.Eval(map[string]any{"params": map[string]any{"data": tc.data}})
+		t.Run(v.name, func(t *testing.T) {
+			want := policyVariable(t, filepath.Join("policy", platformPolicies[0]), v.name)
+			for _, file := range platformPolicies[1:] {
+				if got := policyVariable(t, filepath.Join("policy", file), v.name); got != want {
+					t.Errorf("%s %s:\n%s\nwant the same as %s:\n%s", file, v.name, got, platformPolicies[0], want)
+				}
+			}
+
+			env, err := cel.NewEnv(cel.Variable("params", cel.DynType), ext.Strings(), cel.OptionalTypes())
 			if err != nil {
 				t.Fatal(err)
 			}
-			native, err := val.ConvertToNative(reflect.TypeFor[[]string]())
+			ast, iss := env.Compile(want)
+			if iss.Err() != nil {
+				t.Fatal(iss.Err())
+			}
+			prg, err := env.Program(ast)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := native.([]string); !slices.Equal(got, tc.want) {
-				t.Errorf("got %q, want %q", got, tc.want)
+			for _, tc := range v.cases {
+				t.Run(tc.name, func(t *testing.T) {
+					data := map[string]string{}
+					if tc.value != nil {
+						data[v.name] = *tc.value
+					}
+					val, _, err := prg.Eval(map[string]any{"params": map[string]any{"data": data}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					native, err := val.ConvertToNative(reflect.TypeFor[[]string]())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := native.([]string); !slices.Equal(got, tc.want) {
+						t.Errorf("got %q, want %q", got, tc.want)
+					}
+				})
 			}
 		})
 	}

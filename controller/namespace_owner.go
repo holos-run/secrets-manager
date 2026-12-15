@@ -18,11 +18,12 @@ import (
 // NamespaceOwnerReconciler binds the creator of a new organization or project
 // Namespace owner of it, once. The Namespace admission policy admits an
 // organization or project only with a creator annotation equal to the user
-// who creates it, or, for the console's and the platform ServiceAccounts,
-// with none, so the annotation names who asked. Once the binding is
-// written, or there is none to write, the reconciler marks the Namespace with
-// the owner-bound annotation and never binds its creator again: an owner who
-// removes the creator's binding has removed it for good.
+// who creates it, or, for the console's ServiceAccount and for the platform
+// ServiceAccounts in the Namespaces the param names, with none, so the
+// annotation names who asked. Once the binding is written, or there is none
+// to write, the reconciler marks the Namespace with the owner-bound
+// annotation and never binds its creator again: an owner who removes the
+// creator's binding has removed it for good.
 //
 // It binds only people, users whose names start with the subject prefix. A
 // ServiceAccount, or another non-person, that creates an organization or
@@ -58,7 +59,9 @@ func (r *NamespaceOwnerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		// The console's ServiceAccount creates Namespaces without a creator
 		// in the annotations and shadow modes, and grants by annotation; a
 		// platform ServiceAccount of the policy param, such as Argo CD,
-		// may create them without one too, and grants as it chooses.
+		// may create the Namespaces the param names without one too, and
+		// grants as it chooses. Such a Namespace is never marked
+		// owner-bound.
 		return ctrl.Result{}, nil
 	}
 
