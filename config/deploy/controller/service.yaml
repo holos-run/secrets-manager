@@ -1,0 +1,17 @@
+# The metrics of both replicas, over HTTPS, scraped by config/monitoring.
+apiVersion: v1
+kind: Service
+metadata:
+  name: secrets-manager-controller
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+spec:
+  selector:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https

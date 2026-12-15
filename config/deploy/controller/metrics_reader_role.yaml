@@ -1,0 +1,14 @@
+# Reading the controller's metrics. The controller serves them over HTTPS
+# only to a client whose bearer token the API server authenticates and
+# authorizes for get on /metrics. Bind this ClusterRole to the ServiceAccount
+# of the Prometheus that scrapes it, config/monitoring.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: secrets-manager-controller-metrics-reader
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+rules:
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]

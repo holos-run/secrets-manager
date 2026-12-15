@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/controller"
 )
 
 // grants reports whether a rule grants verb on resource in group.
@@ -263,8 +264,9 @@ func isBindable(name string) bool {
 }
 
 // TestHolosClusterRoleNames keeps the lists of bindable holos ClusterRoles in
-// the controller and RoleBinding subjects policies and the controller's RBAC
-// equal to the organization and project roles in config/rbac.
+// the controller and RoleBinding subjects policies, the controller's RBAC and
+// the controller itself equal to the organization and project roles in
+// config/rbac.
 func TestHolosClusterRoleNames(t *testing.T) {
 	var want []string
 	for name := range rbacClusterRoles(t) {
@@ -284,8 +286,8 @@ func TestHolosClusterRoleNames(t *testing.T) {
 	}
 
 	var bind []string
-	controller := readObjects[rbacv1.ClusterRole](t, "ClusterRole", filepath.Join("deploy", "controller", "cluster_role.yaml"))
-	for _, r := range controller[0].Rules {
+	controllerRoles := readObjects[rbacv1.ClusterRole](t, "ClusterRole", filepath.Join("deploy", "controller", "cluster_role.yaml"))
+	for _, r := range controllerRoles[0].Rules {
 		if slices.Contains(r.Resources, "clusterroles") && slices.Contains(r.Verbs, "bind") {
 			bind = append(bind, r.ResourceNames...)
 		}
@@ -293,6 +295,12 @@ func TestHolosClusterRoleNames(t *testing.T) {
 	sort.Strings(bind)
 	if !slices.Equal(bind, want) {
 		t.Errorf("controller ClusterRole bind resourceNames: got %v, want %v", bind, want)
+	}
+
+	got := controller.HolosClusterRoles()
+	sort.Strings(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("controller.HolosClusterRoles: got %v, want %v", got, want)
 	}
 }
 

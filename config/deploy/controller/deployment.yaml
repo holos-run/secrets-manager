@@ -1,0 +1,75 @@
+# The controller runs as its own Deployment, from the same image as the
+# console, with the controller subcommand. Two replicas elect a leader with a
+# Lease in this Namespace; only the leader reconciles, and the other takes
+# over when it goes. Both serve metrics from their caches, over HTTPS with a
+# self-signed certificate, to clients that may get /metrics.
+#
+# Run it with the same --namespace-prefix, --organization-prefix,
+# --project-prefix and --metadata-domain as the console, equal to the policy
+# param. Set the image with a kustomize images entry.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secrets-manager-controller
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: secrets-manager
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: secrets-manager
+        app.kubernetes.io/component: controller
+    spec:
+      serviceAccountName: secrets-manager-controller
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: secrets-manager
+              app.kubernetes.io/component: controller
+      containers:
+        - name: controller
+          image: ghcr.io/holos-run/secrets-manager:latest
+          args:
+            - controller
+            - --leader-elect
+            - --leader-election-namespace=secrets-manager
+            - --metrics-bind-address=:8443
+            - --health-probe-bind-address=:8081
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

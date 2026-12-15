@@ -66,6 +66,7 @@ func Command() *cobra.Command {
 	}
 
 	cmd.SetVersionTemplate("{{.Version}}\n")
+	cmd.AddCommand(controllerCommand())
 
 	// Hide the help command
 	cmd.SetHelpCommand(&cobra.Command{Hidden: true})

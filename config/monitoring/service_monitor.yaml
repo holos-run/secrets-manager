@@ -1,0 +1,31 @@
+# Scrapes the metrics of both controller replicas, through the
+# secrets-manager-controller Service. The job label of the series is the
+# Service's name, which the alerts select.
+#
+# The controller serves metrics over HTTPS to a client whose bearer token the
+# API server authorizes for get on /metrics: bind the
+# secrets-manager-controller-metrics-reader ClusterRole to Prometheus's
+# ServiceAccount. Each replica serves a self-signed certificate, so the scrape
+# skips its verification; the traffic is still encrypted and the token still
+# checked. A cert-manager certificate, verified with tlsConfig.ca and
+# serverName, is the production choice.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: secrets-manager-controller
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: secrets-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: https
+      scheme: https
+      interval: 30s
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tlsConfig:
+        insecureSkipVerify: true
