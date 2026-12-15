@@ -29,6 +29,10 @@ docker rm "$id"
 ./secrets-manager migrate --help
 ```
 
+`go install` or `go run` of `github.com/holos-run/secrets-manager/cmd@v0.22.0`
+does not build: the binary embeds the console's web UI, which the release
+image holds and the Go module does not. Use the binary from the image.
+
 `migrate --dry-run` needs `list` on Namespaces, Secrets, Roles, RoleBindings
 and ScheduledGrants, and `get` on the param. It reads Secrets as metadata
 only, never their data, but RBAC cannot grant `list` of metadata alone: a

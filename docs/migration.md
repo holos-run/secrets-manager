@@ -218,6 +218,12 @@ Secret.
 
 ## migrate --dry-run
 
+The command is the `secrets-manager` binary of the release image,
+`/bin/secrets-manager`. `go run` or `go install` of
+`github.com/holos-run/secrets-manager/cmd@<version>` does not build: the
+binary embeds `console/dist`, the built web UI, which is not in the module.
+In a checkout, run `make generate` before `go run ./cmd migrate`.
+
 ```bash
 secrets-manager migrate --dry-run [--kubeconfig PATH] [--context NAME]
 ```
