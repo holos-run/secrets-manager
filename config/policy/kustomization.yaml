@@ -4,14 +4,27 @@
 # allowed, which roles a ScheduledGrant may name, and how far the controller's
 # bind and escalate reach. They need Kubernetes 1.30 or later.
 #
-# Every policy fails closed (failurePolicy: Fail), and every binding denies
-# when its param, the secrets-manager-policy ConfigMap, is missing. The
-# ConfigMap is in the secrets-manager Namespace, which must exist first.
+# Every policy fails closed (failurePolicy: Fail), and every binding with a
+# param denies when the param, the secrets-manager-policy ConfigMap, is
+# missing. The ConfigMap is in the secrets-manager Namespace, which must exist
+# first.
+#
+# The API server looks up a binding's param before it evaluates the policy's
+# matchConditions, so a binding with a param must never match a request the
+# secrets manager does not police: a missing param would refuse it. The
+# bindings of the policies on Namespaces, Secrets and RoleBindings select
+# organization and project Namespaces by their labels; the checks that must
+# hold everywhere, the controller fence and the name squatting check, have no
+# param. Label selectors cannot read the param, so they, and those policies,
+# name the metadata domain, holos.run, themselves: an install with another
+# metadata domain patches them to match (TestHardcodedValues keeps them equal
+# to params.yaml).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - params.yaml
   - namespace_create.yaml
+  - namespace_unmanaged.yaml
   - namespace_update.yaml
   - secret.yaml
   - secret_delete.yaml

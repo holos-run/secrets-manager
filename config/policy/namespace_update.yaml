@@ -1,8 +1,9 @@
 # holos-secrets-manager-namespace-update guards the metadata the secrets
-# manager trusts on Namespaces:
+# manager trusts on organization and project Namespaces. Its binding selects
+# an update whose old or new Namespace carries the holos labels:
 #
-#   - the holos labels and the creator annotation never change, on any
-#     Namespace, so no Namespace becomes an organization or project, or
+#   - the holos labels and the creator annotation never change, so no
+#     Namespace becomes an organization or project, stops being one, or
 #     changes owner, after it is created;
 #   - on an organization or project Namespace, the share annotations change
 #     only by the console's ServiceAccount, and the default sharing
@@ -139,6 +140,18 @@ metadata:
 spec:
   policyName: holos-secrets-manager-namespace-update
   validationActions: [Deny]
+  # An update matches if the old or the new Namespace carries the holos
+  # labels, so the labels can be neither added nor removed, and a missing
+  # param refuses updates of organization and project Namespaces, and of no
+  # other.
+  matchResources:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: holos.run
+      matchExpressions:
+        - key: holos.run/resource-type
+          operator: In
+          values: [organization, project]
   paramRef:
     name: secrets-manager-policy
     namespace: secrets-manager

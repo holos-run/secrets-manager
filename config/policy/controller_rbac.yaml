@@ -6,6 +6,13 @@
 #   - per-secret Roles, holos-secret-<hash>-viewer and -editor, whose every
 #     rule grants get, update or patch on exactly one Secret;
 #   - RoleBindings whose roleRef is a holos ClusterRole or a per-secret Role.
+#
+# The fence has no param, so it holds in every Namespace even when the
+# secrets-manager-policy ConfigMap is missing; without a param it cannot
+# refuse anyone else's writes either. It names the controller's user and the
+# metadata domain itself: keep them equal to config/deploy/controller and to
+# the controllerServiceAccount and metadataDomain of the param, as
+# TestHardcodedValues checks.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -15,9 +22,6 @@ metadata:
     app.kubernetes.io/component: policy
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
     resourceRules:
       - apiGroups: ["rbac.authorization.k8s.io"]
@@ -26,10 +30,10 @@ spec:
         resources: ["roles", "rolebindings"]
   matchConditions:
     - name: controller
-      expression: request.userInfo.username == params.data.controllerServiceAccount
+      expression: request.userInfo.username == 'system:serviceaccount:secrets-manager:secrets-manager-controller'
   variables:
     - name: domain
-      expression: params.data.metadataDomain
+      expression: "'holos.run'"
     - name: target
       expression: 'request.operation == "DELETE" ? oldObject : object'
     - name: secretRoleName
@@ -76,7 +80,3 @@ metadata:
 spec:
   policyName: holos-secrets-manager-controller-rbac
   validationActions: [Deny]
-  paramRef:
-    name: secrets-manager-policy
-    namespace: secrets-manager
-    parameterNotFoundAction: Deny

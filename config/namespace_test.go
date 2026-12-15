@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	namespaceCreate = "holos-secrets-manager-namespace-create"
+	namespaceCreate    = "holos-secrets-manager-namespace-create"
+	namespaceUnmanaged = "holos-secrets-manager-namespace-unmanaged"
 	namespaceUpdate = "holos-secrets-manager-namespace-update"
 )
 
@@ -29,12 +30,12 @@ func TestNamespaceCreate(t *testing.T) {
 
 	t.Run("unlabelled namespace denied for a person", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("squat")}}
-		requireDenied(t, as(t, bob).Create(ctx, ns), namespaceCreate, "needs create unmanagednamespaces")
+		requireDenied(t, as(t, bob).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
 	})
 
 	t.Run("unlabelled namespace with a project name denied for a person", func(t *testing.T) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "holos-prj-" + uniqueName("squat")}}
-		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "needs create unmanagednamespaces")
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
 	})
 
 	t.Run("unlabelled namespace allowed with create unmanagednamespaces", func(t *testing.T) {
@@ -59,10 +60,10 @@ func TestNamespaceCreate(t *testing.T) {
 		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "must be named")
 	})
 
-	t.Run("organization must be managed by the metadata domain", func(t *testing.T) {
+	t.Run("organization managed by another domain is an unmanaged namespace", func(t *testing.T) {
 		ns := organizationNamespace(uniqueName("org"), alice)
 		ns.Labels[managedByLabel] = "example.com"
-		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceCreate, "app.kubernetes.io/managed-by label")
+		requireDenied(t, as(t, alice).Create(ctx, ns), namespaceUnmanaged, "needs create unmanagednamespaces")
 	})
 
 	t.Run("organization owner creates a project", func(t *testing.T) {

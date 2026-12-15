@@ -1,17 +1,19 @@
-# holos-secrets-manager-namespace-create decides who may create which
-# Namespace. RBAC cannot limit create namespaces by name or label, so a person
-# granted it (holos-namespace-creator) may create only:
+# holos-secrets-manager-namespace-create decides who may create an
+# organization or project Namespace. Its binding selects a Namespace that
+# carries the holos labels, app.kubernetes.io/managed-by of the metadata
+# domain and a resource-type of organization or project, so a missing param
+# refuses organizations and projects, and no other Namespace. A person granted
+# create namespaces (holos-namespace-creator) may create:
 #
-#   - an organization, labelled with the holos labels, named
-#     {namespacePrefix}{organizationPrefix}{organization}, if they hold
-#     create organizations.secrets.holos.run (holos-org-creator);
-#   - a project, labelled with the holos labels, named
-#     {namespacePrefix}{projectPrefix}{project}, in an organization they own,
-#     that is if they hold create projects.secrets.holos.run in the
-#     organization Namespace (holos-org-owner);
-#   - any other Namespace only if they hold
-#     create unmanagednamespaces.secrets.holos.run, so the grant cannot squat
-#     names.
+#   - an organization, named {namespacePrefix}{organizationPrefix}{organization},
+#     if they hold create organizations.secrets.holos.run (holos-org-creator);
+#   - a project, named {namespacePrefix}{projectPrefix}{project}, in an
+#     organization they own, that is if they hold
+#     create projects.secrets.holos.run in the organization Namespace
+#     (holos-org-owner).
+#
+# Any other Namespace needs create unmanagednamespaces.secrets.holos.run, which
+# holos-secrets-manager-namespace-unmanaged checks with no param.
 #
 # An organization or project carries the creator annotation, equal to the
 # user who creates it; the controller binds that user owner. The console's
@@ -59,20 +61,6 @@ spec:
       expression: params.data.namespacePrefix + params.data.organizationPrefix + variables.organization
   validations:
     - expression: >-
-        variables.isOrganization || variables.isProject ||
-        authorizer.group('secrets.holos.run').resource('unmanagednamespaces').check('create').allowed()
-      message: >-
-        a Namespace that is not a holos organization or project needs
-        create unmanagednamespaces.secrets.holos.run
-      reason: Forbidden
-    - expression: >-
-        !(variables.isOrganization || variables.isProject) ||
-        variables.labels[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain
-      message: >-
-        an organization or project Namespace must carry the
-        app.kubernetes.io/managed-by label of the metadata domain
-      reason: Invalid
-    - expression: >-
         !(variables.isOrganization || variables.isProject) ||
         variables.annotations[?(variables.domain + '/creator')].orValue('') == request.userInfo.username
       message: >-
@@ -119,6 +107,14 @@ metadata:
 spec:
   policyName: holos-secrets-manager-namespace-create
   validationActions: [Deny]
+  matchResources:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: holos.run
+      matchExpressions:
+        - key: holos.run/resource-type
+          operator: In
+          values: [organization, project]
   paramRef:
     name: secrets-manager-policy
     namespace: secrets-manager

@@ -14,8 +14,12 @@ import (
 	"github.com/google/cel-go/cel"
 	"google.golang.org/protobuf/types/known/structpb"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
 )
 
 // grants reports whether a rule grants verb on resource in group.
@@ -193,5 +197,137 @@ func TestHolosClusterRoleNames(t *testing.T) {
 	sort.Strings(bind)
 	if !slices.Equal(bind, want) {
 		t.Errorf("controller ClusterRole bind resourceNames: got %v, want %v", bind, want)
+	}
+}
+
+// policyFiles returns the files of the policy base.
+func policyFiles(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("policy", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// param returns the data of the secrets-manager-policy ConfigMap.
+func param(t *testing.T) map[string]string {
+	t.Helper()
+	cms := readObjects[corev1.ConfigMap](t, "ConfigMap", filepath.Join("policy", "params.yaml"))
+	if len(cms) != 1 {
+		t.Fatalf("params.yaml: want one ConfigMap, got %d", len(cms))
+	}
+	return cms[0].Data
+}
+
+// holosSelector is the label selector of organization and project
+// Namespaces in the metadata domain.
+func holosSelector(domain string) *metav1.LabelSelector {
+	return &metav1.LabelSelector{
+		MatchLabels: map[string]string{"app.kubernetes.io/managed-by": domain},
+		MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key:      domain + "/resource-type",
+			Operator: metav1.LabelSelectorOpIn,
+			Values:   []string{"organization", "project"},
+		}},
+	}
+}
+
+// TestParamBindingsScoped keeps a missing param from refusing requests the
+// secrets manager does not police. The API server looks up a binding's param
+// before it evaluates matchConditions, and the bindings deny when the param
+// is missing, so the binding of a policy with a param that matches anything
+// but the secrets manager's own resources must select organization and
+// project Namespaces by their labels.
+func TestParamBindingsScoped(t *testing.T) {
+	files := policyFiles(t)
+	policies := readObjects[admissionregistrationv1.ValidatingAdmissionPolicy](t, "ValidatingAdmissionPolicy", files...)
+	bindings := make(map[string][]admissionregistrationv1.ValidatingAdmissionPolicyBinding)
+	for _, b := range readObjects[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, "ValidatingAdmissionPolicyBinding", files...) {
+		bindings[b.Spec.PolicyName] = append(bindings[b.Spec.PolicyName], b)
+	}
+	want := holosSelector(param(t)["metadataDomain"])
+
+	for _, p := range policies {
+		if len(bindings[p.Name]) == 0 {
+			t.Errorf("%s: no binding", p.Name)
+		}
+		if p.Spec.ParamKind == nil {
+			for _, b := range bindings[p.Name] {
+				if b.Spec.ParamRef != nil {
+					t.Errorf("%s: binding %s has a paramRef, but the policy has no paramKind", p.Name, b.Name)
+				}
+			}
+			continue
+		}
+		ownOnly := true
+		for _, r := range p.Spec.MatchConstraints.ResourceRules {
+			if !slices.Equal(r.APIGroups, []string{secretsv1alpha1.GroupName}) {
+				ownOnly = false
+			}
+		}
+		for _, b := range bindings[p.Name] {
+			if b.Spec.ParamRef == nil || b.Spec.ParamRef.ParameterNotFoundAction == nil ||
+				*b.Spec.ParamRef.ParameterNotFoundAction != admissionregistrationv1.DenyAction {
+				t.Errorf("%s: binding %s must deny when the param is missing", p.Name, b.Name)
+			}
+			if ownOnly {
+				continue
+			}
+			m := b.Spec.MatchResources
+			if m == nil {
+				t.Errorf("%s: binding %s matches every Namespace", p.Name, b.Name)
+				continue
+			}
+			selector := m.NamespaceSelector
+			if m.ObjectSelector != nil && reflect.DeepEqual(m.ObjectSelector, want) {
+				selector = m.ObjectSelector
+			}
+			if !reflect.DeepEqual(selector, want) {
+				t.Errorf("%s: binding %s selects %v, want organization and project Namespaces, %v", p.Name, b.Name, selector, want)
+			}
+		}
+	}
+}
+
+// TestHardcodedValues keeps the values the param-free policies name
+// themselves equal to the param and to the deploy base.
+func TestHardcodedValues(t *testing.T) {
+	data := param(t)
+	files := policyFiles(t)
+	for _, p := range readObjects[admissionregistrationv1.ValidatingAdmissionPolicy](t, "ValidatingAdmissionPolicy", files...) {
+		if p.Spec.ParamKind != nil {
+			continue
+		}
+		for _, v := range p.Spec.Variables {
+			if v.Name != "domain" {
+				continue
+			}
+			var got string
+			evaluate(t, v.Expression, &got)
+			if got != data["metadataDomain"] {
+				t.Errorf("%s: domain %q, want the param's metadataDomain %q", p.Name, got, data["metadataDomain"])
+			}
+		}
+		if p.Name == "holos-secrets-manager-controller-rbac" {
+			if len(p.Spec.MatchConditions) != 1 ||
+				!strings.Contains(p.Spec.MatchConditions[0].Expression, "'"+data["controllerServiceAccount"]+"'") {
+				t.Errorf("%s: matchConditions %v must name the param's controllerServiceAccount %q",
+					p.Name, p.Spec.MatchConditions, data["controllerServiceAccount"])
+			}
+		}
+	}
+
+	sas := readObjects[corev1.ServiceAccount](t, "ServiceAccount",
+		filepath.Join("deploy", "controller", "service_account.yaml"),
+		filepath.Join("deploy", "console", "base", "service_account.yaml"))
+	var users []string
+	for _, sa := range sas {
+		users = append(users, "system:serviceaccount:"+sa.Namespace+":"+sa.Name)
+	}
+	for _, key := range []string{"controllerServiceAccount", "consoleServiceAccount"} {
+		if !slices.Contains(users, data[key]) {
+			t.Errorf("param %s %q is none of the deploy ServiceAccounts %v", key, data[key], users)
+		}
 	}
 }

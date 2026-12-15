@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -211,9 +212,12 @@ func waitForPolicies(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("waiting for the sentinel policy: %w", err)
 	}
+	alices, err := impersonate(alice)
+	if err != nil {
+		return err
+	}
 	err = wait.PollUntilContextCancel(ctx, 100*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-param-probe"}}
-		return admin.Create(ctx, ns, client.DryRunAll) == nil, nil
+		return alices.Create(ctx, organizationNamespace("param-probe", alice), client.DryRunAll) == nil, nil
 	})
 	if err != nil {
 		return fmt.Errorf("waiting for the policy param: %w", err)
@@ -265,18 +269,30 @@ func requireEnv(t *testing.T) {
 // user is a ServiceAccount user name.
 func as(t *testing.T, user string, groups ...string) client.Client {
 	t.Helper()
-	groups = append(groups, "system:authenticated")
-	if sa, ok := strings.CutPrefix(user, "system:serviceaccount:"); ok {
-		ns, _, _ := strings.Cut(sa, ":")
-		groups = append(groups, "system:serviceaccounts", "system:serviceaccounts:"+ns)
-	}
-	cfg := rest.CopyConfig(adminConfig)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: groups}
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	c, err := impersonate(user, groups...)
 	if err != nil {
 		t.Fatalf("building client for %s: %v", user, err)
 	}
 	return c
+}
+
+// impersonate returns a client that impersonates user, in groups and in the
+// groups the API server would add: the groups userGroups returns.
+func impersonate(user string, groups ...string) (client.Client, error) {
+	cfg := rest.CopyConfig(adminConfig)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: userGroups(user, groups...)}
+	return client.New(cfg, client.Options{Scheme: scheme})
+}
+
+// userGroups returns the groups a client from as(user, groups...) has, in
+// the order the API server sees them.
+func userGroups(user string, groups ...string) []string {
+	groups = append(slices.Clone(groups), "system:authenticated")
+	if sa, ok := strings.CutPrefix(user, "system:serviceaccount:"); ok {
+		ns, _, _ := strings.Cut(sa, ":")
+		groups = append(groups, "system:serviceaccounts", "system:serviceaccounts:"+ns)
+	}
+	return groups
 }
 
 // requireAllowed fails the test if the request was refused.
