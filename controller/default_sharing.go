@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -46,7 +47,10 @@ import (
 // was applied to, once every RoleBinding of it is written. A RoleBinding of
 // the name to write that is already there and is not the Secret's, of the
 // same role and subject, such as one written for an earlier Secret of the
-// same name, it deletes and writes again. A RoleBinding an owner deletes later is not written again,
+// same name, it deletes and writes again. One of the Secret that binds the
+// same role to the same subject with another expiry, which a person wrote
+// when they created the Secret, it leaves as it is, with a warning Event: the
+// person's grant stands. A RoleBinding an owner deletes later is not written again,
 // and a Secret created again under the same name gets the default sharing of
 // the project anew.
 //
@@ -205,10 +209,21 @@ func (r *DefaultSharingReconciler) apply(ctx context.Context, secret *metav1.Par
 			if g.Exp != nil {
 				rb.Annotations[r.ExpiresAnnotation()] = time.Unix(*g.Exp, 0).UTC().Format(time.RFC3339)
 			}
-			if err := createBinding(ctx, r.Client, r.APIReader, rb, func(rb *rbacv1.RoleBinding) bool {
+			err := createBinding(ctx, r.Client, r.APIReader, rb, r.ExpiresAnnotation(), func(rb *rbacv1.RoleBinding) bool {
 				owner := secretOwner(rb.OwnerReferences, secret.Name)
 				return owner != nil && owner.UID == secret.UID
-			}); err != nil {
+			})
+			if errors.Is(err, errOtherExpiry) {
+				// A person granted the role to the subject with another
+				// expiry: their grant stands.
+				logger.Info("not applying a default grant: a person's grant of the role to the subject has another expiry",
+					"namespace", rb.Namespace, "rolebinding", rb.Name, "role", role, "subject", subject.Name)
+				r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "DefaultSharingNotApplied", "DefaultSharing",
+					"default grant of %s to %s not applied to Secret %s: RoleBinding %s binds it with another expiry",
+					tier, subject.Name, secret.Name, rb.Name)
+				continue
+			}
+			if err != nil {
 				return fmt.Errorf("writing default grant of %s to %s %s: %w", role, subject.Kind, subject.Name, err)
 			}
 			logger.Info("applied default sharing", "namespace", rb.Namespace, "rolebinding", rb.Name,

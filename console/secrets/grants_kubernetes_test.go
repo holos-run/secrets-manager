@@ -16,6 +16,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 
+	"github.com/holos-run/secrets-manager/console/bindings"
 	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
@@ -44,6 +45,28 @@ func TestGrantWriter(t *testing.T) {
 		return false, nil, nil
 	})
 
+	// harry's binding is there with another expiry; the binding of ivy's
+	// name binds another subject.
+	owner := bindings.SecretOwnerReference("db", "uid-db", false)
+	viewer := bindings.SecretRoleName("db", bindings.SecretViewer)
+	for _, existing := range []struct{ principal, subject, expires string }{
+		{"harry@example.com", "oidc:harry@example.com", "2030-01-01T00:00:00Z"},
+		{"ivy@example.com", "oidc:someone@example.com", ""},
+	} {
+		name := bindings.SecretBindingName(viewer, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:" + existing.principal})
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, OwnerReferences: []metav1.OwnerReference{owner}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: viewer},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: existing.subject}},
+		}
+		if existing.expires != "" {
+			rb.Annotations = map[string]string{r.ExpiresAnnotation(): existing.expires}
+		}
+		if _, err := cs.RbacV1().RoleBindings(ns).Create(context.Background(), rb, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	h := NewProjectScopedHandler(NewK8sClient(cs, r), nil)
 	g := &grantWriter{
 		h: h, cs: cs, claims: &rpc.Claims{Email: "alice@example.com"},
@@ -58,6 +81,8 @@ func TestGrantWriter(t *testing.T) {
 		{Principal: "erin@example.com", Role: consolev1.Role_ROLE_EDITOR},
 		{Principal: "frank@example.com", Role: consolev1.Role_ROLE_VIEWER, Nbf: ptr.To(now.Unix() + 60)},
 		{Principal: "gina example.com", Role: consolev1.Role_ROLE_VIEWER},
+		{Principal: "harry@example.com", Role: consolev1.Role_ROLE_VIEWER},
+		{Principal: "ivy@example.com", Role: consolev1.Role_ROLE_VIEWER},
 	}, []*consolev1.ShareGrant{
 		{Principal: "Platform", Role: consolev1.Role_ROLE_VIEWER},
 		{Principal: "Ops", Role: consolev1.Role_ROLE_EDITOR, Exp: ptr.To(now.Unix() + 3600)},
@@ -78,6 +103,8 @@ func TestGrantWriter(t *testing.T) {
 		{consolev1.GrantState_GRANT_STATE_FAILED, "permission denied: requires project owner"},
 		{consolev1.GrantState_GRANT_STATE_FAILED, msgLater},
 		{consolev1.GrantState_GRANT_STATE_FAILED, "white space or a control character in the principal, which no person's name has"},
+		{consolev1.GrantState_GRANT_STATE_FAILED, "a binding of this role to harry@example.com already exists with another expiry"},
+		{consolev1.GrantState_GRANT_STATE_FAILED, "a RoleBinding of the name of the grant to ivy@example.com already exists, and binds another role or other subjects"},
 		{consolev1.GrantState_GRANT_STATE_SKIPPED, msgDefault},
 		{consolev1.GrantState_GRANT_STATE_WRITTEN, ""},
 	}
@@ -92,8 +119,8 @@ func TestGrantWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 2 {
-		t.Fatalf("wrote %d RoleBindings, want bob's and Ops's", len(list.Items))
+	if len(list.Items) != 4 {
+		t.Fatalf("%d RoleBindings, want harry's and ivy's, and bob's and Ops's written", len(list.Items))
 	}
 	for _, rb := range list.Items {
 		if len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != "uid-db" {

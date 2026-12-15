@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -222,6 +224,94 @@ func TestDefaultSharing(t *testing.T) {
 		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.UID) {
 			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
 		}
+	})
+
+	// expiringBinding returns the binding of the viewer Role of a Secret to
+	// carol, owned by the Secret, that expires at.
+	expiringBinding := func(secret *metav1.PartialObjectMetadata, at time.Time, annotations map[string]string) *rbacv1.RoleBinding {
+		subject := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol}
+		role := bindings.SecretRoleName(secret.Name, bindings.SecretViewer)
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:       secret.Namespace,
+				Name:            bindings.SecretBindingName(role, subject),
+				Annotations:     map[string]string{domain + "/expires": at.UTC().Format(time.RFC3339)},
+				OwnerReferences: []metav1.OwnerReference{bindings.SecretOwnerReference(secret.Name, secret.UID, false)},
+			},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
+			Subjects: []rbacv1.Subject{subject},
+		}
+		for k, v := range annotations {
+			rb.Annotations[k] = v
+		}
+		return rb
+	}
+
+	// withRoles creates a Secret as alice in a stamped project whose default
+	// sharing grants carol viewer, and reconciles its Roles.
+	withRoles := func(t *testing.T) *metav1.PartialObjectMetadata {
+		t.Helper()
+		f := newFixture(t)
+		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		stamp(t, f.projectNamespace, now.Add(-time.Minute))
+		secret := newSecret(t, alice, f.projectNamespace, "db")
+		if _, err := roles.Reconcile(ctx, request(secret)); err != nil {
+			t.Fatalf("reconcile roles: %v", err)
+		}
+		var viewer rbacv1.Role
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: bindings.SecretRoleName("db", bindings.SecretViewer)}, &viewer))
+		synced(t, &viewer)
+		return secret
+	}
+
+	t.Run("leaves a person's grant of the default's role and subject with another expiry", func(t *testing.T) {
+		secret := withRoles(t)
+		// alice, the project's owner, granted carol viewer for an hour.
+		mine := expiringBinding(secret, now.Add(time.Hour), nil)
+		must(t, as(t, alice).Create(ctx, mine))
+
+		rec := events.NewFakeRecorder(10)
+		withEvents := *r
+		withEvents.Recorder = rec
+		if _, err := withEvents.Reconcile(ctx, request(secret)); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		select {
+		case e := <-rec.Events:
+			if !strings.Contains(e, "DefaultSharingNotApplied") {
+				t.Errorf("event %q, want DefaultSharingNotApplied", e)
+			}
+		default:
+			t.Error("want a warning Event of the default grant not applied")
+		}
+		var got rbacv1.RoleBinding
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(mine), &got))
+		if got.UID != mine.UID || got.Annotations[domain+"/expires"] != mine.Annotations[domain+"/expires"] {
+			t.Errorf("want alice's binding left as it is, got %v", got.Annotations)
+		}
+		requireMarked(t, secret)
+	})
+
+	t.Run("writes again its own binding of the default with another expiry", func(t *testing.T) {
+		secret := withRoles(t)
+		// Written on an earlier attempt, when the default grant expired.
+		earlier := expiringBinding(secret, now.Add(time.Hour), map[string]string{
+			domain + "/granted-by": DefaultControllerUser,
+			domain + "/source":     SourceDefaultSharing,
+		})
+		must(t, mgr.GetClient().Create(ctx, earlier))
+
+		if _, err := r.Reconcile(ctx, request(secret)); err == nil {
+			t.Fatal("want an error while the binding of the earlier attempt is there")
+		}
+		if _, err := r.Reconcile(ctx, request(secret)); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		rb := requireBinding(t, secret, bindings.SecretViewer, rbacv1.UserKind, carol)
+		if got, ok := rb.Annotations[domain+"/expires"]; ok {
+			t.Errorf("want the default grant written without an expiry, got %q", got)
+		}
+		requireMarked(t, secret)
 	})
 
 	t.Run("does not apply to a Secret created before the project was stamped", func(t *testing.T) {

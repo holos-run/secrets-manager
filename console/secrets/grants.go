@@ -11,6 +11,7 @@ import (
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -54,6 +55,7 @@ const (
 	msgExpired  = "expired"
 	msgLater    = "a grant that starts later is not available in the kubernetes authorization mode yet"
 	msgPending  = "waiting for the controller to make the Secret's roles; send the request again to write it"
+	msgEarlier  = "waiting for the garbage collector to delete the binding of an earlier Secret of the name; send the request again to write it"
 	msgAsEditor = "written as editor of the Secret: deleting and sharing a Secret are for the project's owners"
 )
 
@@ -148,7 +150,7 @@ func (g *grantWriter) write(ctx context.Context, timeout time.Duration) bool {
 			if w.result.State != consolev1.GrantState_GRANT_STATE_PENDING {
 				continue
 			}
-			g.settle(ctx, w, bindings.Write(ctx, g.cs, w.binding))
+			g.settle(ctx, w, bindings.Write(ctx, g.cs, w.binding, g.h.k8s.Resolver.ExpiresAnnotation()))
 			done = done && w.result.State != consolev1.GrantState_GRANT_STATE_PENDING
 		}
 		return done, nil
@@ -161,12 +163,19 @@ func (g *grantWriter) write(ctx context.Context, timeout time.Duration) bool {
 }
 
 // settle sets the result of a grant from the error of writing its
-// RoleBinding. A missing Role, a binding of the name the controller has not
-// cleared yet, and a busy or unreachable API leave it pending; a refusal,
-// such as a person who may not write RoleBindings or bind the Role, fails
-// it.
+// RoleBinding. A missing Role, a binding of the name of an earlier Secret of
+// the name, which the garbage collector deletes, and a busy or unreachable
+// API leave it pending. A refusal, such as a person who may not write
+// RoleBindings or bind the Role, fails it, and so does a binding of the name
+// that is not the grant's, such as one of another expiry.
 func (g *grantWriter) settle(ctx context.Context, w *grantWrite, err error) {
-	if err == nil {
+	principal := w.result.Grant.Principal
+	fail := func(msg string) {
+		w.result.State = consolev1.GrantState_GRANT_STATE_FAILED
+		w.result.Message = msg
+	}
+	switch {
+	case err == nil:
 		w.result.State = consolev1.GrantState_GRANT_STATE_WRITTEN
 		w.result.Message = w.note
 		slog.InfoContext(ctx, "secret grant written",
@@ -177,21 +186,29 @@ func (g *grantWriter) settle(ctx context.Context, w *grantWrite, err error) {
 			slog.String("project", g.project),
 			slog.String("rolebinding", w.binding.Name),
 			slog.String("role", w.binding.RoleRef.Name),
-			slog.String("principal", w.result.Grant.Principal),
+			slog.String("principal", principal),
 			slog.String("sub", g.claims.Sub),
 			slog.String("email", g.claims.Email),
 		)
 		return
+	case errors.Is(err, bindings.ErrOtherExpiry):
+		fail(fmt.Sprintf("a binding of this role to %s already exists with another expiry", principal))
+		return
+	case errors.Is(err, bindings.ErrOtherBinding):
+		fail(fmt.Sprintf("a RoleBinding of the name of the grant to %s already exists, and binds another role or other subjects", principal))
+		return
+	case apierrors.IsAlreadyExists(err):
+		w.result.Message = msgEarlier
+		return
 	}
-	what := fmt.Sprintf("the grant to %s", w.result.Grant.Principal)
+	what := fmt.Sprintf("the grant to %s", principal)
 	var cerr *connect.Error
 	if !errors.As(authz.KubeError(err, g.h.scope(g.project), what, needOwner), &cerr) {
 		return
 	}
 	switch cerr.Code() {
 	case connect.CodePermissionDenied, connect.CodeInvalidArgument, connect.CodeInternal:
-		w.result.State = consolev1.GrantState_GRANT_STATE_FAILED
-		w.result.Message = cerr.Message()
+		fail(cerr.Message())
 	}
 }
 

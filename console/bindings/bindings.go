@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -122,13 +123,28 @@ func Subject(prefix, kind, principal string) (rbacv1.Subject, error) {
 	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: kind, Name: name}, nil
 }
 
+// The errors of Write for a RoleBinding of the name that is already there
+// and is not rb, which Write leaves as it is.
+var (
+	// ErrOtherExpiry: it binds the same role to the same subjects, with
+	// another expiry or none.
+	ErrOtherExpiry = errors.New("binds the role to the subjects with another expiry")
+	// ErrOtherBinding: it binds another role, or to other subjects.
+	ErrOtherBinding = errors.New("binds another role or other subjects")
+)
+
 // Write creates rb with cs, as whoever cs calls the API as: the API server's
 // escalation check lets a person bind only a role they hold, and only one
 // that exists. A RoleBinding of the name already there counts as written
-// when it binds the same role to the same subjects and has every owner rb
-// has, so writing again, such as on a retry, is harmless. Any other is left
-// as it is, and Write returns the AlreadyExists error.
-func Write(ctx context.Context, cs kubernetes.Interface, rb *rbacv1.RoleBinding) error {
+// when it binds the same role to the same subjects, with the same value of
+// the expires annotation, the annotation key expires, or none if rb has none,
+// and has every owner rb has, so writing again, such as on a retry, is
+// harmless. Any other is left as it is. For one being deleted, or one of an
+// earlier owner of the name of an owner of rb, such as a Secret deleted and
+// created again, which the garbage collector deletes, Write returns the
+// AlreadyExists error; for any other, an error that wraps ErrOtherExpiry or
+// ErrOtherBinding.
+func Write(ctx context.Context, cs kubernetes.Interface, rb *rbacv1.RoleBinding, expires string) error {
 	_, err := cs.RbacV1().RoleBindings(rb.Namespace).Create(ctx, rb, metav1.CreateOptions{})
 	if !apierrors.IsAlreadyExists(err) {
 		return err
@@ -137,11 +153,40 @@ func Write(ctx context.Context, cs kubernetes.Interface, rb *rbacv1.RoleBinding)
 	if getErr != nil {
 		return getErr
 	}
-	if got.DeletionTimestamp == nil && got.RoleRef == rb.RoleRef && slices.Equal(got.Subjects, rb.Subjects) &&
-		hasOwners(got.OwnerReferences, rb.OwnerReferences) {
-		return nil
+	switch {
+	case got.DeletionTimestamp != nil || earlierOwner(got.OwnerReferences, rb.OwnerReferences):
+		return err
+	case !hasOwners(got.OwnerReferences, rb.OwnerReferences) ||
+		got.RoleRef != rb.RoleRef || !slices.Equal(got.Subjects, rb.Subjects):
+		return fmt.Errorf("RoleBinding %s %w", rb.Name, ErrOtherBinding)
+	case !SameExpiry(got, rb, expires):
+		return fmt.Errorf("RoleBinding %s %w", rb.Name, ErrOtherExpiry)
 	}
-	return err
+	return nil
+}
+
+// SameExpiry reports whether two RoleBindings have the same value of the
+// expires annotation, the annotation key expires, or neither has it.
+func SameExpiry(a, b *rbacv1.RoleBinding, expires string) bool {
+	av, aok := a.Annotations[expires]
+	bv, bok := b.Annotations[expires]
+	return aok == bok && av == bv
+}
+
+// earlierOwner reports whether refs holds an owner of the kind and name of an
+// owner of want, but not of its UID: an object of the name deleted since.
+func earlierOwner(refs, want []metav1.OwnerReference) bool {
+	if hasOwners(refs, want) {
+		return false
+	}
+	for _, w := range want {
+		if slices.ContainsFunc(refs, func(r metav1.OwnerReference) bool {
+			return r.Kind == w.Kind && r.Name == w.Name && r.UID != w.UID
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasOwners reports whether refs holds an owner of each UID of want.

@@ -2,6 +2,7 @@ package bindings
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -56,27 +57,93 @@ func TestSubject(t *testing.T) {
 }
 
 func TestWrite(t *testing.T) {
-	ctx := context.Background()
+	const expires = "holos.run/expires"
 	owner := SecretOwnerReference("db", "uid-1", false)
-	binding := func(subject string, owners ...metav1.OwnerReference) *rbacv1.RoleBinding {
-		return &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "b", OwnerReferences: owners},
+	binding := func(subject string, owner metav1.OwnerReference, exp string) *rbacv1.RoleBinding {
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "b", OwnerReferences: []metav1.OwnerReference{owner}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: SecretRoleName("db", SecretViewer)},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: subject}},
 		}
+		if exp != "" {
+			rb.Annotations = map[string]string{expires: exp}
+		}
+		return rb
 	}
+	const t1, t2 = "2030-01-01T00:00:00Z", "2031-01-01T00:00:00Z"
 
-	cs := fake.NewClientset()
-	if err := Write(ctx, cs, binding("oidc:a", owner)); err != nil {
-		t.Fatalf("first write: %v", err)
+	tests := []struct {
+		name     string
+		existing *rbacv1.RoleBinding
+		write    *rbacv1.RoleBinding
+		// check reports whether the error of Write is the one wanted.
+		check func(error) bool
+	}{
+		{
+			name:  "new",
+			write: binding("oidc:a", owner, ""),
+			check: func(err error) bool { return err == nil },
+		},
+		{
+			name:     "the same again",
+			existing: binding("oidc:a", owner, ""),
+			write:    binding("oidc:a", owner, ""),
+			check:    func(err error) bool { return err == nil },
+		},
+		{
+			name:     "the same expiry again",
+			existing: binding("oidc:a", owner, t1),
+			write:    binding("oidc:a", owner, t1),
+			check:    func(err error) bool { return err == nil },
+		},
+		{
+			name:     "another expiry",
+			existing: binding("oidc:a", owner, t1),
+			write:    binding("oidc:a", owner, t2),
+			check:    func(err error) bool { return errors.Is(err, ErrOtherExpiry) },
+		},
+		{
+			name:     "an expiry where there is none",
+			existing: binding("oidc:a", owner, ""),
+			write:    binding("oidc:a", owner, t1),
+			check:    func(err error) bool { return errors.Is(err, ErrOtherExpiry) },
+		},
+		{
+			name:     "no expiry where there is one",
+			existing: binding("oidc:a", owner, t1),
+			write:    binding("oidc:a", owner, ""),
+			check:    func(err error) bool { return errors.Is(err, ErrOtherExpiry) },
+		},
+		{
+			name:     "another subject",
+			existing: binding("oidc:b", owner, ""),
+			write:    binding("oidc:a", owner, ""),
+			check:    func(err error) bool { return errors.Is(err, ErrOtherBinding) },
+		},
+		{
+			name:     "another owner",
+			existing: binding("oidc:a", SecretOwnerReference("other", "uid-3", false), ""),
+			write:    binding("oidc:a", owner, ""),
+			check:    func(err error) bool { return errors.Is(err, ErrOtherBinding) },
+		},
+		{
+			name:     "an earlier Secret of the name",
+			existing: binding("oidc:a", SecretOwnerReference("db", "uid-2", false), ""),
+			write:    binding("oidc:a", owner, ""),
+			check:    apierrors.IsAlreadyExists,
+		},
 	}
-	if err := Write(ctx, cs, binding("oidc:a", owner)); err != nil {
-		t.Errorf("writing the same binding again: %v", err)
-	}
-	if err := Write(ctx, cs, binding("oidc:b", owner)); !apierrors.IsAlreadyExists(err) {
-		t.Errorf("writing another subject under the name: err = %v, want AlreadyExists", err)
-	}
-	if err := Write(ctx, cs, binding("oidc:a", SecretOwnerReference("db", "uid-2", false))); !apierrors.IsAlreadyExists(err) {
-		t.Errorf("writing for another Secret under the name: err = %v, want AlreadyExists", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cs := fake.NewClientset()
+			if tt.existing != nil {
+				if _, err := cs.RbacV1().RoleBindings("ns").Create(context.Background(), tt.existing, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Write(context.Background(), cs, tt.write, expires); !tt.check(err) {
+				t.Errorf("Write: unexpected error %v", err)
+			}
+		})
 	}
 }
