@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	"github.com/holos-run/secrets-manager/console/secrets"
@@ -34,6 +35,7 @@ type Handler struct {
 	disableCreation bool
 	creatorUsers    []string
 	creatorRoles    []string
+	authz           *authz.Authorizer
 }
 
 // NewHandler creates a new OrganizationService handler.
@@ -52,6 +54,9 @@ func (h *Handler) ListOrganizations(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.listOrganizationsAsPerson(ctx, claims)
 	}
 
 	allOrgs, err := h.k8s.ListOrganizations(ctx)

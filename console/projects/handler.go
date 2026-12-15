@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	"github.com/holos-run/secrets-manager/console/secrets"
@@ -31,6 +32,7 @@ type Handler struct {
 	consolev1connect.UnimplementedProjectServiceHandler
 	k8s         *K8sClient
 	orgResolver OrgResolver
+	authz       *authz.Authorizer
 }
 
 // NewHandler creates a new ProjectService handler.
@@ -46,6 +48,9 @@ func (h *Handler) ListProjects(
 	claims := rpc.ClaimsFromContext(ctx)
 	if claims == nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.listProjectsAsPerson(ctx, claims, req.Msg.Organization)
 	}
 
 	allProjects, err := h.k8s.ListProjects(ctx, req.Msg.Organization)

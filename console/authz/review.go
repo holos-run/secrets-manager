@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"golang.org/x/sync/errgroup"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -132,4 +133,38 @@ func ProjectRole(ctx context.Context, cs kubernetes.Interface, namespace string)
 // rbac.RoleUnspecified if they are not a member of the organization.
 func OrganizationRole(ctx context.Context, cs kubernetes.Interface, namespace string) (rbac.Role, error) {
 	return organizationTiers.role(ctx, cs, namespace)
+}
+
+// reviewConcurrency bounds the reviews one list asks at once.
+const reviewConcurrency = 8
+
+// roles returns the role of each Namespace, asking for up to
+// reviewConcurrency of them at once.
+func roles(ctx context.Context, cs kubernetes.Interface, t tiers, namespaces []string) ([]rbac.Role, error) {
+	out := make([]rbac.Role, len(namespaces))
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(reviewConcurrency)
+	for i, ns := range namespaces {
+		g.Go(func() error {
+			role, err := t.role(ctx, cs, ns)
+			out[i] = role
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ProjectRoles returns the person's role in each project Namespace, as
+// ProjectRole does.
+func ProjectRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
+	return roles(ctx, cs, projectTiers, namespaces)
+}
+
+// OrganizationRoles returns the person's role in each organization
+// Namespace, as OrganizationRole does.
+func OrganizationRoles(ctx context.Context, cs kubernetes.Interface, namespaces []string) ([]rbac.Role, error) {
+	return roles(ctx, cs, organizationTiers, namespaces)
 }

@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
@@ -37,6 +38,7 @@ type Handler struct {
 	consolev1connect.UnimplementedSecretsServiceHandler
 	k8s             *K8sClient
 	projectResolver ProjectResolver
+	authz           *authz.Authorizer
 }
 
 // NewProjectScopedHandler creates a SecretsService handler that resolves access
@@ -59,6 +61,9 @@ func (h *Handler) ListSecrets(
 	project := req.Msg.Project
 	if project == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("project is required"))
+	}
+	if h.authz.Mode() == authz.Kubernetes {
+		return h.listSecretsAsPerson(ctx, claims, project)
 	}
 
 	// Resolve project grants for fallback access checks

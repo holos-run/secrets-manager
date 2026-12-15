@@ -116,3 +116,21 @@ func TestAllowed(t *testing.T) {
 		t.Error("ProjectRole() succeeded on an error")
 	}
 }
+
+func TestProjectRoles(t *testing.T) {
+	namespaces := []string{"holos-prj-a", "holos-prj-b", "holos-prj-c"}
+	cs, _ := reviewer(grants(
+		Project("get", "holos-prj-a"), Project("update", "holos-prj-a"),
+		Project("get", "holos-prj-c"),
+	))
+	got, err := ProjectRoles(context.Background(), cs, namespaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []rbac.Role{rbac.RoleOwner, rbac.RoleUnspecified, rbac.RoleViewer}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%s: %s, want %s", namespaces[i], got[i], want[i])
+		}
+	}
+}
