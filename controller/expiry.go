@@ -21,6 +21,11 @@ import (
 // the annotation, the controller or a person, the grant ends at that time.
 // An expires annotation that is not an RFC 3339 time is reported with a
 // warning Event and left: the binding does not expire.
+//
+// Deleting an expired binding only takes access away, so the reconciler
+// does it in every authorization mode, also when the policy param is
+// missing: a grant never outlives its expiry because an install is in, or
+// moved back to, the annotations mode.
 type ExpiryReconciler struct {
 	Config
 	Client   client.Client
@@ -30,11 +35,6 @@ type ExpiryReconciler struct {
 
 // Reconcile deletes the RoleBinding named by req if it has expired.
 func (r *ExpiryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	mode, err := r.Mode(ctx, r.Client)
-	if err != nil || mode == ModeAnnotations {
-		return ctrl.Result{}, err
-	}
-
 	var rb rbacv1.RoleBinding
 	if err := r.Client.Get(ctx, req.NamespacedName, &rb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -91,8 +91,8 @@ func (c *Config) bindingExpiry(ctx context.Context, r client.Reader, rb *rbacv1.
 // OverdueBindings is the collector of the secrets_manager_overdue_bindings
 // gauge: the RoleBindings the ExpiryReconciler expires whose expires time
 // has passed, and which are still there. Above zero for long, the controller
-// is not deleting expired grants: it is not running, not the leader, in the
-// annotations mode, or refused.
+// is not deleting expired grants: it is not running, not the leader, or
+// refused.
 type OverdueBindings struct {
 	Config
 	// Reader lists RoleBindings and Namespaces, from the cache.

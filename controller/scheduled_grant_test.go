@@ -203,6 +203,37 @@ func TestScheduledGrant(t *testing.T) {
 		}
 	})
 
+	// grantedThen grants a ScheduledGrant that expires in an hour, then
+	// calls leave, which leaves the kubernetes mode, and reconciles it at
+	// expires.
+	grantedThen := func(t *testing.T, leave func(t *testing.T)) {
+		t.Helper()
+		f := newFixture(t)
+		expires := now.Add(time.Hour)
+		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, &expires)
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionTrue, ReasonGranted)
+
+		leave(t)
+		if result := reconcile(t, sg, now.Add(30*time.Minute)); result.RequeueAfter != 30*time.Minute {
+			t.Errorf("want requeue at expires, after 30m, got %v", result.RequeueAfter)
+		}
+		if _, err := binding(sg); err != nil {
+			t.Fatalf("want the RoleBinding kept before expires, got %v", err)
+		}
+		reconcile(t, sg, expires)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonExpired)
+		requireNoBinding(t, sg)
+	}
+
+	t.Run("deletes its RoleBinding at expires in the annotations mode", func(t *testing.T) {
+		grantedThen(t, func(t *testing.T) { setMode(t, ModeAnnotations) })
+	})
+
+	t.Run("deletes its RoleBinding at expires without the policy param", func(t *testing.T) {
+		grantedThen(t, withoutParam)
+	})
+
 	t.Run("does nothing in the annotations mode", func(t *testing.T) {
 		setMode(t, ModeAnnotations)
 		f := newFixture(t)

@@ -262,7 +262,6 @@ func (r *ExpiryReconciler) SetupWithManager(mgr manager.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("expiry").
 		For(&rbacv1.RoleBinding{}, builder.WithPredicates(hasExpires)).
-		Watches(&corev1.ConfigMap{}, r.onParam(mgr, &rbacv1.RoleBindingList{})).
 		Complete(r)
 }
 

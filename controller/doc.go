@@ -26,5 +26,6 @@
 // The controller acts only in the shadow and kubernetes authorization modes,
 // the authorization-mode annotation of the policy param. In the annotations
 // mode, the default, and when the param is missing, its reconcilers write
-// and delete nothing.
+// nothing; they only delete RoleBindings past their expiry, which takes
+// access away and never grants it.
 package controller

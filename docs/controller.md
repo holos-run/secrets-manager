@@ -35,7 +35,12 @@ annotation of the policy param, `secrets-manager/secrets-manager-policy`, and
 reconciles everything again when the param changes.
 
 - `annotations` (the default, also when the param is missing or the mode
-  unknown): the reconcilers write and delete nothing.
+  unknown): the reconcilers write nothing. They still delete RoleBindings
+  past their expiry: the `ExpiryReconciler` every expired binding of a holos
+  role, and the `ScheduledGrantReconciler` the binding of its grant at
+  `expires`. Deleting an expired grant only takes access away, so a grant
+  never outlives its expiry because an install is in, or moved back to, this
+  mode.
 - `shadow`: everything but default sharing, which the console still writes to
   the share annotations of a new Secret; the reconciler only marks the Secret
   as handled.

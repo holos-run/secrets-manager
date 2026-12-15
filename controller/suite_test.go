@@ -239,6 +239,12 @@ func waitForPolicies(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("waiting for the sentinel policy: %w", err)
 	}
+	return waitForParam(ctx)
+}
+
+// waitForParam returns once the API server admits a request that needs the
+// policy param.
+func waitForParam(ctx context.Context) error {
 	alices, err := impersonate(alice)
 	if err != nil {
 		return err
@@ -384,6 +390,34 @@ func setMode(t *testing.T, mode Mode) {
 	}
 	update(mode)
 	t.Cleanup(func() { update(ModeKubernetes) })
+}
+
+// withoutParam deletes the policy param and waits for the cache to drop it.
+// When the test ends it restores the param, and waits for the policies to
+// admit requests with it.
+func withoutParam(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	var cm corev1.ConfigMap
+	must(t, admin.Get(ctx, DefaultParam, &cm))
+	must(t, admin.Delete(ctx, &cm))
+	gone(t, &cm)
+	t.Cleanup(func() {
+		restored := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:   cm.Namespace,
+				Name:        cm.Name,
+				Labels:      cm.Labels,
+				Annotations: cm.Annotations,
+			},
+			Data: cm.Data,
+		}
+		must(t, admin.Create(ctx, restored))
+		synced(t, restored)
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		must(t, waitForParam(ctx))
+	})
 }
 
 func organizationNamespace(org, creator string) *corev1.Namespace {

@@ -94,13 +94,23 @@ func TestExpiry(t *testing.T) {
 		}
 	})
 
-	t.Run("does nothing in the annotations mode", func(t *testing.T) {
+	t.Run("deletes a RoleBinding at expires in the annotations mode", func(t *testing.T) {
 		setMode(t, ModeAnnotations)
 		f := newFixture(t)
 		rb := expiring(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now.Add(-time.Hour).Format(time.RFC3339))
 		reconcile(t, rb, now)
-		if !exists(t, rb) {
-			t.Fatal("want the RoleBinding kept in the annotations mode")
+		if exists(t, rb) {
+			t.Fatal("want the RoleBinding deleted in the annotations mode")
+		}
+	})
+
+	t.Run("deletes a RoleBinding at expires without the policy param", func(t *testing.T) {
+		f := newFixture(t)
+		rb := expiring(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now.Add(-time.Hour).Format(time.RFC3339))
+		withoutParam(t)
+		reconcile(t, rb, now)
+		if exists(t, rb) {
+			t.Fatal("want the RoleBinding deleted without the policy param")
 		}
 	})
 }

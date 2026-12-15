@@ -37,7 +37,7 @@ type Mode string
 
 const (
 	// ModeAnnotations is the console's own annotation RBAC. The controller
-	// writes and deletes nothing in it.
+	// writes nothing in it, and deletes only RoleBindings past their expiry.
 	ModeAnnotations Mode = "annotations"
 	// ModeShadow keeps the annotations in force while the controller builds
 	// the Kubernetes RBAC beside them.

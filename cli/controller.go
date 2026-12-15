@@ -36,8 +36,9 @@ func controllerCommand() *cobra.Command {
 organization or project owner, keeps the per-secret Roles of each Secret,
 applies a project's default sharing to new Secrets, writes the RoleBinding of
 a ScheduledGrant at notBefore, and deletes RoleBindings at their expires
-annotation. It acts only when the authorization-mode annotation of the policy
-param is shadow or kubernetes.
+annotation. It writes only when the authorization-mode annotation of the
+policy param is shadow or kubernetes; it deletes expired RoleBindings in every
+mode.
 
 Run it with the same --namespace-prefix, --organization-prefix,
 --project-prefix and --metadata-domain as the console, and the values of the

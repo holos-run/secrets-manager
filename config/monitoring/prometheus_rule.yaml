@@ -23,9 +23,8 @@ spec:
             description: >-
               {{ $value }} RoleBindings of holos roles are still there after
               the time of their expires annotation. The controller deletes
-              them at that time: check that its leader is running, that the
-              authorization mode is shadow or kubernetes, and its logs for
-              refused deletes.
+              them at that time, in every authorization mode: check that its
+              leader is running, and its logs for refused deletes.
         - alert: SecretsManagerControllerAbsent
           expr: absent(up{job="secrets-manager-controller"} == 1)
           for: 10m

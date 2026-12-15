@@ -71,6 +71,10 @@ const roleNotFoundRetry = time.Minute
 // annotation, so the ExpiryReconciler deletes it at expires even if the
 // ScheduledGrant is deleted first. The reconciler writes the RoleBinding at
 // most once: an owner who deletes it has revoked the grant.
+//
+// It writes RoleBindings only in the shadow and kubernetes modes. It deletes
+// the RoleBinding of a grant at expires in every mode, also when the policy
+// param is missing, as that only takes access away.
 type ScheduledGrantReconciler struct {
 	Config
 	Client client.Client
@@ -84,7 +88,7 @@ type ScheduledGrantReconciler struct {
 // Reconcile moves the ScheduledGrant named by req on to its next state.
 func (r *ScheduledGrantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	mode, err := r.Mode(ctx, r.Client)
-	if err != nil || mode == ModeAnnotations {
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -103,18 +107,43 @@ func (r *ScheduledGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	status := sg.Status.DeepCopy()
-	result, err := r.reconcile(ctx, &sg, status)
+	var result ctrl.Result
+	if mode == ModeAnnotations {
+		result, err = r.expire(ctx, &sg, status)
+	} else {
+		result, err = r.reconcile(ctx, &sg, status)
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	status.ObservedGeneration = sg.Generation
 	if !equality.Semantic.DeepEqual(&sg.Status, status) {
+		status.ObservedGeneration = sg.Generation
 		sg.Status = *status
 		if err := r.Client.Status().Update(ctx, &sg); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	return result, nil
+}
+
+// expire deletes, at expires, the RoleBinding the status records, and
+// requeues for expires until then. It is all the reconciler does in the
+// annotations mode, or with no policy param: deleting a grant at its expiry
+// only takes access away, and the reconciler writes no RoleBinding there.
+func (r *ScheduledGrantReconciler) expire(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant, status *secretsv1alpha1.ScheduledGrantStatus) (ctrl.Result, error) {
+	if sg.Spec.Expires == nil || status.RoleBinding == nil {
+		return ctrl.Result{}, nil
+	}
+	now := r.Clock.Now()
+	if now.Before(sg.Spec.Expires.Time) {
+		return ctrl.Result{RequeueAfter: sg.Spec.Expires.Sub(now)}, nil
+	}
+	if err := r.deleteBinding(ctx, sg, status); err != nil {
+		return ctrl.Result{}, err
+	}
+	status.RoleBinding = nil
+	r.setCondition(status, sg, now, metav1.ConditionFalse, ReasonExpired, "the grant has expired")
+	return ctrl.Result{}, nil
 }
 
 func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant, status *secretsv1alpha1.ScheduledGrantStatus) (ctrl.Result, error) {
