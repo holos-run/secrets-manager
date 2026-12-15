@@ -3,8 +3,9 @@
 #
 # In the kubernetes authorization mode the console reads and writes grants
 # as RoleBindings, as the person: an owner sees every grant, with those the
-# console does not manage read-only, and the grants a save did not write;
-# anyone else sees only their own role. The page answers the console's RPCs
+# console does not manage read-only (grants to subjects who are no people
+# with their kind, ScheduledGrants the controller refused with the reason),
+# and the grants a save did not write; anyone else sees only their own role. The page answers the console's RPCs
 # in the browser, as frontend/e2e/sharing.spec.ts does, so no cluster is
 # needed; it signs in through the backend's embedded Dex.
 #
@@ -88,16 +89,28 @@ const sharing = (page) => page.getByRole('heading', { name: 'Sharing', exact: tr
     ...grants,
   })
 
-  // 1, 2, 3. A project owner: every grant, one of them read-only; the
-  // editor; then the grants a save did not write.
+  // 1, 2, 3. A project owner: every grant, some of them read-only: one
+  // made with kubectl, one to a ServiceAccount, and a ScheduledGrant the
+  // controller refused; the editor; then the grants a save did not write.
   const owned = project('ROLE_OWNER', {
     userGrants: [
       { principal: 'alice@example.com', role: 'ROLE_OWNER' },
       { principal: 'henry@example.com', role: 'ROLE_EDITOR', exp: String(Date.UTC(2027, 1, 28) / 1000) },
       { principal: 'ivy@example.com', role: 'ROLE_VIEWER', nbf: String(Date.UTC(2027, 0, 4) / 1000) },
       { principal: 'ops@example.com', role: 'ROLE_VIEWER', readOnly: true },
+      { principal: 'ci/deployer', role: 'ROLE_EDITOR', readOnly: true, subjectKind: 'ServiceAccount' },
+      {
+        principal: 'jill@example.com',
+        role: 'ROLE_OWNER',
+        nbf: String(Date.UTC(2026, 11, 1) / 1000),
+        readOnly: true,
+        status: 'Denied: requester henry@example.com no longer holds the role',
+      },
     ],
-    roleGrants: [{ principal: 'platform', role: 'ROLE_EDITOR' }],
+    roleGrants: [
+      { principal: 'platform', role: 'ROLE_EDITOR' },
+      { principal: 'system:authenticated', role: 'ROLE_VIEWER', readOnly: true, subjectKind: 'Group' },
+    ],
   })
   await mockConsole(page, {
     ListOrganizations: () => ({ organizations: [org] }),
