@@ -41,8 +41,10 @@ rules:
   - apiGroups: ["secrets.holos.run"]
     resources: ["scheduledgrants/status"]
     verbs: ["get", "update", "patch"]
-  # The re-check, at notBefore, that a ScheduledGrant's requester may still
-  # bind its role.
+  # The re-check, at notBefore, that a ScheduledGrant's requester, the user
+  # and groups of its creator annotations, still holds each permission the
+  # role grants: one SubjectAccessReview for each permission. People hold no
+  # bind, so the check is not a review of bind.
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]
     verbs: ["create"]

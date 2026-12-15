@@ -28,6 +28,13 @@ data:
   # secrets manager reads, and the value of the app.kubernetes.io/managed-by
   # label on its Namespaces, as the console's --metadata-domain flag sets it.
   metadataDomain: holos.run
+  # subjectPrefix starts the name of every User and Group a person may name
+  # in a RoleBinding to a holos role or in a ScheduledGrant, in organization
+  # and project Namespaces: the prefix the API server's authenticator puts on
+  # people, as its --oidc-username-prefix and --oidc-groups-prefix flags or
+  # its AuthenticationConfiguration claim mappings do. ServiceAccounts and
+  # system: groups are never allowed.
+  subjectPrefix: "oidc:"
   # consoleServiceAccount and controllerServiceAccount are the user names of
   # the console's and the controller's ServiceAccounts. The policies exempt
   # them only where each needs it.

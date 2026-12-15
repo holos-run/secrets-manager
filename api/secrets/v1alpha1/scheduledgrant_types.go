@@ -25,8 +25,10 @@ type ScheduledGrantSpec struct {
 	// ClusterRoles, such as holos-project-viewer, or a per-secret Role,
 	// holos-secret-<hash>-viewer or holos-secret-<hash>-editor, in this
 	// namespace. An admission policy refuses any other role, and refuses the
-	// ScheduledGrant unless its creator could bind the role now. The
-	// controller checks again, as the creator, at notBefore.
+	// ScheduledGrant unless its creator holds every permission of the role
+	// now. The controller checks again at notBefore, with a
+	// SubjectAccessReview for each permission, that the creator still holds
+	// them.
 	RoleRef rbacv1.RoleRef `json:"roleRef"`
 
 	// NotBefore is when the controller writes the RoleBinding. A time in the
@@ -57,11 +59,13 @@ type RoleBindingReference struct {
 // ScheduledGrantStatus is the state of a ScheduledGrant as the controller
 // last observed it.
 type ScheduledGrantStatus struct {
-	// Requester is the user who created the ScheduledGrant, from the creator
-	// annotation the admission policy checked against the request. The
-	// controller checks that this user may still bind spec.roleRef before it
-	// writes the RoleBinding, and records the user in the RoleBinding's
-	// granted-by annotation.
+	// Requester is the user who created the ScheduledGrant, and their groups,
+	// from the creator and creator-groups annotations the admission policy
+	// checked against the request. Before it writes the RoleBinding the
+	// controller checks, with a SubjectAccessReview of this user and groups
+	// for each permission spec.roleRef grants, that the requester still holds
+	// every one, and it records the user in the RoleBinding's granted-by
+	// annotation.
 	//
 	// +optional
 	Requester *authenticationv1.UserInfo `json:"requester,omitempty"`
