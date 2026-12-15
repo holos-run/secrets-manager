@@ -50,7 +50,16 @@ type Options struct {
 	// holder of a Lease in LeaderElectionNamespace.
 	LeaderElection          bool
 	LeaderElectionNamespace string
+	// NewMigration adds the conversion of annotation grants, package
+	// migrate, to the manager. Without it the controller converts nothing,
+	// and refuses the ScheduledGrants of the migration source.
+	NewMigration NewMigration
 }
+
+// NewMigration adds the reconciler that converts annotation grants in the
+// shadow mode to a manager, and returns it as the ScheduledGrantReconciler
+// asks it. Package migrate, which builds on this one, provides it.
+type NewMigration func(mgr manager.Manager, c Config, clk clock.PassiveClock) (Migration, error)
 
 // disableHTTP2 serves metrics over HTTP/1.1 only, as kubebuilder does, to
 // stay clear of the HTTP/2 Stream Cancellation and Rapid Reset
@@ -108,7 +117,7 @@ func CacheOptions(c *Config) cache.Options {
 func cachedObjects() []client.Object {
 	return []client.Object{
 		&corev1.Namespace{},
-		secretMetadata(),
+		SecretMetadata(),
 		&rbacv1.Role{},
 		&rbacv1.RoleBinding{},
 		&secretsv1alpha1.ScheduledGrant{},
@@ -145,15 +154,24 @@ func NewManager(cfg *rest.Config, o Options) (manager.Manager, error) {
 	return mgr, nil
 }
 
-// Setup adds every reconciler of the controller to the manager.
-func Setup(mgr manager.Manager, c Config, clk clock.PassiveClock) error {
+// Setup adds every reconciler of the controller to the manager, and the
+// migration if newMigration is not nil.
+func Setup(mgr manager.Manager, c Config, clk clock.PassiveClock, newMigration NewMigration) error {
 	recorder := mgr.GetEventRecorder(Name)
+	var migration Migration
+	if newMigration != nil {
+		m, err := newMigration(mgr, c, clk)
+		if err != nil {
+			return fmt.Errorf("setting up the migration: %w", err)
+		}
+		migration = m
+	}
 	reconcilers := []interface{ SetupWithManager(manager.Manager) error }{
 		&NamespaceOwnerReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
 		&SecretRoleReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
 		&DefaultSharingSinceReconciler{Config: c, Client: mgr.GetClient(), Clock: clk},
 		&DefaultSharingReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
-		&ScheduledGrantReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
+		&ScheduledGrantReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk, Migration: migration},
 		&ExpiryReconciler{Config: c, Client: mgr.GetClient(), Recorder: recorder, Clock: clk},
 	}
 	for _, r := range reconcilers {
@@ -171,7 +189,7 @@ func Run(ctx context.Context, cfg *rest.Config, o Options) error {
 		return err
 	}
 	clk := clock.RealClock{}
-	if err := Setup(mgr, o.Config, clk); err != nil {
+	if err := Setup(mgr, o.Config, clk, o.NewMigration); err != nil {
 		return err
 	}
 	if err := metrics.Registry.Register(&OverdueBindings{Config: o.Config, Reader: mgr.GetClient(), Clock: clk}); err != nil {
@@ -202,7 +220,7 @@ func (r *SecretRoleReconciler) SetupWithManager(mgr manager.Manager) error {
 		For(&corev1.Secret{}, builder.OnlyMetadata).
 		Owns(&rbacv1.Role{}).
 		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.secretOfBinding)).
-		Watches(&corev1.ConfigMap{}, r.onParam(mgr, secretMetadataList())).
+		Watches(&corev1.ConfigMap{}, r.onParam(mgr, SecretMetadataList())).
 		Complete(r)
 }
 
@@ -239,7 +257,7 @@ func (r *DefaultSharingReconciler) SetupWithManager(mgr manager.Manager) error {
 		For(&corev1.Secret{}, builder.OnlyMetadata).
 		Owns(&rbacv1.Role{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.secretsOfProject)).
-		Watches(&corev1.ConfigMap{}, r.onParam(mgr, secretMetadataList())).
+		Watches(&corev1.ConfigMap{}, r.onParam(mgr, SecretMetadataList())).
 		Complete(r)
 }
 
@@ -250,7 +268,7 @@ func (r *DefaultSharingReconciler) secretsOfProject(ctx context.Context, obj cli
 	if _, ok := obj.GetAnnotations()[r.DefaultSharingSinceAnnotation()]; !ok {
 		return nil
 	}
-	list := secretMetadataList()
+	list := SecretMetadataList()
 	if err := r.Client.List(ctx, list, client.InNamespace(obj.GetName())); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "listing the Secrets of a project", "namespace", obj.GetName())
 		return nil
@@ -319,8 +337,8 @@ func (c *Config) onParam(mgr manager.Manager, list client.ObjectList) handler.Ev
 	})
 }
 
-// secretMetadataList returns an empty list of Secret metadata.
-func secretMetadataList() *metav1.PartialObjectMetadataList {
+// SecretMetadataList returns an empty list of Secret metadata.
+func SecretMetadataList() *metav1.PartialObjectMetadataList {
 	l := &metav1.PartialObjectMetadataList{}
 	l.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
 	return l

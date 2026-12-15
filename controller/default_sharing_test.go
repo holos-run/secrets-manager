@@ -76,7 +76,7 @@ func TestDefaultSharing(t *testing.T) {
 		must(t, as(t, alice).Create(ctx, s))
 		s.Labels = map[string]string{"app.kubernetes.io/managed-by": domain}
 		must(t, as(t, alice).Update(ctx, s))
-		m := secretMetadata()
+		m := SecretMetadata()
 		m.ObjectMeta = s.ObjectMeta
 		synced(t, m)
 		return s
@@ -195,7 +195,7 @@ func TestDefaultSharing(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace:       secret.Namespace,
 				Name:            secretBindingName(viewer.Name, subject),
-				OwnerReferences: []metav1.OwnerReference{secretOwnerReference(earlier, false)},
+				OwnerReferences: []metav1.OwnerReference{SecretOwnerReference(earlier, false)},
 			},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: viewer.Name},
 			Subjects: []rbacv1.Subject{subject},
@@ -354,7 +354,7 @@ func stamp(t *testing.T, namespace string, at time.Time) {
 
 // secretMetadataOf returns the metadata of a Secret.
 func secretMetadataOf(s *corev1.Secret) *metav1.PartialObjectMetadata {
-	m := secretMetadata()
+	m := SecretMetadata()
 	m.ObjectMeta = s.ObjectMeta
 	return m
 }

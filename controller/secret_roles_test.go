@@ -235,7 +235,7 @@ func TestSecretRoles(t *testing.T) {
 			Labels:    map[string]string{"app.kubernetes.io/managed-by": domain},
 		}}
 		must(t, admin.Create(ctx, secret))
-		m := secretMetadata()
+		m := SecretMetadata()
 		m.ObjectMeta = secret.ObjectMeta
 		synced(t, m)
 		reconcile(t, secret)

@@ -515,7 +515,7 @@ func newSecret(t *testing.T, user, namespace, name string) *metav1.PartialObject
 		StringData: map[string]string{"password": "example-not-a-secret"},
 	}
 	must(t, as(t, user).Create(context.Background(), s))
-	m := secretMetadata()
+	m := SecretMetadata()
 	m.ObjectMeta = s.ObjectMeta
 	synced(t, m)
 	must(t, mgr.GetClient().Get(context.Background(), client.ObjectKeyFromObject(m), m))

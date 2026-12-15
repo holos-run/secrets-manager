@@ -76,7 +76,7 @@ func TestScheduledGrant(t *testing.T) {
 
 	binding := func(sg *secretsv1alpha1.ScheduledGrant) (*rbacv1.RoleBinding, error) {
 		rb := &rbacv1.RoleBinding{}
-		err := admin.Get(ctx, client.ObjectKey{Namespace: sg.Namespace, Name: scheduledGrantBindingName(sg.Name)}, rb)
+		err := admin.Get(ctx, client.ObjectKey{Namespace: sg.Namespace, Name: ScheduledGrantBindingName(sg.Name)}, rb)
 		return rb, err
 	}
 
@@ -190,7 +190,7 @@ func TestScheduledGrant(t *testing.T) {
 		f := newFixture(t)
 		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, nil)
 		taken := &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: scheduledGrantBindingName(sg.Name)},
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.projectNamespace, Name: ScheduledGrantBindingName(sg.Name)},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
 			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: bob}},
 		}
@@ -468,4 +468,164 @@ func (c staleGrant) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 		return nil
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// wants is a Migration that answers every ScheduledGrant of the migration
+// source alike, and counts the questions.
+type wants struct {
+	want  bool
+	asked int
+}
+
+func (w *wants) Wants(context.Context, *secretsv1alpha1.ScheduledGrant) (bool, error) {
+	w.asked++
+	return w.want, nil
+}
+
+func TestScheduledGrantMigration(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	clk := clocktesting.NewFakePassiveClock(now)
+
+	// schedule creates, as user, a ScheduledGrant of holos-project-viewer to
+	// carol that starts at notBefore, with the source annotation, and waits
+	// for the cache.
+	schedule := func(t *testing.T, namespace, user, source string, notBefore time.Time) *secretsv1alpha1.ScheduledGrant {
+		t.Helper()
+		sg := &secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      uniqueName("migration-"),
+				Annotations: map[string]string{
+					domain + "/creator":        user,
+					domain + "/creator-groups": creatorGroups(t, user),
+				},
+			},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: carol},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				NotBefore: metav1.NewTime(notBefore),
+			},
+		}
+		if source != "" {
+			sg.Annotations[domain+"/source"] = source
+		}
+		must(t, as(t, user).Create(ctx, sg))
+		synced(t, sg)
+		return sg
+	}
+
+	reconcile := func(t *testing.T, r *ScheduledGrantReconciler, sg *secretsv1alpha1.ScheduledGrant, at time.Time) {
+		t.Helper()
+		clk.SetTime(at)
+		if _, err := r.Reconcile(ctx, request(sg)); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKeyFromObject(sg), sg))
+		synced(t, sg)
+	}
+
+	requireReason := func(t *testing.T, sg *secretsv1alpha1.ScheduledGrant, reason string) {
+		t.Helper()
+		if c := meta.FindStatusCondition(sg.Status.Conditions, ConditionGranted); c == nil || c.Reason != reason {
+			t.Fatalf("want reason %s, got %+v", reason, sg.Status.Conditions)
+		}
+	}
+
+	binding := func(sg *secretsv1alpha1.ScheduledGrant) (*rbacv1.RoleBinding, error) {
+		rb := &rbacv1.RoleBinding{}
+		err := admin.Get(ctx, client.ObjectKey{Namespace: sg.Namespace, Name: ScheduledGrantBindingName(sg.Name)}, rb)
+		return rb, err
+	}
+
+	newReconciler := func(m Migration) *ScheduledGrantReconciler {
+		return &ScheduledGrantReconciler{Config: testConfig, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(),
+			Recorder: recorder(), Clock: clk, Migration: m}
+	}
+
+	t.Run("writes the binding of a grant the annotations still ask for", func(t *testing.T) {
+		f := newFixture(t)
+		m := &wants{want: true}
+		r := newReconciler(m)
+		sg := schedule(t, f.projectNamespace, DefaultControllerUser, SourceMigration, now.Add(time.Hour))
+
+		reconcile(t, r, sg, now)
+		requireReason(t, sg, ReasonPending)
+		if sg.Status.Requester == nil || sg.Status.Requester.Username != DefaultControllerUser {
+			t.Errorf("want the controller recorded as the requester, got %+v", sg.Status.Requester)
+		}
+
+		// The controller holds no get on Secrets: a SubjectAccessReview of
+		// it would deny the grant.
+		reconcile(t, r, sg, now.Add(time.Hour))
+		requireReason(t, sg, ReasonGranted)
+		if m.asked == 0 {
+			t.Error("want the migration asked whether the annotations still ask for the grant")
+		}
+		rb, err := binding(sg)
+		must(t, err)
+		for k, want := range map[string]string{
+			domain + "/granted-by": DefaultControllerUser,
+			domain + "/source":     SourceMigration,
+		} {
+			if got := rb.Annotations[k]; got != want {
+				t.Errorf("%s: got %q, want %q", k, got, want)
+			}
+		}
+		if got := rb.Labels["app.kubernetes.io/managed-by"]; got != domain {
+			t.Errorf("want the managed-by label %s, got %q", domain, got)
+		}
+
+		// Reconciled again, it keeps the binding it wrote.
+		reconcile(t, r, sg, now.Add(2*time.Hour))
+		requireReason(t, sg, ReasonGranted)
+	})
+
+	t.Run("denies a grant the annotations no longer ask for", func(t *testing.T) {
+		f := newFixture(t)
+		r := newReconciler(&wants{want: false})
+		sg := schedule(t, f.projectNamespace, DefaultControllerUser, SourceMigration, now)
+
+		reconcile(t, r, sg, now)
+		requireReason(t, sg, ReasonDenied)
+		if _, err := binding(sg); !apierrors.IsNotFound(err) {
+			t.Fatalf("want no RoleBinding, got %v", err)
+		}
+	})
+
+	t.Run("refuses a grant of the migration source without the migration", func(t *testing.T) {
+		f := newFixture(t)
+		r := newReconciler(nil)
+		sg := schedule(t, f.projectNamespace, DefaultControllerUser, SourceMigration, now)
+
+		reconcile(t, r, sg, now)
+		requireReason(t, sg, ReasonInvalidRequester)
+		if _, err := binding(sg); !apierrors.IsNotFound(err) {
+			t.Fatalf("want no RoleBinding, got %v", err)
+		}
+	})
+
+	t.Run("refuses the controller as the requester of any other grant", func(t *testing.T) {
+		f := newFixture(t)
+		r := newReconciler(&wants{want: true})
+		sg := schedule(t, f.projectNamespace, DefaultControllerUser, "", now)
+
+		reconcile(t, r, sg, now)
+		requireReason(t, sg, ReasonInvalidRequester)
+	})
+
+	t.Run("checks a person's grant of the migration source as any other", func(t *testing.T) {
+		f := newFixture(t)
+		m := &wants{want: true}
+		r := newReconciler(m)
+		sg := schedule(t, f.projectNamespace, alice, SourceMigration, now)
+		must(t, admin.Delete(ctx, f.projectOwner))
+
+		reconcile(t, r, sg, now)
+		requireReason(t, sg, ReasonDenied)
+		if m.asked != 0 {
+			t.Errorf("want the migration not asked about a person's grant, asked %d times", m.asked)
+		}
+	})
 }

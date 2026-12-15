@@ -50,9 +50,9 @@ func creatorBindingName(clusterRole string) string {
 // ScheduledGrant.
 const scheduledGrantBindingPrefix = "scheduledgrant-"
 
-// scheduledGrantBindingName returns the name of the RoleBinding a
+// ScheduledGrantBindingName returns the name of the RoleBinding a
 // ScheduledGrant materializes.
-func scheduledGrantBindingName(grant string) string {
+func ScheduledGrantBindingName(grant string) string {
 	if len(scheduledGrantBindingPrefix)+len(grant) > 253 {
 		return scheduledGrantBindingPrefix + shortHash(grant)
 	}
