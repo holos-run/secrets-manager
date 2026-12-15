@@ -93,6 +93,9 @@ const (
 	reviewCacheSize = 10000
 	// reviewConcurrency bounds the reviews one list asks at once.
 	reviewConcurrency = 8
+	// PendingTTL is how long a Reviewer keeps no denial of a question in a
+	// Namespace a person created and is not yet bound in (Reviewer.Pending).
+	PendingTTL = 5 * time.Minute
 )
 
 // Reviewer asks SelfSubjectAccessReviews as a person and keeps each answer
@@ -125,6 +128,12 @@ type reviewKey struct {
 	resource    string
 	subresource string
 	name        string
+}
+
+// pendingKey marks a Namespace of one ID token as pending.
+type pendingKey struct {
+	token     [sha256.Size]byte
+	namespace string
 }
 
 // key returns the key of a question of the person whose ID token hash is.
@@ -161,12 +170,35 @@ func (r *Reviewer) Allowed(ctx context.Context, cs kubernetes.Interface, attrs .
 		if err != nil {
 			return false, err
 		}
-		r.answers.Add(k, allowed, r.ttl)
+		if _, pending := r.answers.Get(pendingKey{hash, a.Namespace}); allowed || !pending {
+			r.answers.Add(k, allowed, r.ttl)
+		}
 		if !allowed {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// Pending notes that the person created a Namespace and the controller has
+// not bound them in it yet: for PendingTTL, Allowed keeps no denial of a
+// question in it, and Pending drops those it keeps of the questions of the
+// tiers, so the Namespace is listed, with the person's role, as soon as the
+// controller binds them, not up to ReviewTTL later.
+func (r *Reviewer) Pending(ctx context.Context, namespace string) {
+	token, ok := rpc.IDTokenFromContext(ctx)
+	if r == nil || !ok {
+		return
+	}
+	hash := sha256.Sum256([]byte(token.Raw))
+	r.answers.Add(pendingKey{hash, namespace}, true, PendingTTL)
+	for _, t := range []tiers{projectTiers, organizationTiers} {
+		for _, q := range []func(string) authorizationv1.ResourceAttributes{t.member, t.editor, t.owner} {
+			if v, ok := r.answers.Get(key(hash, q(namespace))); ok && !v.(bool) {
+				r.answers.Remove(key(hash, q(namespace)))
+			}
+		}
+	}
 }
 
 // fresh is the package's Allowed, asked of the API server whatever answers

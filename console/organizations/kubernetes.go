@@ -260,6 +260,9 @@ func (h *Handler) createOrganizationAsPerson(ctx context.Context, claims *rpc.Cl
 		role = rbac.RoleOwner
 	} else {
 		logMsg, action = logMsg+", owner role pending", action+"_pending"
+		// Until the controller binds the person, a list keeps no denial of
+		// the Namespace, so it lists it once they are bound.
+		h.authz.Reviews.Pending(ctx, created.Name)
 	}
 	audit(ctx, slog.LevelInfo, logMsg, action, claims, msg.Name)
 	return connect.NewResponse(&consolev1.CreateOrganizationResponse{

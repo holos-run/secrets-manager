@@ -173,7 +173,10 @@ rule does not apply in this mode.
 The create then waits up to 5 seconds (`authz.CreateWait`), retrying with a
 backoff from 100ms to 1s, for the controller: for a Namespace, until reviews
 as the person show the owner tier, asked past the 30-second answer cache (an
-allowed answer replaces a cached denial; a denial is never kept); for a
+allowed answer replaces a cached denial; a denial is never kept), and once it
+answers pending, for 5 minutes (`authz.PendingTTL`) no review of the new
+Namespace keeps a denial for that ID token, so a list shows it as soon as
+the controller binds the person; for a
 Secret, until each grant's RoleBinding is written, since the API server
 refuses a RoleBinding of a Role that does not exist yet. If the wait runs
 out, the response is `pending: true`, with the organization or project
