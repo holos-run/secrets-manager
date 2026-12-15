@@ -29,9 +29,14 @@ jobs:
       - name: Install frontend dependencies
         run: cd frontend && npm ci
 
-      - name: Install tool dependencies (buf)
+      - name: Install tool dependencies (buf, controller-gen, setup-envtest)
         run: make tools
 
+      - name: Check generated CRDs
+        run: make check-manifests
+
+      # make test-go provisions kube-apiserver and etcd with setup-envtest, so
+      # the admission policy tests under config/ run.
       - name: Go tests
         run: make test-go
 

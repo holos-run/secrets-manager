@@ -1,0 +1,10 @@
+# The console in the kubernetes authorization mode. It acts as the person, with
+# their ID token, for every read and write, so its own ServiceAccount only
+# lists Namespaces, to find organizations and projects, and holds nothing on
+# Secrets or RBAC.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - cluster_role.yaml
+  - cluster_role_binding.yaml

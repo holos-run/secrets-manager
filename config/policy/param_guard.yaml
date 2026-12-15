@@ -1,0 +1,88 @@
+# holos-secrets-manager-param guards the secrets-manager-policy ConfigMap, the
+# param of the other policies. The param is Tier-0: it names the console's and
+# the controller's ServiceAccounts, which the policies exempt, and the metadata
+# domain and prefixes the policies check, so whoever writes it can turn the
+# policies off. RBAC cannot name an object a user may not create, so this
+# policy limits create, update and delete of the ConfigMap to:
+#
+#   - cluster administrators in system:masters;
+#   - the installer, a user who holds
+#     create, update or delete policyparams.secrets.holos.run on the
+#     ConfigMap in its Namespace: bind holos-policy-param-writer to it with a
+#     RoleBinding in the secrets-manager Namespace. The installer also needs
+#     RBAC on the ConfigMap itself. Cluster administrators bound to
+#     cluster-admin hold it through their wildcard rules;
+#   - for delete only, the control plane, so the namespace controller and the
+#     garbage collector can delete the secrets-manager Namespace.
+#
+# The policy has no param, so it holds while the param is missing, and a
+# missing param cannot stop it from being restored. It names the param and its
+# Namespace itself: keep them equal to params.yaml and the other bindings.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-param
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: param
+      expression: request.name == 'secrets-manager-policy'
+    - name: not-cluster-admin
+      expression: '!request.userInfo.groups.exists(g, g == ''system:masters'')'
+  variables:
+    - name: isControlPlane
+      expression: >-
+        request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager'] ||
+        request.userInfo.groups.exists(g, g == 'system:serviceaccounts:kube-system')
+  validations:
+    - expression: >-
+        (request.operation == 'DELETE' && variables.isControlPlane) ||
+        authorizer.group('secrets.holos.run').resource('policyparams')
+          .namespace(request.namespace).name(request.name)
+          .check(request.operation.lowerAscii()).allowed()
+      message: >-
+        the secrets-manager-policy ConfigMap is written only by cluster
+        administrators and holders of policyparams.secrets.holos.run
+        (holos-policy-param-writer)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-param
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-param
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: secrets-manager
+---
+# holos-policy-param-writer carries the virtual permission
+# holos-secrets-manager-param checks before it admits a write of the
+# secrets-manager-policy ConfigMap. Bind it to the installer with a
+# RoleBinding in the secrets-manager Namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-policy-param-writer
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+rules:
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["policyparams"]
+    resourceNames: ["secrets-manager-policy"]
+    verbs: ["create", "update", "delete"]

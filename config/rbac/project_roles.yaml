@@ -1,0 +1,71 @@
+# Project roles, bound with a RoleBinding in a project Namespace. Each tier
+# holds everything the tier below it holds. Every tier carries
+# get projects.secrets.holos.run, a virtual resource that marks membership of
+# the project: the console lists a project only for people who hold it, so the
+# cluster's view, edit and admin roles do not make someone a project member.
+# Kubernetes cannot grant write without read, and list returns data, so every
+# tier that can see a Secret can read it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-project-viewer
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["projects"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-project-editor
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["projects"]
+    verbs: ["get"]
+---
+# A project owner also deletes Secrets, shares the project by writing
+# RoleBindings and ScheduledGrants, and updates the project Namespace. The
+# admission policies limit a person's Namespace update to the display name and
+# description, and to the default sharing annotations for holders of
+# update projects.secrets.holos.run, which only this role carries.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: holos-project-owner
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["scheduledgrants"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["projects"]
+    verbs: ["get", "update"]

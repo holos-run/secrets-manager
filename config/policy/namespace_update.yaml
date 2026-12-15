@@ -1,0 +1,158 @@
+# holos-secrets-manager-namespace-update guards the metadata the secrets
+# manager trusts on organization and project Namespaces. Its binding selects
+# an update whose old or new Namespace carries the holos labels:
+#
+#   - the holos labels and the creator annotation never change, so no
+#     Namespace becomes an organization or project, stops being one, or
+#     changes owner, after it is created;
+#   - on an organization or project Namespace, the share annotations change
+#     only by the console's ServiceAccount, and the default sharing
+#     annotations also by holders of update projects.secrets.holos.run in the
+#     project (holos-project-owner);
+#   - on an organization or project Namespace, other annotations in the
+#     metadata domain are controller markers and change only by the
+#     controller's ServiceAccount. Other Namespaces are not the secrets
+#     manager's, and their annotations are left to RBAC;
+#   - on an organization or project Namespace a person changes only the
+#     display name, the description and, as above, default sharing.
+#
+# A person here is any user but the two ServiceAccounts and the control
+# plane: system:masters, nodes, kube-system ServiceAccounts and the
+# controller manager, scheduler and API server.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-namespace-update
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces"]
+  variables:
+    - name: domain
+      expression: params.data.metadataDomain
+    - name: isConsole
+      expression: request.userInfo.username == params.data.consoleServiceAccount
+    - name: isController
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+    - name: isControlPlane
+      expression: >-
+        request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
+        request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
+    - name: isPerson
+      expression: '!(variables.isConsole || variables.isController || variables.isControlPlane)'
+    - name: oldLabels
+      expression: oldObject.metadata.?labels.orValue({})
+    - name: newLabels
+      expression: object.metadata.?labels.orValue({})
+    - name: oldAnnotations
+      expression: oldObject.metadata.?annotations.orValue({})
+    - name: newAnnotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: changedLabels
+      expression: >-
+        variables.newLabels.filter(k, !(k in variables.oldLabels) || variables.oldLabels[k] != variables.newLabels[k]) +
+        variables.oldLabels.filter(k, !(k in variables.newLabels))
+    - name: changedAnnotations
+      expression: >-
+        variables.newAnnotations.filter(k, !(k in variables.oldAnnotations) || variables.oldAnnotations[k] != variables.newAnnotations[k]) +
+        variables.oldAnnotations.filter(k, !(k in variables.newAnnotations))
+    - name: resourceType
+      expression: variables.oldLabels[?(variables.domain + '/resource-type')].orValue('')
+    - name: isHolos
+      expression: >-
+        variables.oldLabels[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain &&
+        variables.resourceType in ['organization', 'project']
+    - name: holosLabels
+      expression: >-
+        [variables.domain + '/resource-type', variables.domain + '/organization', variables.domain + '/project']
+    - name: creator
+      expression: variables.domain + '/creator'
+    - name: displayAnnotations
+      expression: '[variables.domain + "/display-name", variables.domain + "/description"]'
+    - name: shareAnnotations
+      expression: '[variables.domain + "/share-users", variables.domain + "/share-roles"]'
+    - name: defaultShareAnnotations
+      expression: '[variables.domain + "/default-share-users", variables.domain + "/default-share-roles"]'
+    - name: changedControllerMarkers
+      expression: >-
+        variables.changedAnnotations.filter(k, k.startsWith(variables.domain + '/') &&
+        !(k in variables.displayAnnotations || k in variables.shareAnnotations ||
+        k in variables.defaultShareAnnotations || k == variables.creator))
+  validations:
+    - expression: >-
+        !variables.changedLabels.exists(k, k in variables.holosLabels) &&
+        (variables.oldLabels[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain) ==
+        (variables.newLabels[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain)
+      message: the holos labels of a Namespace cannot be added, changed or removed
+      reason: Forbidden
+    - expression: '!(variables.creator in variables.changedAnnotations)'
+      message: the creator annotation of a Namespace cannot be added, changed or removed
+      reason: Forbidden
+    - expression: >-
+        !variables.isHolos || variables.isConsole ||
+        !variables.changedAnnotations.exists(k, k in variables.shareAnnotations)
+      message: the share annotations are written only by the console's ServiceAccount
+      reason: Forbidden
+    - expression: >-
+        !variables.isHolos || variables.isConsole ||
+        !variables.changedAnnotations.exists(k, k in variables.defaultShareAnnotations) ||
+        (variables.isHolos && variables.resourceType == 'project' &&
+        authorizer.group('secrets.holos.run').resource('projects').namespace(object.metadata.name).check('update').allowed())
+      message: >-
+        the default sharing annotations of a project are written only by its
+        owners, who hold update projects.secrets.holos.run
+      reason: Forbidden
+    - expression: >-
+        !variables.isHolos || variables.isController ||
+        size(variables.changedControllerMarkers) == 0
+      messageExpression: >-
+        'annotations ' + variables.changedControllerMarkers.join(', ') +
+        ' are controller markers, written only by the controller ServiceAccount'
+      reason: Forbidden
+    - expression: >-
+        !variables.isHolos || !variables.isPerson ||
+        (size(variables.changedLabels) == 0 &&
+        variables.changedAnnotations.all(k, k in variables.displayAnnotations || k in variables.defaultShareAnnotations) &&
+        oldObject.metadata.?finalizers.orValue([]) == object.metadata.?finalizers.orValue([]) &&
+        oldObject.metadata.?ownerReferences.orValue([]) == object.metadata.?ownerReferences.orValue([]))
+      message: >-
+        a person may change only the display name, the description and the
+        default sharing of an organization or project Namespace
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-namespace-update
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-namespace-update
+  validationActions: [Deny]
+  # An update matches if the old or the new Namespace carries the holos
+  # labels, so the labels can be neither added nor removed, and a missing
+  # param refuses updates of organization and project Namespaces, and of no
+  # other.
+  matchResources:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: holos.run
+      matchExpressions:
+        - key: holos.run/resource-type
+          operator: In
+          values: [organization, project]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny

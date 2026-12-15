@@ -1,0 +1,66 @@
+# holos-secrets-manager-rolebinding-provenance keeps the provenance the
+# controller stamps on the RoleBindings it writes, the granted-by and source
+# annotations, written only by the controller's ServiceAccount, so an auditor
+# can trust them to name who asked for a grant. Its binding selects
+# organization and project Namespaces, where the controller writes, by their
+# labels, so a missing param refuses RoleBinding writes there, and nowhere
+# else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-rolebinding-provenance
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: not-controller
+      expression: request.userInfo.username != params.data.controllerServiceAccount
+  variables:
+    - name: domain
+      expression: params.data.metadataDomain
+    - name: oldAnnotations
+      expression: 'oldObject == null ? {} : oldObject.metadata.?annotations.orValue({})'
+    - name: newAnnotations
+      expression: object.metadata.?annotations.orValue({})
+  validations:
+    - expression: >-
+        [variables.domain + '/granted-by', variables.domain + '/source'].all(k,
+        variables.oldAnnotations[?k] == variables.newAnnotations[?k])
+      message: >-
+        the granted-by and source annotations of a RoleBinding are written
+        only by the controller's ServiceAccount
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-rolebinding-provenance
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-rolebinding-provenance
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        app.kubernetes.io/managed-by: holos.run
+      matchExpressions:
+        - key: holos.run/resource-type
+          operator: In
+          values: [organization, project]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny

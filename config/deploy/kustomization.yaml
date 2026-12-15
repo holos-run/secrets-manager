@@ -1,0 +1,10 @@
+# The ServiceAccounts of the secrets manager and their RBAC, in the
+# secrets-manager Namespace, which must exist first. This directory renders
+# the console for the default authorization mode, annotations, and the
+# controller. For another mode, use console/shadow or console/kubernetes in
+# place of console/annotations.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - console/annotations
+  - controller

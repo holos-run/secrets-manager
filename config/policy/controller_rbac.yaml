@@ -1,0 +1,82 @@
+# holos-secrets-manager-controller-rbac fences the controller's
+# ServiceAccount. It holds bind and escalate, and RBAC cannot narrow escalate
+# by name, so this policy limits its Role and RoleBinding writes to:
+#
+#   - organization and project Namespaces;
+#   - per-secret Roles, holos-secret-<hash>-viewer and -editor, whose every
+#     rule grants get, update or patch on exactly one Secret;
+#   - RoleBindings whose roleRef is a holos ClusterRole or a per-secret Role.
+#
+# The fence has no param, so it holds in every Namespace even when the
+# secrets-manager-policy ConfigMap is missing; without a param it cannot
+# refuse anyone else's writes either. It names the controller's user and the
+# metadata domain itself: keep them equal to config/deploy/controller and to
+# the controllerServiceAccount and metadataDomain of the param, as
+# TestHardcodedValues checks.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-controller-rbac
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["roles", "rolebindings"]
+  matchConditions:
+    - name: controller
+      expression: request.userInfo.username == 'system:serviceaccount:secrets-manager:secrets-manager-controller'
+  variables:
+    - name: domain
+      expression: "'holos.run'"
+    - name: target
+      expression: 'request.operation == "DELETE" ? oldObject : object'
+    - name: secretRoleName
+      expression: '"^holos-secret-[a-z0-9]+-(viewer|editor)$"'
+    - name: holosClusterRoles
+      expression: >-
+        ['holos-project-viewer', 'holos-project-editor', 'holos-project-owner',
+        'holos-org-viewer', 'holos-org-editor', 'holos-org-owner']
+  validations:
+    - expression: >-
+        namespaceObject.metadata.?labels.orValue({})[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain &&
+        namespaceObject.metadata.?labels.orValue({})[?(variables.domain + '/resource-type')].orValue('') in ['organization', 'project']
+      message: the controller writes Roles and RoleBindings only in organization and project Namespaces
+      reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'roles' ||
+        (variables.target.metadata.name.matches(variables.secretRoleName) &&
+        variables.target.?rules.orValue([]).all(r,
+          r.apiGroups == [''] && r.resources == ['secrets'] &&
+          size(r.?resourceNames.orValue([])) == 1 &&
+          r.verbs.all(v, v in ['get', 'update', 'patch'])))
+      message: >-
+        the controller writes only per-secret Roles, named
+        holos-secret-<hash>-viewer or -editor, whose rules grant get, update
+        or patch on exactly one Secret
+      reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'rolebindings' ||
+        variables.target.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+        (variables.target.roleRef.kind == 'ClusterRole' && variables.target.roleRef.name in variables.holosClusterRoles ||
+        variables.target.roleRef.kind == 'Role' && variables.target.roleRef.name.matches(variables.secretRoleName))
+      message: >-
+        the controller writes only RoleBindings to a holos ClusterRole or a
+        per-secret Role
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-controller-rbac
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-controller-rbac
+  validationActions: [Deny]

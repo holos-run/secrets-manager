@@ -1,0 +1,330 @@
+# holos-secrets-manager-scheduledgrant guards ScheduledGrants:
+#
+#   - they live only in organization and project Namespaces;
+#   - their roleRef names a holos role of that Namespace: a project or
+#     per-secret role in a project, an organization role in an organization;
+#   - their creator annotation equals the user creating them, and their
+#     creator-groups annotation the user's groups, as a JSON list in the order
+#     the API server has them, and neither changes; the controller records
+#     them as the requester;
+#   - a person names only a User or Group whose name starts with the
+#     subjectPrefix of the param, never a ServiceAccount or a system: group;
+#   - their creator holds every permission of the role now.
+#
+# The last stands in for the API server's escalation check for a RoleBinding.
+# The API server charges each authorization check against a cost limit of one
+# CEL expression that two checks fit in, and against a budget for the policy
+# that 28 fit in, so the checks variable lists, for each holos role, every
+# permission its rules in config/rbac grant, and the policy checks them two to
+# a validation; a test keeps the lists equal to config/rbac. The holos roles
+# have no resourceNames, so holding each listed permission in the Namespace is
+# holding the role. A per-secret Role names one Secret, which the policy cannot
+# read from the Role, so its permissions are checked on every Secret in the
+# Namespace. Cluster administrators hold every permission. The controller is
+# exempt: it holds bind on the holos roles, and creates ScheduledGrants when it
+# converts annotation grants in the shadow mode.
+#
+# The controller checks again at notBefore that the requester, the user and
+# groups of the annotations, still holds each permission of the role, with a
+# SubjectAccessReview for each, before it writes the RoleBinding.
+#
+# ScheduledGrants are the secrets manager's own resource, so the binding
+# matches them in every Namespace, and a missing param refuses them all.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holos-secrets-manager-scheduledgrant
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["secrets.holos.run"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["scheduledgrants"]
+  variables:
+    - name: domain
+      expression: params.data.metadataDomain
+    - name: namespaceType
+      expression: >-
+        namespaceObject.metadata.?labels.orValue({})[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain ?
+        namespaceObject.metadata.?labels.orValue({})[?(variables.domain + '/resource-type')].orValue('') : ''
+    - name: creator
+      expression: variables.domain + '/creator'
+    - name: creatorGroups
+      expression: variables.domain + '/creator-groups'
+    # requesterGroups is the JSON list of the requester's groups, compact,
+    # with no escapes but of the quote and the backslash: what encoding/json
+    # writes with SetEscapeHTML(false), for groups without control characters.
+    - name: requesterGroups
+      expression: >-
+        '[' + request.userInfo.groups.map(g,
+        '"' + g.replace('\\', '\\\\').replace('"', '\\"') + '"').join(',') + ']'
+    - name: oldAnnotations
+      expression: 'oldObject == null ? {} : oldObject.metadata.?annotations.orValue({})'
+    - name: newAnnotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: roleRef
+      expression: object.spec.roleRef
+    - name: role
+      expression: >-
+        variables.roleRef.kind == 'Role' && variables.roleRef.name.matches('^holos-secret-[a-z0-9]+-(viewer|editor)$') ?
+        (variables.roleRef.name.endsWith('-viewer') ? 'holos-secret-<hash>-viewer' : 'holos-secret-<hash>-editor') :
+        (variables.roleRef.kind == 'ClusterRole' ? variables.roleRef.name : '')
+    - name: namespaceRoles
+      expression: >-
+        variables.namespaceType == 'project' ?
+        ['holos-project-viewer', 'holos-project-editor', 'holos-project-owner', 'holos-secret-<hash>-viewer', 'holos-secret-<hash>-editor'] :
+        (variables.namespaceType == 'organization' ? ['holos-org-viewer', 'holos-org-editor', 'holos-org-owner'] : [])
+    - name: isConsole
+      expression: request.userInfo.username == params.data.consoleServiceAccount
+    - name: isController
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+    - name: isControlPlane
+      expression: >-
+        request.userInfo.username in ['system:apiserver', 'system:kube-controller-manager', 'system:kube-scheduler'] ||
+        request.userInfo.groups.exists(g, g in ['system:masters', 'system:nodes', 'system:serviceaccounts:kube-system'])
+    - name: isPerson
+      expression: '!(variables.isConsole || variables.isController || variables.isControlPlane)'
+    # checks lists, for each holos role, every [group, resource, verb] its
+    # rules grant. A test keeps it equal to config/rbac.
+    - name: checks
+      expression: |-
+        {
+          'holos-project-viewer': [
+            ['', 'secrets', 'get'],
+            ['', 'secrets', 'list'],
+            ['', 'secrets', 'watch'],
+            ['', 'namespaces', 'get'],
+            ['secrets.holos.run', 'projects', 'get']
+          ],
+          'holos-project-editor': [
+            ['', 'secrets', 'get'],
+            ['', 'secrets', 'list'],
+            ['', 'secrets', 'watch'],
+            ['', 'secrets', 'create'],
+            ['', 'secrets', 'update'],
+            ['', 'secrets', 'patch'],
+            ['', 'namespaces', 'get'],
+            ['secrets.holos.run', 'projects', 'get']
+          ],
+          'holos-project-owner': [
+            ['', 'secrets', 'get'],
+            ['', 'secrets', 'list'],
+            ['', 'secrets', 'watch'],
+            ['', 'secrets', 'create'],
+            ['', 'secrets', 'update'],
+            ['', 'secrets', 'patch'],
+            ['', 'secrets', 'delete'],
+            ['', 'namespaces', 'get'],
+            ['', 'namespaces', 'update'],
+            ['', 'namespaces', 'patch'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'get'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'list'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'watch'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'create'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'delete'],
+            ['secrets.holos.run', 'scheduledgrants', 'get'],
+            ['secrets.holos.run', 'scheduledgrants', 'list'],
+            ['secrets.holos.run', 'scheduledgrants', 'watch'],
+            ['secrets.holos.run', 'scheduledgrants', 'create'],
+            ['secrets.holos.run', 'scheduledgrants', 'delete'],
+            ['secrets.holos.run', 'projects', 'get'],
+            ['secrets.holos.run', 'projects', 'update']
+          ],
+          'holos-org-viewer': [
+            ['', 'namespaces', 'get'],
+            ['secrets.holos.run', 'organizations', 'get']
+          ],
+          'holos-org-editor': [
+            ['', 'namespaces', 'get'],
+            ['', 'namespaces', 'update'],
+            ['', 'namespaces', 'patch'],
+            ['secrets.holos.run', 'organizations', 'get']
+          ],
+          'holos-org-owner': [
+            ['', 'namespaces', 'get'],
+            ['', 'namespaces', 'update'],
+            ['', 'namespaces', 'patch'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'get'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'list'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'watch'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'create'],
+            ['rbac.authorization.k8s.io', 'rolebindings', 'delete'],
+            ['secrets.holos.run', 'scheduledgrants', 'get'],
+            ['secrets.holos.run', 'scheduledgrants', 'list'],
+            ['secrets.holos.run', 'scheduledgrants', 'watch'],
+            ['secrets.holos.run', 'scheduledgrants', 'create'],
+            ['secrets.holos.run', 'scheduledgrants', 'delete'],
+            ['secrets.holos.run', 'organizations', 'get'],
+            ['secrets.holos.run', 'projects', 'create']
+          ],
+          'holos-secret-<hash>-viewer': [
+            ['', 'secrets', 'get']
+          ],
+          'holos-secret-<hash>-editor': [
+            ['', 'secrets', 'get'],
+            ['', 'secrets', 'update'],
+            ['', 'secrets', 'patch']
+          ]
+        }
+    - name: required
+      expression: 'variables.role in variables.checks ? variables.checks[variables.role] : []'
+    - name: checkHolder
+      expression: request.operation == 'CREATE' && !variables.isController
+  validations:
+    - expression: variables.namespaceType in ['organization', 'project']
+      message: a ScheduledGrant must be in an organization or project Namespace
+      reason: Forbidden
+    - expression: variables.role in variables.namespaceRoles
+      message: >-
+        a ScheduledGrant's roleRef must name a holos role of its Namespace:
+        holos-project-viewer, -editor or -owner, or a per-secret Role,
+        in a project; holos-org-viewer, -editor or -owner in an organization
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'CREATE' ?
+        variables.newAnnotations[?variables.creator].orValue('') == request.userInfo.username :
+        variables.oldAnnotations[?variables.creator] == variables.newAnnotations[?variables.creator]
+      message: >-
+        a ScheduledGrant must carry the creator annotation, equal to the user
+        creating it, and it cannot be changed
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'CREATE' ?
+        variables.newAnnotations[?variables.creatorGroups].orValue('') == variables.requesterGroups :
+        variables.oldAnnotations[?variables.creatorGroups] == variables.newAnnotations[?variables.creatorGroups]
+      messageExpression: >-
+        'a ScheduledGrant must carry the creator-groups annotation, equal to
+        the groups of the user creating it as a JSON list, ' +
+        variables.requesterGroups + ', and it cannot be changed'
+      reason: Forbidden
+    - expression: >-
+        !variables.isPerson ||
+        (object.spec.subject.kind in ['User', 'Group'] &&
+        object.spec.subject.name.startsWith(params.data.subjectPrefix) &&
+        !object.spec.subject.name.startsWith('system:'))
+      messageExpression: >-
+        'a person may grant a ScheduledGrant only to a User or Group whose
+        name starts with ' + params.data.subjectPrefix
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 0 ||
+        authorizer.group(variables.required[0][0]).resource(variables.required[0][1]).namespace(object.metadata.namespace).check(variables.required[0][2]).allowed() &&
+        (size(variables.required) <= 1 ||
+        authorizer.group(variables.required[1][0]).resource(variables.required[1][1]).namespace(object.metadata.namespace).check(variables.required[1][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 2 ||
+        authorizer.group(variables.required[2][0]).resource(variables.required[2][1]).namespace(object.metadata.namespace).check(variables.required[2][2]).allowed() &&
+        (size(variables.required) <= 3 ||
+        authorizer.group(variables.required[3][0]).resource(variables.required[3][1]).namespace(object.metadata.namespace).check(variables.required[3][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 4 ||
+        authorizer.group(variables.required[4][0]).resource(variables.required[4][1]).namespace(object.metadata.namespace).check(variables.required[4][2]).allowed() &&
+        (size(variables.required) <= 5 ||
+        authorizer.group(variables.required[5][0]).resource(variables.required[5][1]).namespace(object.metadata.namespace).check(variables.required[5][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 6 ||
+        authorizer.group(variables.required[6][0]).resource(variables.required[6][1]).namespace(object.metadata.namespace).check(variables.required[6][2]).allowed() &&
+        (size(variables.required) <= 7 ||
+        authorizer.group(variables.required[7][0]).resource(variables.required[7][1]).namespace(object.metadata.namespace).check(variables.required[7][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 8 ||
+        authorizer.group(variables.required[8][0]).resource(variables.required[8][1]).namespace(object.metadata.namespace).check(variables.required[8][2]).allowed() &&
+        (size(variables.required) <= 9 ||
+        authorizer.group(variables.required[9][0]).resource(variables.required[9][1]).namespace(object.metadata.namespace).check(variables.required[9][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 10 ||
+        authorizer.group(variables.required[10][0]).resource(variables.required[10][1]).namespace(object.metadata.namespace).check(variables.required[10][2]).allowed() &&
+        (size(variables.required) <= 11 ||
+        authorizer.group(variables.required[11][0]).resource(variables.required[11][1]).namespace(object.metadata.namespace).check(variables.required[11][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 12 ||
+        authorizer.group(variables.required[12][0]).resource(variables.required[12][1]).namespace(object.metadata.namespace).check(variables.required[12][2]).allowed() &&
+        (size(variables.required) <= 13 ||
+        authorizer.group(variables.required[13][0]).resource(variables.required[13][1]).namespace(object.metadata.namespace).check(variables.required[13][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 14 ||
+        authorizer.group(variables.required[14][0]).resource(variables.required[14][1]).namespace(object.metadata.namespace).check(variables.required[14][2]).allowed() &&
+        (size(variables.required) <= 15 ||
+        authorizer.group(variables.required[15][0]).resource(variables.required[15][1]).namespace(object.metadata.namespace).check(variables.required[15][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 16 ||
+        authorizer.group(variables.required[16][0]).resource(variables.required[16][1]).namespace(object.metadata.namespace).check(variables.required[16][2]).allowed() &&
+        (size(variables.required) <= 17 ||
+        authorizer.group(variables.required[17][0]).resource(variables.required[17][1]).namespace(object.metadata.namespace).check(variables.required[17][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 18 ||
+        authorizer.group(variables.required[18][0]).resource(variables.required[18][1]).namespace(object.metadata.namespace).check(variables.required[18][2]).allowed() &&
+        (size(variables.required) <= 19 ||
+        authorizer.group(variables.required[19][0]).resource(variables.required[19][1]).namespace(object.metadata.namespace).check(variables.required[19][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 20 ||
+        authorizer.group(variables.required[20][0]).resource(variables.required[20][1]).namespace(object.metadata.namespace).check(variables.required[20][2]).allowed() &&
+        (size(variables.required) <= 21 ||
+        authorizer.group(variables.required[21][0]).resource(variables.required[21][1]).namespace(object.metadata.namespace).check(variables.required[21][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holos-secrets-manager-scheduledgrant
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+spec:
+  policyName: holos-secrets-manager-scheduledgrant
+  validationActions: [Deny]
+  paramRef:
+    name: secrets-manager-policy
+    namespace: secrets-manager
+    parameterNotFoundAction: Deny

@@ -1,0 +1,42 @@
+# secrets-manager-policy is the param of every secrets manager admission
+# policy, one per install. It is a ConfigMap, so the API server reads it with
+# no CustomResourceDefinition of its own. Its values must match the flags the
+# console and the controller run with.
+#
+# The authorization-mode annotation is the install's authorization mode
+# marker: annotations, shadow or kubernetes. The console and the controller
+# read it; its key is in the metadata domain.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: secrets-manager-policy
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: policy
+  annotations:
+    holos.run/authorization-mode: annotations
+data:
+  # namespacePrefix, organizationPrefix and projectPrefix name organization
+  # and project Namespaces, {namespacePrefix}{organizationPrefix}{name} and
+  # {namespacePrefix}{projectPrefix}{name}, as the console's --namespace-prefix,
+  # --organization-prefix and --project-prefix flags do.
+  namespacePrefix: holos-
+  organizationPrefix: org-
+  projectPrefix: prj-
+  # metadataDomain is the domain of every label and annotation key the
+  # secrets manager reads, and the value of the app.kubernetes.io/managed-by
+  # label on its Namespaces, as the console's --metadata-domain flag sets it.
+  metadataDomain: holos.run
+  # subjectPrefix starts the name of every User and Group a person may name
+  # in a RoleBinding to a holos role or in a ScheduledGrant, in organization
+  # and project Namespaces: the prefix the API server's authenticator puts on
+  # people, as its --oidc-username-prefix and --oidc-groups-prefix flags or
+  # its AuthenticationConfiguration claim mappings do. ServiceAccounts and
+  # system: groups are never allowed.
+  subjectPrefix: "oidc:"
+  # consoleServiceAccount and controllerServiceAccount are the user names of
+  # the console's and the controller's ServiceAccounts. The policies exempt
+  # them only where each needs it.
+  consoleServiceAccount: system:serviceaccount:secrets-manager:secrets-manager-console
+  controllerServiceAccount: system:serviceaccount:secrets-manager:secrets-manager-controller

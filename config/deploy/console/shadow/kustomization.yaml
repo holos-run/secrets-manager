@@ -1,0 +1,10 @@
+# The console in the shadow authorization mode. The share annotations still
+# decide, so it keeps the rules of the annotations mode, and it asks the API
+# server what RBAC would decide beside each decision, with a
+# SubjectAccessReview.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../annotations
+  - cluster_role.yaml
+  - cluster_role_binding.yaml

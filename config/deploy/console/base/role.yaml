@@ -1,0 +1,14 @@
+# The console reads the authorization mode marker on the policy param.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: secrets-manager-console
+  namespace: secrets-manager
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: console
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["secrets-manager-policy"]
+    verbs: ["get", "list", "watch"]

@@ -1,0 +1,53 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: secrets-manager-controller
+  labels:
+    app.kubernetes.io/name: secrets-manager
+    app.kubernetes.io/component: controller
+rules:
+  # Organization and project Namespaces, and the controller markers on them.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  # Secret metadata only: the controller watches Secrets metadata-only, so its
+  # cache never holds Secret data. RBAC cannot say metadata-only; the
+  # controller never gets a Secret.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["list", "watch"]
+  # Per-secret Roles, and the RoleBindings of grants.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Per-secret Roles grant what the controller does not hold, and their names
+  # are not known in advance.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    verbs: ["bind", "escalate"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames:
+      - holos-project-viewer
+      - holos-project-editor
+      - holos-project-owner
+      - holos-org-viewer
+      - holos-org-editor
+      - holos-org-owner
+    verbs: ["bind"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["scheduledgrants"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["secrets.holos.run"]
+    resources: ["scheduledgrants/status"]
+    verbs: ["get", "update", "patch"]
+  # The re-check, at notBefore, that a ScheduledGrant's requester, the user
+  # and groups of its creator annotations, still holds each permission the
+  # role grants: one SubjectAccessReview for each permission. People hold no
+  # bind, so the check is not a review of bind.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]

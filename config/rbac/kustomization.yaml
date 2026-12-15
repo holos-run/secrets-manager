@@ -1,0 +1,11 @@
+# The ClusterRoles people are granted. Project and organization roles are
+# bound with RoleBindings in the project or organization Namespace; the
+# creator roles are bound with ClusterRoleBindings by the distribution. No role
+# here carries bind or escalate: sharing is writing a RoleBinding under the
+# API server's escalation check, so a person can grant only what they hold.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - project_roles.yaml
+  - organization_roles.yaml
+  - creator_roles.yaml
