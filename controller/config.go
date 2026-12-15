@@ -156,8 +156,9 @@ func (c *Config) namespaceType(ctx context.Context, r client.Reader, name string
 	return c.ResourceType(&ns), nil
 }
 
-// isPerson reports whether a user name is one of the people of the
-// authenticator, which the admission policies let people name.
+// isPerson reports whether a user or group name is one of the people, or
+// groups of people, of the authenticator, which the admission policies let
+// people name.
 func (c *Config) isPerson(user string) bool {
 	return strings.HasPrefix(user, c.SubjectPrefix) && !strings.HasPrefix(user, "system:")
 }

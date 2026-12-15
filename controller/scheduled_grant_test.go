@@ -268,6 +268,88 @@ func TestScheduledGrant(t *testing.T) {
 		requireNoBinding(t, sg)
 	})
 
+	t.Run("refuses a role or subject it does not write", func(t *testing.T) {
+		f := newFixture(t)
+		for name, tc := range map[string]struct {
+			namespace, role string
+			change          func(sg *secretsv1alpha1.ScheduledGrant)
+		}{
+			"an organization role in a project": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.RoleRef.Name = "holos-org-owner"
+			}},
+			"a project role in an organization": {f.orgNamespace, "holos-org-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.RoleRef.Name = "holos-project-owner"
+			}},
+			"a per-secret Role in an organization": {f.orgNamespace, "holos-org-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: SecretRoleName("db", SecretViewer)}
+			}},
+			"a role that is not a holos role": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.RoleRef.Name = "cluster-admin"
+			}},
+			"a Role that is not a per-secret Role": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "example"}
+			}},
+			"a ServiceAccount subject": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.Subject = rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "default", Name: "robot"}
+			}},
+			"a subject without the subject prefix": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.Subject = rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: "system:masters"}
+			}},
+			"a subject of another API group": {f.projectNamespace, "holos-project-viewer", func(sg *secretsv1alpha1.ScheduledGrant) {
+				sg.Spec.Subject.APIGroup = "example.com"
+			}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				sg := schedule(t, tc.namespace, "ClusterRole", tc.role, now, nil)
+				// The admission policy refuses these from a person: hand the
+				// reconciler a changed copy, as if it had admitted one.
+				changed := sg.DeepCopy()
+				tc.change(changed)
+				r := &ScheduledGrantReconciler{Config: testConfig, Client: staleGrant{mgr.GetClient(), changed}, APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clk}
+				clk.SetTime(now)
+				result, err := r.Reconcile(ctx, request(sg))
+				if err != nil {
+					t.Fatalf("reconcile: %v", err)
+				}
+				if result.RequeueAfter != 0 {
+					t.Errorf("want no requeue, got %v", result.RequeueAfter)
+				}
+				must(t, admin.Get(ctx, client.ObjectKeyFromObject(sg), sg))
+				requireCondition(t, sg, metav1.ConditionFalse, ReasonInvalid)
+				requireNoBinding(t, sg)
+			})
+		}
+	})
+
+	t.Run("refuses a ServiceAccount subject the controller scheduled", func(t *testing.T) {
+		f := newFixture(t)
+		// The controller is exempt from the subject check of the admission
+		// policy, and so is its own requester.
+		groups, err := json.Marshal(userGroups(DefaultControllerUser))
+		must(t, err)
+		sg := &secretsv1alpha1.ScheduledGrant{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: f.projectNamespace,
+				Name:      uniqueName("grant-"),
+				Annotations: map[string]string{
+					domain + "/creator":        DefaultControllerUser,
+					domain + "/creator-groups": string(groups),
+				},
+			},
+			Spec: secretsv1alpha1.ScheduledGrantSpec{
+				Subject:   rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "default", Name: "robot"},
+				RoleRef:   rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "holos-project-viewer"},
+				NotBefore: metav1.NewTime(now),
+			},
+		}
+		must(t, as(t, DefaultControllerUser).Create(ctx, sg))
+		synced(t, sg)
+
+		reconcile(t, sg, now)
+		requireCondition(t, sg, metav1.ConditionFalse, ReasonInvalid)
+		requireNoBinding(t, sg)
+	})
+
 	t.Run("reports a deleted RoleBinding revoked and does not write it again", func(t *testing.T) {
 		f := newFixture(t)
 		sg := schedule(t, f.projectNamespace, "ClusterRole", "holos-project-viewer", now, nil)

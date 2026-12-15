@@ -82,8 +82,8 @@ type ScheduledGrantStatus struct {
 	// False with reason Pending before notBefore, and with a final reason
 	// once the grant is over: Expired at expires, Revoked once the
 	// RoleBinding was deleted before expires, Denied if at notBefore the
-	// requester no longer held the role, and InvalidRequester or Conflict if
-	// the controller could not write it.
+	// requester no longer held the role, and InvalidRequester, Invalid or
+	// Conflict if the controller could not write it.
 	//
 	// +optional
 	// +listType=map

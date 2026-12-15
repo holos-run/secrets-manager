@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/console/resolver"
 )
 
 // ConditionGranted is the condition of a ScheduledGrant that is True while
@@ -49,6 +50,11 @@ const (
 	// ReasonConflict: a RoleBinding of the name the controller writes is
 	// there and is not this ScheduledGrant's. It is final.
 	ReasonConflict = "Conflict"
+	// ReasonInvalid: the roleRef or subject is not one the controller
+	// writes: a holos role of the Namespace's type, to a User or Group of a
+	// person. The admission policy refuses such a ScheduledGrant from a
+	// person; the controller checks again before it writes. It is final.
+	ReasonInvalid = "Invalid"
 	// ReasonRevoked: the RoleBinding the controller wrote was deleted before
 	// expires. It is final: the controller writes a RoleBinding at most
 	// once, so deleting it revokes the grant.
@@ -110,7 +116,8 @@ func (r *ScheduledGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// The admission policy admits a person's ScheduledGrant only in an
 	// organization or project, and the controller fence refuses the
 	// controller's RoleBindings anywhere else.
-	if t, err := r.namespaceType(ctx, r.Client, sg.Namespace); err != nil || t == "" {
+	namespaceType, err := r.namespaceType(ctx, r.Client, sg.Namespace)
+	if err != nil || namespaceType == "" {
 		return ctrl.Result{}, err
 	}
 
@@ -119,7 +126,7 @@ func (r *ScheduledGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if mode == ModeAnnotations {
 		result, err = r.expire(ctx, &sg, status)
 	} else {
-		result, err = r.reconcile(ctx, &sg, status)
+		result, err = r.reconcile(ctx, &sg, status, namespaceType)
 	}
 	if errors.Is(err, errGrantGone) {
 		return ctrl.Result{}, nil
@@ -157,13 +164,19 @@ func (r *ScheduledGrantReconciler) expire(ctx context.Context, sg *secretsv1alph
 	return ctrl.Result{}, nil
 }
 
-func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant, status *secretsv1alpha1.ScheduledGrantStatus) (ctrl.Result, error) {
+func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1alpha1.ScheduledGrant, status *secretsv1alpha1.ScheduledGrantStatus, namespaceType string) (ctrl.Result, error) {
 	now := r.Clock.Now()
 	if c := meta.FindStatusCondition(status.Conditions, ConditionGranted); c != nil {
 		switch c.Reason {
-		case ReasonDenied, ReasonInvalidRequester, ReasonConflict, ReasonExpired, ReasonRevoked:
+		case ReasonDenied, ReasonInvalidRequester, ReasonInvalid, ReasonConflict, ReasonExpired, ReasonRevoked:
 			return ctrl.Result{}, nil
 		}
+	}
+
+	if err := r.validate(sg, namespaceType); err != nil {
+		r.setCondition(status, sg, now, metav1.ConditionFalse, ReasonInvalid, err.Error())
+		r.Recorder.Eventf(sg, nil, corev1.EventTypeWarning, ReasonInvalid, "Grant", "%v", err)
+		return ctrl.Result{}, nil
 	}
 
 	requester, err := r.requester(sg)
@@ -225,6 +238,38 @@ func (r *ScheduledGrantReconciler) reconcile(ctx context.Context, sg *secretsv1a
 		return ctrl.Result{RequeueAfter: sg.Spec.Expires.Sub(now)}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// validate checks that the controller writes the role and subject of a
+// ScheduledGrant in a Namespace of the type: a holos ClusterRole of an
+// organization in an organization, and of a project or a per-secret Role in
+// a project, to a User or Group of a person. The admission policy refuses
+// any other from a person, and the controller fence any other role; this
+// check keeps the controller from writing one if either is changed or
+// bypassed.
+func (r *ScheduledGrantReconciler) validate(sg *secretsv1alpha1.ScheduledGrant, namespaceType string) error {
+	ref := sg.Spec.RoleRef
+	if !isHolosRole(ref) {
+		return fmt.Errorf("%s %s is not a holos role", ref.Kind, ref.Name)
+	}
+	var fits bool
+	switch namespaceType {
+	case resolver.ResourceTypeOrganization:
+		fits = ref.Kind == "ClusterRole" && strings.HasPrefix(ref.Name, "holos-org-")
+	case resolver.ResourceTypeProject:
+		fits = ref.Kind == "Role" || strings.HasPrefix(ref.Name, "holos-project-")
+	}
+	if !fits {
+		return fmt.Errorf("%s %s is not a role of an %s", ref.Kind, ref.Name, namespaceType)
+	}
+
+	sub := sg.Spec.Subject
+	if (sub.Kind != rbacv1.UserKind && sub.Kind != rbacv1.GroupKind) || sub.APIGroup != rbacv1.GroupName ||
+		sub.Namespace != "" || !r.isPerson(sub.Name) {
+		return fmt.Errorf("the subject %s %s is not a User or Group of %s whose name starts with %s",
+			sub.Kind, sub.Name, rbacv1.GroupName, r.SubjectPrefix)
+	}
+	return nil
 }
 
 // requester returns the user and groups of the creator annotations. The
