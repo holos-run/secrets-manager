@@ -10,8 +10,10 @@
 //     project owner.
 //   - SecretRoleReconciler keeps the per-secret Roles of each Secret, and the
 //     Secret the owner of every RoleBinding to them.
-//   - DefaultSharingReconciler applies a project's default sharing to a new
-//     Secret.
+//   - DefaultSharingSinceReconciler stamps each project with the time from
+//     which its default sharing applies.
+//   - DefaultSharingReconciler applies a project's default sharing to a
+//     Secret created after that time.
 //   - ScheduledGrantReconciler writes the RoleBinding of a ScheduledGrant at
 //     notBefore, and deletes it at expires.
 //   - ExpiryReconciler deletes a RoleBinding past its expires annotation.

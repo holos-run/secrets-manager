@@ -39,21 +39,56 @@ func TestDefaultSharing(t *testing.T) {
 		synced(t, &ns)
 	}
 
-	// newSharedSecret creates a Secret as alice, and reconciles its Roles and
-	// then its default sharing.
-	newSharedSecret := func(t *testing.T, namespace string) *metav1.PartialObjectMetadata {
+	// reconcileSharing reconciles the Roles of a Secret, and then its
+	// default sharing.
+	reconcileSharing := func(t *testing.T, secret client.Object) {
 		t.Helper()
-		secret := newSecret(t, alice, namespace, "db")
 		if _, err := roles.Reconcile(ctx, request(secret)); err != nil {
 			t.Fatalf("reconcile roles: %v", err)
 		}
 		var viewer rbacv1.Role
-		must(t, admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: SecretRoleName(secret.GetName(), SecretViewer)}, &viewer))
 		synced(t, &viewer)
 		if _, err := r.Reconcile(ctx, request(secret)); err != nil {
 			t.Fatalf("reconcile default sharing: %v", err)
 		}
+	}
+
+	// newSharedSecret stamps the project a minute ago, creates a Secret as
+	// alice, and reconciles its Roles and then its default sharing.
+	newSharedSecret := func(t *testing.T, namespace string) *metav1.PartialObjectMetadata {
+		t.Helper()
+		stamp(t, namespace, now.Add(-time.Minute))
+		secret := newSecret(t, alice, namespace, "db")
+		reconcileSharing(t, secret)
 		return secret
+	}
+
+	// labelled creates a Secret without the managed-by label as alice, then
+	// labels it.
+	labelled := func(t *testing.T, namespace string) *corev1.Secret {
+		t.Helper()
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace:   namespace,
+			Name:        "db",
+			Annotations: map[string]string{domain + "/creator": alice},
+		}}
+		must(t, as(t, alice).Create(ctx, s))
+		s.Labels = map[string]string{"app.kubernetes.io/managed-by": domain}
+		must(t, as(t, alice).Update(ctx, s))
+		m := secretMetadata()
+		m.ObjectMeta = s.ObjectMeta
+		synced(t, m)
+		return s
+	}
+
+	requireMarked := func(t *testing.T, secret client.Object) {
+		t.Helper()
+		var viewer rbacv1.Role
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.GetNamespace(), Name: SecretRoleName(secret.GetName(), SecretViewer)}, &viewer))
+		if got := viewer.Annotations[domain+"/default-sharing"]; got != string(secret.GetUID()) {
+			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
+		}
 	}
 
 	requireBinding := func(t *testing.T, secret *metav1.PartialObjectMetadata, tier, kind, name string) *rbacv1.RoleBinding {
@@ -142,6 +177,7 @@ func TestDefaultSharing(t *testing.T) {
 	t.Run("replaces a binding of the name written for an earlier Secret", func(t *testing.T) {
 		f := newFixture(t)
 		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		stamp(t, f.projectNamespace, now.Add(-time.Minute))
 		secret := newSecret(t, alice, f.projectNamespace, "db")
 		if _, err := roles.Reconcile(ctx, request(secret)); err != nil {
 			t.Fatalf("reconcile roles: %v", err)
@@ -187,6 +223,45 @@ func TestDefaultSharing(t *testing.T) {
 		}
 	})
 
+	t.Run("does not apply to a Secret created before the project was stamped", func(t *testing.T) {
+		f := newFixture(t)
+		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		// An existing Secret a person labels once the controller runs.
+		secret := labelled(t, f.projectNamespace)
+		stamp(t, f.projectNamespace, time.Now().Add(time.Minute))
+		reconcileSharing(t, secret)
+		requireUnbound(t, secretMetadataOf(secret), carol)
+		requireMarked(t, secret)
+	})
+
+	t.Run("applies to a Secret created after the stamp and labelled later", func(t *testing.T) {
+		f := newFixture(t)
+		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		stamp(t, f.projectNamespace, now.Add(-time.Minute))
+		secret := labelled(t, f.projectNamespace)
+		reconcileSharing(t, secret)
+		requireBinding(t, secretMetadataOf(secret), SecretViewer, rbacv1.UserKind, carol)
+		requireMarked(t, secret)
+	})
+
+	t.Run("waits for the project to be stamped", func(t *testing.T) {
+		f := newFixture(t)
+		setDefaults(t, f.projectNamespace, []secrets.AnnotationGrant{{Principal: "carol@example.com", Role: "viewer"}}, nil)
+		secret := newSecret(t, alice, f.projectNamespace, "db")
+		reconcileSharing(t, secret)
+		requireUnbound(t, secret, carol)
+		var viewer rbacv1.Role
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: secret.Namespace, Name: SecretRoleName("db", SecretViewer)}, &viewer))
+		if got := viewer.Annotations[domain+"/default-sharing"]; got != "" {
+			t.Fatalf("want the viewer Role not marked before the project is stamped, got %q", got)
+		}
+
+		stamp(t, f.projectNamespace, now.Add(-time.Minute))
+		reconcileSharing(t, secret)
+		requireBinding(t, secret, SecretViewer, rbacv1.UserKind, carol)
+		requireMarked(t, secret)
+	})
+
 	t.Run("marks the Secret without binding in the shadow mode", func(t *testing.T) {
 		setMode(t, ModeShadow)
 		f := newFixture(t)
@@ -200,4 +275,86 @@ func TestDefaultSharing(t *testing.T) {
 			t.Errorf("want the viewer Role marked with the Secret's UID, got %q", got)
 		}
 	})
+}
+
+func TestDefaultSharingSince(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	clk := clocktesting.NewFakePassiveClock(now)
+	r := &DefaultSharingSinceReconciler{Config: testConfig, Client: mgr.GetClient(), Clock: clk}
+
+	reconcile := func(t *testing.T, name string, at time.Time) *corev1.Namespace {
+		t.Helper()
+		var ns corev1.Namespace
+		must(t, admin.Get(ctx, client.ObjectKey{Name: name}, &ns))
+		synced(t, &ns)
+		clk.SetTime(at)
+		if _, err := r.Reconcile(ctx, request(&ns)); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		must(t, admin.Get(ctx, client.ObjectKey{Name: name}, &ns))
+		return &ns
+	}
+
+	t.Run("stamps a project once", func(t *testing.T) {
+		f := newFixture(t)
+		ns := reconcile(t, f.projectNamespace, now)
+		want := now.UTC().Format(time.RFC3339)
+		if got := ns.Annotations[domain+"/default-sharing-since"]; got != want {
+			t.Fatalf("default-sharing-since: got %q, want %q", got, want)
+		}
+		ns = reconcile(t, f.projectNamespace, now.Add(time.Hour))
+		if got := ns.Annotations[domain+"/default-sharing-since"]; got != want {
+			t.Errorf("want the stamp kept at %q, got %q", want, got)
+		}
+	})
+
+	t.Run("stamps a project in the shadow mode", func(t *testing.T) {
+		setMode(t, ModeShadow)
+		f := newFixture(t)
+		ns := reconcile(t, f.projectNamespace, now)
+		if _, ok := ns.Annotations[domain+"/default-sharing-since"]; !ok {
+			t.Errorf("want the project stamped, got %v", ns.Annotations)
+		}
+	})
+
+	t.Run("does not stamp an organization", func(t *testing.T) {
+		f := newFixture(t)
+		ns := reconcile(t, f.orgNamespace, now)
+		if _, ok := ns.Annotations[domain+"/default-sharing-since"]; ok {
+			t.Errorf("want the organization unstamped, got %v", ns.Annotations)
+		}
+	})
+
+	t.Run("does nothing in the annotations mode", func(t *testing.T) {
+		setMode(t, ModeAnnotations)
+		f := newFixture(t)
+		ns := reconcile(t, f.projectNamespace, now)
+		if _, ok := ns.Annotations[domain+"/default-sharing-since"]; ok {
+			t.Errorf("want the project unstamped, got %v", ns.Annotations)
+		}
+	})
+}
+
+// stamp stamps a project with the default-sharing-since time at.
+func stamp(t *testing.T, namespace string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	r := &DefaultSharingSinceReconciler{Config: testConfig, Client: mgr.GetClient(), Clock: clocktesting.NewFakePassiveClock(at)}
+	var ns corev1.Namespace
+	must(t, admin.Get(ctx, client.ObjectKey{Name: namespace}, &ns))
+	synced(t, &ns)
+	if _, err := r.Reconcile(ctx, request(&ns)); err != nil {
+		t.Fatalf("stamp: %v", err)
+	}
+	must(t, admin.Get(ctx, client.ObjectKey{Name: namespace}, &ns))
+	synced(t, &ns)
+}
+
+// secretMetadataOf returns the metadata of a Secret.
+func secretMetadataOf(s *corev1.Secret) *metav1.PartialObjectMetadata {
+	m := secretMetadata()
+	m.ObjectMeta = s.ObjectMeta
+	return m
 }

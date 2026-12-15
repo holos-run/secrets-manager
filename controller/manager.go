@@ -133,6 +133,7 @@ func Setup(mgr manager.Manager, c Config, clk clock.PassiveClock) error {
 	reconcilers := []interface{ SetupWithManager(manager.Manager) error }{
 		&NamespaceOwnerReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
 		&SecretRoleReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
+		&DefaultSharingSinceReconciler{Config: c, Client: mgr.GetClient(), Clock: clk},
 		&DefaultSharingReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
 		&ScheduledGrantReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
 		&ExpiryReconciler{Config: c, Client: mgr.GetClient(), Recorder: recorder, Clock: clk},
@@ -205,13 +206,42 @@ func (r *SecretRoleReconciler) secretOfBinding(ctx context.Context, obj client.O
 }
 
 // SetupWithManager adds the reconciler to the manager.
+func (r *DefaultSharingSinceReconciler) SetupWithManager(mgr manager.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("default-sharing-since").
+		For(&corev1.Namespace{}).
+		Watches(&corev1.ConfigMap{}, r.onParam(mgr, &corev1.NamespaceList{})).
+		Complete(r)
+}
+
+// SetupWithManager adds the reconciler to the manager.
 func (r *DefaultSharingReconciler) SetupWithManager(mgr manager.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("default-sharing").
 		For(&corev1.Secret{}, builder.OnlyMetadata).
 		Owns(&rbacv1.Role{}).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.secretsOfProject)).
 		Watches(&corev1.ConfigMap{}, r.onParam(mgr, secretMetadataList())).
 		Complete(r)
+}
+
+// secretsOfProject maps a stamped project Namespace to its Secrets, so the
+// default sharing of a Secret waiting for the stamp is applied once it is
+// there.
+func (r *DefaultSharingReconciler) secretsOfProject(ctx context.Context, obj client.Object) []reconcile.Request {
+	if _, ok := obj.GetAnnotations()[r.DefaultSharingSinceAnnotation()]; !ok {
+		return nil
+	}
+	list := secretMetadataList()
+	if err := r.Client.List(ctx, list, client.InNamespace(obj.GetName())); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing the Secrets of a project", "namespace", obj.GetName())
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for _, s := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&s)})
+	}
+	return requests
 }
 
 // SetupWithManager adds the reconciler to the manager.

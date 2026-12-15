@@ -90,7 +90,7 @@ func TestNamespaceCreate(t *testing.T) {
 		requireDenied(t, as(t, alice).Create(ctx, projectNamespace(project, "", alice)), namespaceCreate, "create projects.secrets.holos.run in the organization")
 	})
 
-	for _, key := range []string{"share-users", "share-roles", "default-share-users", "default-share-roles", "owner-bound"} {
+	for _, key := range []string{"share-users", "share-roles", "default-share-users", "default-share-roles", "owner-bound", "default-sharing-since"} {
 		t.Run(key+" annotation denied at create for a person", func(t *testing.T) {
 			ns := organizationNamespace(uniqueName("org"), alice)
 			ns.Annotations[domain+"/"+key] = `[{"principal":"bob@example.com","role":"owner"}]`
@@ -232,4 +232,38 @@ func TestNamespaceUpdate(t *testing.T) {
 			ns.Annotations[domain+"/owner-bound"] = "true"
 		}))
 	})
+
+	t.Run("default-sharing-since allowed for the controller", func(t *testing.T) {
+		requireAllowed(t, update(t, controllerUser, func(_ fixture, ns *corev1.Namespace) {
+			ns.Annotations[domain+"/default-sharing-since"] = "2026-01-01T00:00:00Z"
+		}))
+	})
+
+	for _, user := range []string{alice, consoleUser} {
+		t.Run("default-sharing-since denied for "+user, func(t *testing.T) {
+			requireDenied(t, update(t, user, func(_ fixture, ns *corev1.Namespace) {
+				ns.Annotations[domain+"/default-sharing-since"] = "2026-01-01T00:00:00Z"
+			}), namespaceUpdate, "are controller markers")
+		})
+
+		t.Run("default-sharing-since cannot be changed by "+user, func(t *testing.T) {
+			f := newFixture(t)
+			ns := &corev1.Namespace{}
+			if err := admin.Get(ctx, objectKey("", f.projectNamespace), ns); err != nil {
+				t.Fatal(err)
+			}
+			ns.Annotations[domain+"/default-sharing-since"] = "2026-01-01T00:00:00Z"
+			requireAllowed(t, as(t, controllerUser).Update(ctx, ns))
+			for _, change := range []func(){
+				func() { ns.Annotations[domain+"/default-sharing-since"] = "2020-01-01T00:00:00Z" },
+				func() { delete(ns.Annotations, domain+"/default-sharing-since") },
+			} {
+				if err := admin.Get(ctx, objectKey("", f.projectNamespace), ns); err != nil {
+					t.Fatal(err)
+				}
+				change()
+				requireDenied(t, as(t, user).Update(ctx, ns), namespaceUpdate, "are controller markers")
+			}
+		})
+	}
 }

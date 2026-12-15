@@ -97,6 +97,12 @@ func (c *Config) OwnerBoundAnnotation() string { return c.key("owner-bound") }
 // the Secret the project's default sharing was applied to.
 func (c *Config) DefaultSharingAnnotation() string { return c.key("default-sharing") }
 
+// DefaultSharingSinceAnnotation marks, on a project Namespace, the RFC 3339
+// time the controller first reconciled the project in the shadow or
+// kubernetes mode. The project's default sharing applies only to Secrets
+// created after it.
+func (c *Config) DefaultSharingSinceAnnotation() string { return c.key("default-sharing-since") }
+
 // ModeAnnotation is the authorization mode marker on the policy param.
 func (c *Config) ModeAnnotation() string { return c.key("authorization-mode") }
 

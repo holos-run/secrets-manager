@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/holos-run/secrets-manager/console/projects"
+	"github.com/holos-run/secrets-manager/console/resolver"
 	"github.com/holos-run/secrets-manager/console/secrets"
 )
 
@@ -44,12 +45,21 @@ import (
 // and a Secret created again under the same name gets the default sharing of
 // the project anew.
 //
+// The default sharing applies only to a Secret created after the project's
+// default-sharing-since time, which the DefaultSharingSinceReconciler stamps
+// on the project Namespace when the controller first reconciles it in the
+// shadow or kubernetes mode. A Secret created before it, or in its second, is
+// marked without RoleBindings, so the default sharing never applies to a
+// Secret that predates the controller: one created in the annotations mode,
+// or an existing Secret a person labels later. A Secret created after it and
+// labelled later gets the default sharing, as the console gives a new
+// Secret. Until the project is stamped the reconciler waits; the stamp
+// requeues the project's Secrets.
+//
 // In the shadow mode the console still applies the default sharing to the
 // share annotations of a new Secret, which the conversion of annotation
 // grants carries into RoleBindings. So in the shadow mode the reconciler
-// only marks the Role, and every Secret that exists when the install moves
-// to the kubernetes mode is already marked: the default sharing applies to
-// Secrets created in the kubernetes mode, not again to those before it.
+// only marks the Role.
 type DefaultSharingReconciler struct {
 	Config
 	Client client.Client
@@ -89,8 +99,14 @@ func (r *DefaultSharingReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	if mode == ModeKubernetes {
-		if err := r.apply(ctx, secret); err != nil {
+		since, ok, err := r.defaultSharingSince(ctx, secret.Namespace)
+		if err != nil || !ok {
 			return ctrl.Result{}, err
+		}
+		if secret.CreationTimestamp.After(since) {
+			if err := r.apply(ctx, secret); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 	}
 
@@ -100,6 +116,28 @@ func (r *DefaultSharingReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	role.Annotations[r.DefaultSharingAnnotation()] = string(secret.UID)
 	return ctrl.Result{}, r.Client.Patch(ctx, &role, patch)
+}
+
+// defaultSharingSince returns the default-sharing-since time of a project,
+// and false if the project is not stamped, or its stamp is not an RFC 3339
+// time, which it reports with a warning Event.
+func (r *DefaultSharingReconciler) defaultSharingSince(ctx context.Context, namespace string) (time.Time, bool, error) {
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: namespace}, &ns); err != nil {
+		return time.Time{}, false, client.IgnoreNotFound(err)
+	}
+	value, ok := ns.Annotations[r.DefaultSharingSinceAnnotation()]
+	if !ok {
+		return time.Time{}, false, nil
+	}
+	since, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidDefaultSharingSince", "DefaultSharing",
+			"the %s annotation is not an RFC 3339 time, so no default sharing is applied: %v",
+			r.DefaultSharingSinceAnnotation(), err)
+		return time.Time{}, false, nil
+	}
+	return since, true, nil
 }
 
 // apply writes a RoleBinding for each default grant of the Secret's project.
@@ -192,4 +230,48 @@ func secretTier(role string) string {
 	default:
 		return ""
 	}
+}
+
+// DefaultSharingSinceReconciler stamps each project Namespace, once, with the
+// default-sharing-since annotation: the time the controller first reconciled
+// the project in the shadow or kubernetes mode. The DefaultSharingReconciler
+// applies the project's default sharing only to Secrets created after it.
+// Only the controller may write the annotation
+// (holos-secrets-manager-namespace-create and -update).
+type DefaultSharingSinceReconciler struct {
+	Config
+	Client client.Client
+	Clock  clock.PassiveClock
+}
+
+// Reconcile stamps the project Namespace named by req, if it is not stamped.
+func (r *DefaultSharingSinceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	mode, err := r.Mode(ctx, r.Client)
+	if err != nil || mode == ModeAnnotations {
+		return ctrl.Result{}, err
+	}
+
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, req.NamespacedName, &ns); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !ns.DeletionTimestamp.IsZero() || r.ResourceType(&ns) != resolver.ResourceTypeProject {
+		return ctrl.Result{}, nil
+	}
+	if _, ok := ns.Annotations[r.DefaultSharingSinceAnnotation()]; ok {
+		return ctrl.Result{}, nil
+	}
+
+	// The optimistic lock keeps a stamp written since the cache read.
+	patch := client.MergeFromWithOptions(ns.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	if ns.Annotations == nil {
+		ns.Annotations = map[string]string{}
+	}
+	since := r.Clock.Now().UTC().Format(time.RFC3339)
+	ns.Annotations[r.DefaultSharingSinceAnnotation()] = since
+	if err := r.Client.Patch(ctx, &ns, patch); err != nil {
+		return ctrl.Result{}, err
+	}
+	log.FromContext(ctx).Info("stamped the start of default sharing", "namespace", ns.Name, "since", since)
+	return ctrl.Result{}, nil
 }

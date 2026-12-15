@@ -19,7 +19,8 @@ later, `migration`). Only the controller may write those two annotations
 |------|---------|------|
 | `NamespaceOwnerReconciler` | organization and project Namespaces | Binds the person in `holos.run/creator` to `holos-org-owner` or `holos-project-owner` (`<role>-creator`), then sets `holos.run/owner-bound`, so it binds them once. A `<role>-creator` binding already there that binds another role or subject is deleted and written again before the mark. A creator who is not a person (does not start with the subject prefix, such as a ServiceAccount) is marked but not bound. |
 | `SecretRoleReconciler` | holos Secrets (metadata only), their Roles, RoleBindings | Keeps `holos-secret-<hash>-viewer` (get) and `-editor` (get, update, patch) for each holos Secret of a project; `<hash>` is the first 128 bits of the SHA-256 of the Secret's name in hex, and the name is in the Role's `holos.run/secret` annotation. Sets the Secret as owner, `blockOwnerDeletion: false`, of the Roles and of every RoleBinding to them. Deletes the RoleBindings to them owned by another Secret UID, or with no Secret owner and not created after the Secret (creation times have a resolution of one second, so the same second counts as before), so a recreated Secret never inherits old grants; it does so before it makes the Roles the new Secret's. A share written with a new Secret names the Secret its owner. |
-| `DefaultSharingReconciler` | holos Secrets, their Roles | Applies the project's `default-share-users` and `default-share-roles` once per Secret UID, recorded in `holos.run/default-sharing` on the viewer Role once every binding is written. A binding of the name to write already there that is not the Secret's, of the same role and subject, such as an earlier Secret's, is deleted and written again before the mark. Users bind `oidc:<email>`, roles bind Group `oidc:<role>`; viewer binds the viewer Role, editor and owner the editor Role. Expired grants are skipped; grants with `exp` carry `holos.run/expires`; grants that start in the future are skipped with a warning Event. |
+| `DefaultSharingSinceReconciler` | project Namespaces | Stamps each project Namespace once with `holos.run/default-sharing-since`, the RFC 3339 time the controller first reconciles it in the shadow or kubernetes mode. Only the controller may set or change it (`holos-secrets-manager-namespace-create` and `-update`). |
+| `DefaultSharingReconciler` | holos Secrets, their Roles, project Namespaces | Applies the project's `default-share-users` and `default-share-roles` once per Secret UID, recorded in `holos.run/default-sharing` on the viewer Role once every binding is written. A binding of the name to write already there that is not the Secret's, of the same role and subject, such as an earlier Secret's, is deleted and written again before the mark. Users bind `oidc:<email>`, roles bind Group `oidc:<role>`; viewer binds the viewer Role, editor and owner the editor Role. Expired grants are skipped; grants with `exp` carry `holos.run/expires`; grants that start in the future are skipped with a warning Event. Applies only to a Secret created after the project's `default-sharing-since`; see below. |
 | `ScheduledGrantReconciler` | ScheduledGrants | At `notBefore`, checks with one SubjectAccessReview per verb, resource and name of each rule of the live role that the requester (`holos.run/creator` and `holos.run/creator-groups`) still holds it, then writes `scheduledgrant-<name>` with `holos.run/expires`. Denied, a missing or invalid requester, a name conflict and expiry are final. Requeues at the next boundary. Writes the binding at most once, so deleting it revokes the grant. |
 | `ExpiryReconciler` | RoleBindings with `holos.run/expires` | Deletes a RoleBinding of a holos role in an organization or project Namespace once its RFC 3339 `holos.run/expires` has passed. `OverdueBindings` exports `secrets_manager_overdue_bindings`, the count still there past it; `config/monitoring` alerts on it and on the controller being absent. |
 
@@ -36,10 +37,26 @@ reconciles everything again when the param changes.
   unknown): the reconcilers write and delete nothing.
 - `shadow`: everything but default sharing, which the console still writes to
   the share annotations of a new Secret; the reconciler only marks the Secret
-  as handled, so moving to `kubernetes` does not apply the defaults again to
-  older Secrets. An install that moves from `annotations` straight to
-  `kubernetes` applies the project defaults to every existing Secret.
+  as handled.
 - `kubernetes`: everything.
+
+## Default sharing applies to new Secrets only
+
+The console applies a project's default sharing to a Secret when it creates
+it, never to Secrets that already exist. The controller keeps that rule with
+the `holos.run/default-sharing-since` stamp on each project Namespace, the
+time it first reconciled the project in the shadow or kubernetes mode. It
+applies the project's default sharing only to a Secret whose
+`creationTimestamp` is strictly after the stamp; a Secret of the same second
+or earlier is marked as handled with no RoleBindings. Until a project is
+stamped, its Secrets wait, and the stamp requeues them.
+
+So a Secret created in the annotations mode, before the controller ran, never
+gets the defaults, whether the install moves to `kubernetes` through `shadow`
+or straight from `annotations`, and neither does an existing Secret a person
+labels `app.kubernetes.io/managed-by` later. A Secret created after the stamp
+and labelled later does get them, as the console gives them to a Secret it
+creates.
 
 ## Cache and RBAC
 

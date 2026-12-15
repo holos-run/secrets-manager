@@ -10,8 +10,9 @@
 #     annotations also by holders of update projects.secrets.holos.run in the
 #     project (holos-project-owner);
 #   - on an organization or project Namespace, other annotations in the
-#     metadata domain are controller markers and change only by the
-#     controller's ServiceAccount. Other Namespaces are not the secrets
+#     metadata domain are controller markers, such as owner-bound and
+#     default-sharing-since, and change only by the controller's
+#     ServiceAccount. Other Namespaces are not the secrets
 #     manager's, and their annotations are left to RBAC;
 #   - on an organization or project Namespace a person changes only the
 #     display name, the description and, as above, default sharing.
