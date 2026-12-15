@@ -95,10 +95,11 @@ EOF
 make build          # Build executable to bin/secrets-manager
 make debug          # Build with debug symbols to bin/secrets-manager-debug
 make test           # Run all tests (Go + UI unit tests)
-make test-go        # Run Go tests with race detector
+make test-go        # Run Go tests with race detector, envtest included (setup-envtest provisions kube-apiserver)
 make test-ui        # Run UI unit tests (one-shot)
 make test-e2e       # Run E2E tests (builds binary, starts servers, runs Playwright)
 make generate       # Run go generate (regenerates protobuf code + builds UI)
+make manifests      # Regenerate deepcopy functions and the CRDs under config/crd from api/
 make tools          # Install pinned tool dependencies (buf)
 make certs          # Generate TLS certificates with mkcert (one-time setup)
 make run            # Build and run server with generated certificates
@@ -278,7 +279,7 @@ gh workflow run container.yaml --ref main -f git_ref=refs/tags/v1.2.3 -f tag=v1.
 
 ### Tool Dependencies
 
-Tool versions are pinned in `tools.go` using the Go tools pattern. Install with `make tools`. Currently pins: buf.
+Tool versions are pinned in `tools.go` using the Go tools pattern. Install with `make tools`. Currently pins: buf, controller-gen and setup-envtest, among others.
 
 ## Planning and Execution
 
