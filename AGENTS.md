@@ -148,10 +148,13 @@ This is a Go HTTPS server that serves a web console UI and exposes ConnectRPC se
   - `version.go` - Version info with embedded version files and ldflags
   - `rpc/` - ConnectRPC handler implementations and auth interceptor
   - `oidc/` - Embedded Dex OIDC provider
-  - `organizations/` - OrganizationService with K8s Namespace backend and annotation-based grants
-  - `projects/` - ProjectService with K8s Namespace backend and annotation-based grants
+  - `authz/` - Authorization modes (`annotations`, `shadow`, `kubernetes`): the mode marker and the `--authorization-mode` ceiling, SelfSubjectAccessReviews as the person (membership and role tiers, answers kept 30 seconds per ID token by `authz.Reviewer`), the shadow comparison and its metrics, and the mapping of Kubernetes API errors to Connect errors. See `docs/authorization-modes.md`
+  - `kubeclient/` - The person's Kubernetes clients in the shadow and kubernetes modes: a `rest.Config` per verified ID token against the holos-authenticator Backend, cached until the token expires (at most 10,000 clients, least recently used dropped)
+  - `modes/` - Envtest tests (no non-test code) that run the organization, project and secret handlers in all three modes against `config/rbac`, `config/deploy` and `config/policy`
+  - `organizations/` - OrganizationService with K8s Namespace backend and annotation-based grants; `kubernetes.go` is the kubernetes mode, `shadow.go` the shadow comparison
+  - `projects/` - ProjectService with K8s Namespace backend and annotation-based grants; `kubernetes.go` is the kubernetes mode, `shadow.go` the shadow comparison
   - `resolver/` - Namespace prefix resolver translating user-facing names to K8s namespace names (`{namespace-prefix}{organization-prefix}{name}` for orgs, `{namespace-prefix}{project-prefix}{name}` for projects)
-  - `secrets/` - SecretsService with K8s backend and annotation-based RBAC
+  - `secrets/` - SecretsService with K8s backend and annotation-based RBAC; `kubernetes.go` is the kubernetes mode, `shadow.go` the shadow comparison
   - `dist/` - Embedded static files served at `/` (build output from frontend, not source)
 - `proto/` - Protobuf source files
 - `gen/` - Generated protobuf Go code (do not edit)
@@ -189,7 +192,7 @@ Key files:
 
 OIDC PKCE flow: Requires `--enable-insecure-dex` flag for embedded Dex at `/dex/`, or an external OIDC provider configured with `--issuer`. Tokens stored in session storage. The OIDC ID token (never the access token) is sent as the `Authorization: Bearer` header; see `docs/user/authentication.md` and `docs/spa-authentication.md`. Default credentials: `admin` / `verysecret` (override with `HOLOS_DEX_INITIAL_ADMIN_USERNAME`/`PASSWORD` env vars).
 
-Backend auth: `LazyAuthInterceptor` in `console/rpc/auth.go` verifies the OIDC ID token from the `Authorization: Bearer` header (go-oidc ID token verifier, `aud` must contain the client ID) and stores `rpc.Claims` in context. Lazy initialization avoids startup race with embedded Dex.
+Backend auth: `LazyAuthInterceptor` in `console/rpc/auth.go` verifies the OIDC ID token from the `Authorization: Bearer` header (go-oidc ID token verifier, `aud` must contain the client ID) and stores `rpc.Claims` and the raw token with its expiry (`rpc.IDTokenFromContext`) in context. Lazy initialization avoids startup race with embedded Dex. In the kubernetes authorization mode, with `--require-email-verified` (default true, set like the Backend's `spec.oidc.requireEmailVerified`), it also requires `email_verified` to be the JSON boolean `true` (`rpc.RequireVerifiedEmail`); in the shadow mode it does not, and the reviews the Backend refuses count as shadow errors. In the shadow and kubernetes modes the console passes the ID token to the Kubernetes API through the holos-authenticator Backend (`--kubernetes-backend-url`, `--kubernetes-backend-ca-file`); a token with under 15 seconds left (`kubeclient.MinRemaining`, short of the 60 seconds before expiry at which oidc-client-ts renews it) is refused with `Unauthenticated`. Never log or cache the token beyond the client cache in `console/kubeclient`.
 
 #### Embedded Dex review scope
 
@@ -205,7 +208,13 @@ those paths remain blocking. See ADR-008 for the accepted-risk boundary.
 
 ### RBAC
 
-Three-tier access control model evaluated in order (highest role wins):
+The console authorizes in one of three modes (`console/authz`, `docs/authorization-modes.md`). It runs in the lesser of `--authorization-mode` (default `annotations`) and the mode marker, the `holos.run/authorization-mode` annotation of the policy param (`--policy-namespace`/`--policy-param`), in the order annotations < shadow < kubernetes. The flag is a ceiling: a marker that goes down takes effect within 10 seconds; it never takes the console above the flag, and the console refuses to start in `kubernetes` unless the marker says `kubernetes`. `secrets_manager_authorization_mode{mode}` and `secrets_manager_authorization_mode_last_read_timestamp_seconds` show the mode and the last marker read. Each mode needs its console overlay, `config/deploy/console/<mode>`: roll back by changing the overlay and the marker together, or the annotations handlers run without the ServiceAccount's rights.
+
+- `annotations` (default): the share annotations below decide, and the console acts as its own ServiceAccount. Existing installs keep this behaviour, except that `CreateSecret` is allowed by the caller's project role alone (editor or owner): the grants a request names become the new Secret's share annotations and never authorize the create.
+- `shadow`: the share annotations decide; beside each decision the console asks RBAC with a SelfSubjectAccessReview as the person and counts `secrets_manager_authz_disagreements_total{rpc,direction,expected}` and `secrets_manager_authz_shadow_errors_total{rpc}`. A shadow failure never changes a decision.
+- `kubernetes`: every Secret and Namespace call runs as the person and the API server decides; the console's own checks are skipped. Organizations and projects are listed by the ServiceAccount and filtered by membership reviews as the person. Sharing RPCs return `FailedPrecondition` and creating organizations or projects `Unimplemented` until the console writes RoleBindings and creates as the person.
+
+In the annotations and shadow modes, a three-tier access control model is evaluated in order (highest role wins):
 
 1. **Organization-level**: Per-org grants stored as JSON annotations on K8s Namespace objects (prefix configurable via `--organization-prefix`, default `org-`)
 2. **Project-level**: Per-project grants stored as JSON annotations on K8s Namespace objects (prefix configurable via `--project-prefix`, default `prj-`)

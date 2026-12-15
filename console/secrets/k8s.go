@@ -72,6 +72,20 @@ func (c *K8sClient) GetSecret(ctx context.Context, project, name string) (*corev
 	return c.client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 }
 
+// GetManagedSecret retrieves a secret by name from the project's namespace,
+// and returns a resolver.NotManagedError if it does not have the console
+// managed-by label.
+func (c *K8sClient) GetManagedSecret(ctx context.Context, project, name string) (*corev1.Secret, error) {
+	secret, err := c.GetSecret(ctx, project, name)
+	if err != nil {
+		return nil, err
+	}
+	if secret.Labels[c.Resolver.ManagedByLabel()] != c.Resolver.ManagedByValue() {
+		return nil, resolver.NotManaged("secret %q is not managed by %s", name, c.Resolver.ManagedByValue())
+	}
+	return secret, nil
+}
+
 // ListSecrets retrieves secrets with the console label from the project's namespace.
 func (c *K8sClient) ListSecrets(ctx context.Context, project string) (*corev1.SecretList, error) {
 	ns := c.Resolver.ProjectNamespace(project)
@@ -112,6 +126,12 @@ func (c *K8sClient) CreateSecret(ctx context.Context, project, name string, data
 	if url != "" {
 		annotations[c.Resolver.URLAnnotation()] = url
 	}
+	return c.create(ctx, ns, name, data, annotations)
+}
+
+// create creates a holos Secret, with the console managed-by label, in a
+// Namespace.
+func (c *K8sClient) create(ctx context.Context, ns, name string, data map[string][]byte, annotations map[string]string) (*corev1.Secret, error) {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -127,19 +147,16 @@ func (c *K8sClient) CreateSecret(ctx context.Context, project, name string, data
 }
 
 // UpdateSecret replaces the data of an existing secret.
-// Returns FailedPrecondition if the secret does not have the console managed-by label.
+// Returns a resolver.NotManagedError if the secret does not have the console managed-by label.
 // description and url are optional pointers: nil preserves the existing value, non-nil updates it.
 func (c *K8sClient) UpdateSecret(ctx context.Context, project, name string, data map[string][]byte, description, url *string) (*corev1.Secret, error) {
 	slog.DebugContext(ctx, "updating secret in kubernetes",
 		slog.String("project", project),
 		slog.String("name", name),
 	)
-	secret, err := c.GetSecret(ctx, project, name)
+	secret, err := c.GetManagedSecret(ctx, project, name)
 	if err != nil {
 		return nil, err
-	}
-	if secret.Labels == nil || secret.Labels[c.Resolver.ManagedByLabel()] != c.Resolver.ManagedByValue() {
-		return nil, fmt.Errorf("secret %q is not managed by %s", name, c.Resolver.ManagedByValue())
 	}
 	secret.Data = data
 	if description != nil || url != nil {
@@ -165,35 +182,29 @@ func (c *K8sClient) UpdateSecret(ctx context.Context, project, name string, data
 }
 
 // DeleteSecret deletes a secret by name.
-// Returns FailedPrecondition if the secret does not have the console managed-by label.
+// Returns a resolver.NotManagedError if the secret does not have the console managed-by label.
 func (c *K8sClient) DeleteSecret(ctx context.Context, project, name string) error {
 	slog.DebugContext(ctx, "deleting secret from kubernetes",
 		slog.String("project", project),
 		slog.String("name", name),
 	)
-	secret, err := c.GetSecret(ctx, project, name)
+	secret, err := c.GetManagedSecret(ctx, project, name)
 	if err != nil {
 		return err
-	}
-	if secret.Labels == nil || secret.Labels[c.Resolver.ManagedByLabel()] != c.Resolver.ManagedByValue() {
-		return fmt.Errorf("secret %q is not managed by %s", name, c.Resolver.ManagedByValue())
 	}
 	return c.client.CoreV1().Secrets(secret.Namespace).Delete(ctx, name, metav1.DeleteOptions{})
 }
 
 // UpdateSharing updates the sharing annotations on an existing secret.
-// Returns FailedPrecondition if the secret does not have the console managed-by label.
+// Returns a resolver.NotManagedError if the secret does not have the console managed-by label.
 func (c *K8sClient) UpdateSharing(ctx context.Context, project, name string, shareUsers, shareRoles []AnnotationGrant) (*corev1.Secret, error) {
 	slog.DebugContext(ctx, "updating sharing on kubernetes secret",
 		slog.String("project", project),
 		slog.String("name", name),
 	)
-	secret, err := c.GetSecret(ctx, project, name)
+	secret, err := c.GetManagedSecret(ctx, project, name)
 	if err != nil {
 		return nil, err
-	}
-	if secret.Labels == nil || secret.Labels[c.Resolver.ManagedByLabel()] != c.Resolver.ManagedByValue() {
-		return nil, fmt.Errorf("secret %q is not managed by %s", name, c.Resolver.ManagedByValue())
 	}
 	if secret.Annotations == nil {
 		secret.Annotations = make(map[string]string)
@@ -245,10 +256,16 @@ func GetURL(r *resolver.Resolver, secret *corev1.Secret) string {
 
 // parseGrantAnnotation parses a JSON annotation value into a slice of AnnotationGrant.
 func parseGrantAnnotation(secret *corev1.Secret, key string) ([]AnnotationGrant, error) {
-	if secret.Annotations == nil {
+	return parseGrants(secret.Annotations, key)
+}
+
+// parseGrants parses the JSON grant list of an annotation, or nil if the
+// annotation is absent.
+func parseGrants(annotations map[string]string, key string) ([]AnnotationGrant, error) {
+	if annotations == nil {
 		return nil, nil
 	}
-	value, ok := secret.Annotations[key]
+	value, ok := annotations[key]
 	if !ok {
 		return nil, nil
 	}

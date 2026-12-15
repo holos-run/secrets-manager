@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/rbac"
 	"github.com/holos-run/secrets-manager/console/rpc"
 	consolev1 "github.com/holos-run/secrets-manager/gen/holos/console/v1"
@@ -37,6 +38,7 @@ type Handler struct {
 	consolev1connect.UnimplementedSecretsServiceHandler
 	k8s             *K8sClient
 	projectResolver ProjectResolver
+	authz           *authz.Authorizer
 }
 
 // NewProjectScopedHandler creates a SecretsService handler that resolves access
@@ -59,6 +61,10 @@ func (h *Handler) ListSecrets(
 	project := req.Msg.Project
 	if project == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("project is required"))
+	}
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		return h.listSecretsAsPerson(ctx, claims, project)
 	}
 
 	// Resolve project grants for fallback access checks
@@ -86,6 +92,12 @@ func (h *Handler) ListSecrets(
 		metadata := h.buildSecretMetadata(&secret, shareUsers, shareRoles, activeUsers, activeRoles, projUsers, projRoles, claims)
 		secrets = append(secrets, metadata)
 	}
+	// The share annotations list every Secret's name; they let the person
+	// list in the sense RBAC does when the project's grants cascade list, or
+	// the person may read one of the Secrets.
+	listed := accessibleCount > 0 ||
+		rbac.CheckCascadeAccess(claims.Email, claims.Roles, projUsers, projRoles, rbac.PermissionSecretsList, rbac.ProjectCascadeSecretPerms) == nil
+	h.shadow(ctx, mode, "ListSecrets", "", authz.Secret("list", h.k8s.Resolver.ProjectNamespace(project), ""), listed, claims, projUsers, projRoles)
 
 	slog.InfoContext(ctx, "secrets listed",
 		slog.String("action", "secrets_list"),
@@ -123,13 +135,22 @@ func (h *Handler) GetSecret(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		secret, err := h.getSecretAsPerson(ctx, claims, project, req.Msg.Name)
+		if err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(&consolev1.GetSecretResponse{Data: secret.Data}), nil
+	}
+
 	// Get secret from Kubernetes
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
 	if err != nil {
 		return nil, mapK8sError(err)
 	}
 
-	return h.returnSecret(ctx, claims, secret, project)
+	return h.returnSecret(ctx, mode, claims, secret, project)
 }
 
 // DeleteSecret deletes a secret with RBAC authorization.
@@ -153,6 +174,11 @@ func (h *Handler) DeleteSecret(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		return h.deleteSecretAsPerson(ctx, claims, project, req.Msg.Name)
+	}
+
 	// Get existing secret to check RBAC
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
 	if err != nil {
@@ -167,7 +193,9 @@ func (h *Handler) DeleteSecret(
 	activeRoles := ActiveGrantsMap(shareRoles, now)
 	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
 
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsDelete); err != nil {
+	err = h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsDelete)
+	h.shadow(ctx, mode, "DeleteSecret", req.Msg.Name, authz.Secret("delete", secret.Namespace, secret.Name), err == nil, claims, projUsers, projRoles)
+	if err != nil {
 		slog.WarnContext(ctx, "secret delete denied",
 			slog.String("action", "secret_delete_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -220,6 +248,11 @@ func (h *Handler) CreateSecret(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		return h.createSecretAsPerson(ctx, claims, req.Msg)
+	}
+
 	// Convert proto ShareGrant slices to annotation grants
 	shareUsers := shareGrantsToAnnotations(req.Msg.UserGrants)
 	shareRoles := shareGrantsToAnnotations(req.Msg.RoleGrants)
@@ -241,15 +274,14 @@ func (h *Handler) CreateSecret(
 		}
 	}
 
-	// Check that the user has write permission based on the requested sharing grants
-	// and project grants. Access check happens before adding creator-as-owner so that
-	// viewers cannot bypass the check by being elevated via ensureCreatorOwner.
-	now := time.Now()
-	activeUsers := ActiveGrantsMap(shareUsers, now)
-	activeRoles := ActiveGrantsMap(shareRoles, now)
+	// Only the caller's project role authorizes creating a Secret. The
+	// grants the request names, and the project's default grants, are the
+	// new Secret's share annotations, never the caller's permission: anyone
+	// could name themselves its owner.
 	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
-
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsWrite); err != nil {
+	err := h.checkAccess(claims.Email, claims.Roles, nil, nil, projUsers, projRoles, rbac.PermissionSecretsWrite)
+	h.shadow(ctx, mode, "CreateSecret", req.Msg.Name, authz.Secret("create", h.k8s.Resolver.ProjectNamespace(project), ""), err == nil, claims, projUsers, projRoles)
+	if err != nil {
 		slog.WarnContext(ctx, "secret create denied",
 			slog.String("action", "secret_create_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -277,7 +309,7 @@ func (h *Handler) CreateSecret(
 	}
 
 	// Create the secret
-	_, err := h.k8s.CreateSecret(ctx, project, req.Msg.Name, data, shareUsers, shareRoles, description, url)
+	_, err = h.k8s.CreateSecret(ctx, project, req.Msg.Name, data, shareUsers, shareRoles, description, url)
 	if err != nil {
 		return nil, mapK8sError(err)
 	}
@@ -320,6 +352,11 @@ func (h *Handler) UpdateSecret(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		return h.updateSecretAsPerson(ctx, claims, req.Msg)
+	}
+
 	// Get existing secret to check RBAC
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
 	if err != nil {
@@ -333,7 +370,9 @@ func (h *Handler) UpdateSecret(
 	activeUsers := ActiveGrantsMap(shareUsers, now)
 	activeRoles := ActiveGrantsMap(shareRoles, now)
 	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsWrite); err != nil {
+	err = h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsWrite)
+	h.shadow(ctx, mode, "UpdateSecret", req.Msg.Name, authz.Secret("update", secret.Namespace, secret.Name), err == nil, claims, projUsers, projRoles)
+	if err != nil {
 		logAuditDenied(ctx, claims, secret.Name, project)
 		slog.WarnContext(ctx, "secret update denied",
 			slog.String("action", "secret_update_denied"),
@@ -388,6 +427,11 @@ func (h *Handler) UpdateSharing(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		return nil, errSharingUnavailable
+	}
+
 	// Get existing secret to check RBAC
 	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
 	if err != nil {
@@ -402,7 +446,9 @@ func (h *Handler) UpdateSharing(
 	activeRoles := ActiveGrantsMap(shareRoles, now)
 	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
 
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsAdmin); err != nil {
+	err = h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsAdmin)
+	h.shadow(ctx, mode, "UpdateSharing", req.Msg.Name, authz.RoleBindings("create", secret.Namespace), err == nil, claims, projUsers, projRoles)
+	if err != nil {
 		slog.WarnContext(ctx, "sharing update denied",
 			slog.String("action", "sharing_update_denied"),
 			slog.String("resource_type", auditResourceType),
@@ -466,25 +512,35 @@ func (h *Handler) GetSecretRaw(
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("authentication required"))
 	}
 
-	// Get secret from Kubernetes
-	secret, err := h.k8s.GetSecret(ctx, project, req.Msg.Name)
-	if err != nil {
-		return nil, mapK8sError(err)
-	}
+	var secret *corev1.Secret
+	mode := h.authz.Mode()
+	if mode == authz.ModeKubernetes {
+		var err error
+		if secret, err = h.getSecretAsPerson(ctx, claims, project, req.Msg.Name); err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		if secret, err = h.k8s.GetSecret(ctx, project, req.Msg.Name); err != nil {
+			return nil, mapK8sError(err)
+		}
 
-	// Check RBAC (per-secret grants, then project grants)
-	shareUsers, _ := GetShareUsers(h.k8s.Resolver, secret)
-	shareRoles, _ := GetShareRoles(h.k8s.Resolver, secret)
-	now := time.Now()
-	activeUsers := ActiveGrantsMap(shareUsers, now)
-	activeRoles := ActiveGrantsMap(shareRoles, now)
-	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsRead); err != nil {
-		logAuditDenied(ctx, claims, secret.Name, project)
-		return nil, err
-	}
+		// Check RBAC (per-secret grants, then project grants)
+		shareUsers, _ := GetShareUsers(h.k8s.Resolver, secret)
+		shareRoles, _ := GetShareRoles(h.k8s.Resolver, secret)
+		now := time.Now()
+		activeUsers := ActiveGrantsMap(shareUsers, now)
+		activeRoles := ActiveGrantsMap(shareRoles, now)
+		projUsers, projRoles := h.resolveProjectGrants(ctx, project)
+		err = h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsRead)
+		h.shadow(ctx, mode, "GetSecretRaw", secret.Name, authz.Secret("get", secret.Namespace, secret.Name), err == nil, claims, projUsers, projRoles)
+		if err != nil {
+			logAuditDenied(ctx, claims, secret.Name, project)
+			return nil, err
+		}
 
-	logAuditAllowed(ctx, claims, secret.Name, project)
+		logAuditAllowed(ctx, claims, secret.Name, project)
+	}
 
 	// Set apiVersion and kind (not populated by client-go on fetched objects)
 	secret.APIVersion = "v1"
@@ -612,7 +668,7 @@ func protoRoleFromString(s string) consolev1.Role {
 }
 
 // returnSecret checks RBAC and returns the secret data.
-func (h *Handler) returnSecret(ctx context.Context, claims *rpc.Claims, secret *corev1.Secret, project string) (*connect.Response[consolev1.GetSecretResponse], error) {
+func (h *Handler) returnSecret(ctx context.Context, mode authz.Mode, claims *rpc.Claims, secret *corev1.Secret, project string) (*connect.Response[consolev1.GetSecretResponse], error) {
 	// Check RBAC (per-secret grants, then project grants)
 	shareUsers, _ := GetShareUsers(h.k8s.Resolver, secret)
 	shareRoles, _ := GetShareRoles(h.k8s.Resolver, secret)
@@ -620,7 +676,9 @@ func (h *Handler) returnSecret(ctx context.Context, claims *rpc.Claims, secret *
 	activeUsers := ActiveGrantsMap(shareUsers, now)
 	activeRoles := ActiveGrantsMap(shareRoles, now)
 	projUsers, projRoles := h.resolveProjectGrants(ctx, project)
-	if err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsRead); err != nil {
+	err := h.checkAccess(claims.Email, claims.Roles, activeUsers, activeRoles, projUsers, projRoles, rbac.PermissionSecretsRead)
+	h.shadow(ctx, mode, "GetSecret", secret.Name, authz.Secret("get", secret.Namespace, secret.Name), err == nil, claims, projUsers, projRoles)
+	if err != nil {
 		logAuditDenied(ctx, claims, secret.Name, project)
 		return nil, err
 	}

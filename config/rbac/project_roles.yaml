@@ -42,9 +42,12 @@ rules:
     verbs: ["get"]
 ---
 # A project owner also deletes Secrets, shares the project by writing
-# RoleBindings and ScheduledGrants, and updates the project Namespace. The
-# admission policies limit a person's Namespace update to the display name and
-# description, and to the default sharing annotations for holders of
+# RoleBindings and ScheduledGrants, and updates and deletes the project
+# Namespace. Bound with a RoleBinding in the project Namespace, the rule on
+# namespaces reaches that Namespace object alone: the API server authorizes a
+# request on a Namespace in the Namespace itself. The admission policies limit
+# a person's Namespace update to the display name and description, and to the
+# default sharing annotations for holders of
 # update projects.secrets.holos.run, which only this role carries.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -59,7 +62,7 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "update", "patch"]
+    verbs: ["get", "update", "patch", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["get", "list", "watch", "create", "delete"]

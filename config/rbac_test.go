@@ -4,7 +4,10 @@ import (
 	"context"
 	"testing"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -219,5 +222,75 @@ func TestRoleBindingSubjects(t *testing.T) {
 		rb := roleBinding(f.projectNamespace, "Role", "example", carol)
 		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: f.projectNamespace}}
 		requireAllowed(t, as(t, alice).Create(ctx, rb))
+	})
+}
+
+// TestConsoleReviewsNoOne checks that the console's ServiceAccount, with the
+// rules of every authorization mode installed, cannot ask what another
+// person may do: the shadow mode asks with a SelfSubjectAccessReview as the
+// person, which needs no rule.
+func TestConsoleReviewsNoOne(t *testing.T) {
+	requireEnv(t)
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: "oidc:someone@example.com",
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb: "get", Version: "v1", Resource: "secrets", Namespace: "default",
+			},
+		},
+	}
+	err := as(t, consoleUser).Create(context.Background(), review)
+	if !apierrors.IsForbidden(err) {
+		t.Fatalf("creating a SubjectAccessReview as the console: err = %v, want Forbidden", err)
+	}
+}
+
+// TestNamespaceDelete checks that an owner of a project or organization may
+// delete its Namespace, and only its own: a RoleBinding grants verbs on the
+// Namespace object of its Namespace alone. Editors and viewers may not, and
+// organization roles do not reach the organization's projects (ADR 007).
+func TestNamespaceDelete(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	const dave = "oidc:dave@example.com"
+
+	deleteAs := func(user, name string) error {
+		return as(t, user).Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	}
+	requireForbidden := func(t *testing.T, err error) {
+		t.Helper()
+		if !apierrors.IsForbidden(err) {
+			t.Fatalf("want Forbidden, got: %v", err)
+		}
+	}
+
+	t.Run("project", func(t *testing.T) {
+		f := newFixture(t)
+		other := newFixture(t)
+		bind(t, f.projectNamespace, bob, "holos-project-editor")
+		bind(t, f.projectNamespace, carol, "holos-project-viewer")
+		bind(t, other.projectNamespace, dave, "holos-project-owner")
+
+		requireForbidden(t, deleteAs(bob, f.projectNamespace))
+		requireForbidden(t, deleteAs(carol, f.projectNamespace))
+		requireForbidden(t, deleteAs(dave, f.projectNamespace))
+		requireAllowed(t, deleteAs(alice, f.projectNamespace))
+		requireAllowed(t, deleteAs(dave, other.projectNamespace))
+	})
+
+	t.Run("organization", func(t *testing.T) {
+		f := newFixture(t)
+		other := newFixture(t)
+		bind(t, f.orgNamespace, bob, "holos-org-editor")
+		bind(t, f.orgNamespace, carol, "holos-org-viewer")
+		bind(t, other.orgNamespace, dave, "holos-org-owner")
+
+		requireForbidden(t, deleteAs(bob, f.orgNamespace))
+		requireForbidden(t, deleteAs(carol, f.orgNamespace))
+		requireForbidden(t, deleteAs(dave, f.orgNamespace))
+		// An organization owner owns none of its projects.
+		requireForbidden(t, deleteAs(dave, other.projectNamespace))
+		requireAllowed(t, deleteAs(alice, f.orgNamespace))
+		requireAllowed(t, deleteAs(dave, other.orgNamespace))
 	})
 }

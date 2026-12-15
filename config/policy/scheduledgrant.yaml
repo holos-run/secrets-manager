@@ -125,6 +125,7 @@ spec:
             ['', 'namespaces', 'get'],
             ['', 'namespaces', 'update'],
             ['', 'namespaces', 'patch'],
+            ['', 'namespaces', 'delete'],
             ['rbac.authorization.k8s.io', 'rolebindings', 'get'],
             ['rbac.authorization.k8s.io', 'rolebindings', 'list'],
             ['rbac.authorization.k8s.io', 'rolebindings', 'watch'],
@@ -152,6 +153,7 @@ spec:
             ['', 'namespaces', 'get'],
             ['', 'namespaces', 'update'],
             ['', 'namespaces', 'patch'],
+            ['', 'namespaces', 'delete'],
             ['rbac.authorization.k8s.io', 'rolebindings', 'get'],
             ['rbac.authorization.k8s.io', 'rolebindings', 'list'],
             ['rbac.authorization.k8s.io', 'rolebindings', 'watch'],
@@ -309,6 +311,15 @@ spec:
         authorizer.group(variables.required[20][0]).resource(variables.required[20][1]).namespace(object.metadata.namespace).check(variables.required[20][2]).allowed() &&
         (size(variables.required) <= 21 ||
         authorizer.group(variables.required[21][0]).resource(variables.required[21][1]).namespace(object.metadata.namespace).check(variables.required[21][2]).allowed())
+      message: >-
+        the creator of a ScheduledGrant must hold every permission of the
+        role it grants
+      reason: Forbidden
+    - expression: >-
+        !variables.checkHolder || size(variables.required) <= 22 ||
+        authorizer.group(variables.required[22][0]).resource(variables.required[22][1]).namespace(object.metadata.namespace).check(variables.required[22][2]).allowed() &&
+        (size(variables.required) <= 23 ||
+        authorizer.group(variables.required[23][0]).resource(variables.required[23][1]).namespace(object.metadata.namespace).check(variables.required[23][2]).allowed())
       message: >-
         the creator of a ScheduledGrant must hold every permission of the
         role it grants

@@ -20,6 +20,10 @@ for anyone who calls the Kubernetes API, with kubectl or otherwise. Entering
 the shadow mode is the change a board approves, and `migrate --dry-run` is
 its evidence.
 
+How the console decides in each mode, the console's `--authorization-mode`
+ceiling, and the shadow mode's disagreement metrics are in
+[authorization-modes.md](authorization-modes.md).
+
 The code is in `migrate/`. `Converter.Convert` turns the annotations of one
 Namespace and its Secrets into objects, `Converter.Plan` compares them with
 the live objects, `Reconciler` applies the plan in the controller, and
@@ -224,6 +228,14 @@ revoked since. `--reverse` rebuilds the share annotations of every
 organization, project and holos Secret from the RBAC in force, then sets the
 mode to shadow, where the conversion makes the RBAC follow the rebuilt
 annotations.
+
+Roll the console back with it: apply the console's shadow overlay,
+`config/deploy/console/shadow`, before `--reverse` lowers the mode, then set
+the console's `--authorization-mode` to `shadow`. The kubernetes overlay
+gives the console's ServiceAccount no access to Secrets, so a console that
+follows the marker down to the shadow mode while it still runs with that
+overlay fails every Secret and Namespace call
+([authorization-modes.md](authorization-modes.md#rolling-back)).
 
 It rebuilds from every RoleBinding of a holos role of the Namespace's type to
 a User or Group of a person, whatever its source: migration, creator, default

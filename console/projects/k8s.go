@@ -74,10 +74,10 @@ func (c *K8sClient) GetProject(ctx context.Context, name string) (*corev1.Namesp
 		return nil, err
 	}
 	if ns.Labels == nil || ns.Labels[c.Resolver.ManagedByLabel()] != c.Resolver.ManagedByValue() {
-		return nil, fmt.Errorf("namespace %q is not managed by %s", nsName, c.Resolver.ManagedByValue())
+		return nil, resolver.NotManaged("namespace %q is not managed by %s", nsName, c.Resolver.ManagedByValue())
 	}
 	if ns.Labels[c.Resolver.ResourceTypeLabel()] != resolver.ResourceTypeProject {
-		return nil, fmt.Errorf("namespace %q is not a project", nsName)
+		return nil, resolver.NotManaged("namespace %q is not a project", nsName)
 	}
 	return ns, nil
 }

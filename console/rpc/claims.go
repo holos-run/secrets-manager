@@ -1,6 +1,9 @@
 package rpc
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Claims represents the claims extracted from an OIDC ID token.
 type Claims struct {
@@ -53,4 +56,28 @@ func ContextWithClaims(ctx context.Context, claims *Claims) context.Context {
 func ClaimsFromContext(ctx context.Context) *Claims {
 	claims, _ := ctx.Value(claimsKey{}).(*Claims)
 	return claims
+}
+
+// IDToken is the verified OIDC ID token of a request. In the shadow and
+// kubernetes authorization modes the console calls the Kubernetes API with
+// it, as the person. Never log it.
+type IDToken struct {
+	// Raw is the compact JWT the request carried as its bearer token.
+	Raw string
+	// Expiry is the token's exp claim.
+	Expiry time.Time
+}
+
+// idTokenKey is the context key for storing the ID token.
+type idTokenKey struct{}
+
+// ContextWithIDToken returns a new context with the verified ID token stored.
+func ContextWithIDToken(ctx context.Context, token IDToken) context.Context {
+	return context.WithValue(ctx, idTokenKey{}, token)
+}
+
+// IDTokenFromContext retrieves the verified ID token from the context.
+func IDTokenFromContext(ctx context.Context) (IDToken, bool) {
+	token, ok := ctx.Value(idTokenKey{}).(IDToken)
+	return token, ok && token.Raw != ""
 }

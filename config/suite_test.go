@@ -130,9 +130,10 @@ func install(ctx context.Context) error {
 	if err := admin.Create(ctx, ns); err != nil {
 		return err
 	}
-	// deploy renders the console in the annotations mode. The shadow and
-	// kubernetes directories add or replace ClusterRoles; apply them too, so
-	// every base is known to build and be accepted by the API server.
+	// deploy renders the console in the annotations mode, whose rules the
+	// shadow mode keeps, and the kubernetes directory adds a ClusterRole of
+	// its own; apply them too, so every base is known to build and be
+	// accepted by the API server.
 	for _, dir := range []string{"rbac", "deploy", "deploy/console/shadow", "deploy/console/kubernetes", "policy"} {
 		objs, err := kustomize(dir)
 		if err != nil {
