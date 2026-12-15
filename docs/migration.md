@@ -95,8 +95,12 @@ longer ask for, and keeps the RoleBinding a kept ScheduledGrant wrote. An
 object of a name to write that is not of the migration source is a conflict:
 it is left as it is, with a warning Event on the Namespace. So the RBAC
 follows the annotations both ways: a binding deleted by hand in the shadow
-mode is written again, and a ScheduledGrant revoked or denied is created
-again while the annotations ask for it.
+mode is written again, and a ScheduledGrant that ended `Revoked`, `Denied`
+or `InvalidRequester` is created again while the annotations ask for it, as
+is one that ended in `Conflict` once the RoleBinding of its name is gone;
+while that RoleBinding is there it is a conflict. One that ended `Invalid` is
+left as it is and reported, as the controller would refuse the same spec
+again, and one that ended `Expired` is pruned once its `exp` has passed.
 
 The reconciler works per Namespace, and runs again when the Namespace, one of
 its holos Secrets, or an object of the migration source in it changes, when

@@ -133,11 +133,11 @@ func (c *Converter) Plan(want *Objects, bindings []rbacv1.RoleBinding, grants []
 			p.grant(Create, sg)
 		case !c.IsMigrationGrant(live):
 			conflict("ScheduledGrant", sg.Name)
-		case !sameSpec(&live.Spec, &sg.Spec) || withdrawn(live):
-			// The spec cannot change. A grant revoked by deleting its
-			// RoleBinding, or denied because the annotations did not ask for
-			// it then, is final: the annotations ask for it now, so it is
-			// written again.
+		case !sameSpec(&live.Spec, &sg.Spec):
+			// The spec cannot change.
+			p.grant(Delete, live)
+			p.grant(Create, sg)
+		case c.again(p, live, liveBindings):
 			p.grant(Delete, live)
 			p.grant(Create, sg)
 		default:
@@ -235,8 +235,43 @@ func sameSpec(a, b *secretsv1alpha1.ScheduledGrantSpec) bool {
 	return a.Expires.Equal(b.Expires)
 }
 
-// withdrawn reports whether a ScheduledGrant ended Revoked or Denied.
-func withdrawn(sg *secretsv1alpha1.ScheduledGrant) bool {
-	c := meta.FindStatusCondition(sg.Status.Conditions, controller.ConditionGranted)
-	return c != nil && (c.Reason == controller.ReasonRevoked || c.Reason == controller.ReasonDenied)
+// again reports whether a ScheduledGrant the annotations ask for has ended
+// in a final state that writing it again can change, and adds a finding for
+// one that is stuck. The annotations decide in the shadow mode, so a grant
+// is written again while they ask for it:
+//
+//   - Revoked, its RoleBinding deleted, and Denied, because the annotations
+//     did not ask for it at notBefore: they ask for it now.
+//   - InvalidRequester, as when the controller ran without the migration.
+//   - Conflict, once the RoleBinding of its name is gone; while it is there
+//     a new ScheduledGrant would end the same, so it is a conflict.
+//
+// It is not written again when Invalid, as the controller would refuse the
+// same spec again, or Expired, which conversion prunes once exp passes.
+func (c *Converter) again(p *Plan, sg *secretsv1alpha1.ScheduledGrant, bindings map[string]*rbacv1.RoleBinding) bool {
+	cond := meta.FindStatusCondition(sg.Status.Conditions, controller.ConditionGranted)
+	if cond == nil {
+		return false
+	}
+	switch cond.Reason {
+	case controller.ReasonRevoked, controller.ReasonDenied, controller.ReasonInvalidRequester:
+		return true
+	case controller.ReasonConflict:
+		name := controller.ScheduledGrantBindingName(sg.Name)
+		if _, ok := bindings[name]; !ok {
+			return true
+		}
+		p.Findings = append(p.Findings, Finding{
+			Object: "RoleBinding " + sg.Namespace + "/" + name,
+			Action: Conflict,
+			Reason: "is there and is not ScheduledGrant " + sg.Name + "'s, so the grant is not written",
+		})
+	case controller.ReasonInvalid:
+		p.Findings = append(p.Findings, Finding{
+			Object: "ScheduledGrant " + sg.Namespace + "/" + sg.Name,
+			Action: Skipped,
+			Reason: "the controller refused its role or subject, and would refuse them again: " + cond.Message,
+		})
+	}
+	return false
 }

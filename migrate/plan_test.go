@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,12 +147,45 @@ func TestPlan(t *testing.T) {
 		}
 	})
 
-	t.Run("writes a ScheduledGrant revoked or denied again", func(t *testing.T) {
-		for _, reason := range []string{controller.ReasonRevoked, controller.ReasonDenied} {
+	t.Run("writes a ScheduledGrant that ended again while it is wanted", func(t *testing.T) {
+		final := func(reason string) ([]rbacv1.RoleBinding, []secretsv1alpha1.ScheduledGrant) {
 			bindings, grants := live()
 			grants[0].Status.Conditions = []metav1.Condition{{Type: controller.ConditionGranted, Status: metav1.ConditionFalse, Reason: reason}}
-			if got := changes(c.Plan(want, bindings, grants)); !slices.Equal(got[sgName], []Change{Delete, Create}) {
-				t.Errorf("%s: want the ScheduledGrant deleted and created, got %v", reason, got)
+			return bindings, grants
+		}
+		for _, tc := range []struct {
+			reason string
+			// binding is a RoleBinding of the name the ScheduledGrant
+			// writes, which is not its own.
+			binding bool
+			want    []Change
+			finding string
+		}{
+			{reason: controller.ReasonRevoked, want: []Change{Delete, Create}},
+			{reason: controller.ReasonDenied, want: []Change{Delete, Create}},
+			{reason: controller.ReasonInvalidRequester, want: []Change{Delete, Create}},
+			{reason: controller.ReasonConflict, want: []Change{Delete, Create}},
+			{reason: controller.ReasonConflict, binding: true, want: []Change{Unchanged}, finding: "conflict"},
+			{reason: controller.ReasonInvalid, want: []Change{Unchanged}, finding: "skipped"},
+			{reason: controller.ReasonExpired, want: []Change{Unchanged}},
+			{reason: controller.ReasonPending, want: []Change{Unchanged}},
+		} {
+			bindings, grants := final(tc.reason)
+			if tc.binding {
+				other := *want.RoleBindings[0].DeepCopy()
+				other.Name = controller.ScheduledGrantBindingName(grants[0].Name)
+				other.Annotations = nil
+				bindings = append(bindings, other)
+			}
+			p := c.Plan(want, bindings, grants)
+			if got := changes(p); !slices.Equal(got[sgName], tc.want) {
+				t.Errorf("%s, binding %v: want %v, got %v", tc.reason, tc.binding, tc.want, got[sgName])
+			}
+			found := slices.ContainsFunc(p.Findings, func(f Finding) bool {
+				return string(f.Action) == tc.finding && strings.Contains(f.Object, want.ScheduledGrants[0].Name)
+			})
+			if tc.finding != "" && !found {
+				t.Errorf("%s, binding %v: want a %s finding, got %v", tc.reason, tc.binding, tc.finding, p.Findings)
 			}
 		}
 	})
