@@ -14,11 +14,12 @@ vi.mock('@/queries/projects', () => ({
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-router')>()
   return {
     ...actual,
-    useNavigate: () => vi.fn(),
+    useNavigate: () => navigate,
   }
 })
 
@@ -100,6 +101,7 @@ vi.mock('@/components/ui/select', () => ({
 
 import { useListOrganizations } from '@/queries/organizations'
 import { useCreateProject } from '@/queries/projects'
+import { finishSetup } from '@/lib/finish-setup'
 import { CreateProjectDialog } from './create-project-dialog'
 import { toast } from 'sonner'
 
@@ -218,6 +220,49 @@ describe('CreateProjectDialog', () => {
     fireEvent.submit(screen.getByRole('form'))
 
     await waitFor(() => {
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    })
+  })
+
+  describe('when the create is pending', () => {
+    const saved = { ...finishSetup }
+    beforeEach(() => {
+      finishSetup.intervalMs = 0
+      finishSetup.attempts = 3
+    })
+    afterEach(() => Object.assign(finishSetup, saved))
+
+    it('opens the project only once the owner role is there', async () => {
+      let finish: (value: unknown) => void = () => {}
+      mockMutateAsync
+        .mockResolvedValueOnce({ name: 'new-project', pending: true })
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      render(<CreateProjectDialog open={true} onOpenChange={onOpenChange} defaultOrganization="my-org" />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my project/i), { target: { value: 'New Project' } })
+      fireEvent.submit(screen.getByRole('form'))
+
+      expect(await screen.findByText('Finishing setup…', { selector: 'p' })).toBeDefined()
+      expect(navigate).not.toHaveBeenCalled()
+
+      finish({ name: 'new-project', pending: false })
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(navigate).toHaveBeenCalledWith({
+        to: '/projects/$projectName/secrets',
+        params: { projectName: 'new-project' },
+      })
+      expect(toast.success).toHaveBeenCalledWith('Project created')
+    })
+
+    it('does not open a project whose setup does not finish', async () => {
+      mockMutateAsync.mockResolvedValue({ name: 'new-project', pending: true })
+      render(<CreateProjectDialog open={true} onOpenChange={onOpenChange} defaultOrganization="my-org" />)
+
+      fireEvent.change(screen.getByPlaceholderText(/my project/i), { target: { value: 'New Project' } })
+      fireEvent.submit(screen.getByRole('form'))
+
+      expect(await screen.findByText(/setup is taking longer than expected/i)).toBeDefined()
+      expect(navigate).not.toHaveBeenCalled()
       expect(onOpenChange).not.toHaveBeenCalledWith(false)
     })
   })

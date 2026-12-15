@@ -21,7 +21,9 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useListOrganizations } from '@/queries/organizations'
+import { FinishingSetup } from '@/components/finishing-setup'
 import { useCreateProject } from '@/queries/projects'
+import { untilSettled } from '@/lib/finish-setup'
 import { toSlug } from '@/lib/slug'
 import { toast } from 'sonner'
 
@@ -44,6 +46,8 @@ export function CreateProjectDialog({
   const [description, setDescription] = useState('')
   const [organization, setOrganization] = useState(defaultOrganization ?? '')
   const [error, setError] = useState<string | null>(null)
+  const [finishing, setFinishing] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const { data: orgsData } = useListOrganizations()
   const organizations = orgsData?.organizations ?? []
@@ -72,8 +76,22 @@ export function CreateProjectDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    setNotice(null)
+    const request = { name, displayName, description, organization }
     try {
-      const response = await mutateAsync({ name, displayName, description, organization })
+      let response = await mutateAsync(request)
+      if (response.pending) {
+        // Created, but the controller has not made the creator its owner
+        // yet, so its page would answer 403: send the request again until
+        // it has.
+        setFinishing(true)
+        const result = await untilSettled(response, () => mutateAsync(request), (r) => r.pending)
+        response = result.response
+        if (!result.settled) {
+          setNotice('The project was created, but setup is taking longer than expected. It will be listed once your owner access is ready.')
+          return
+        }
+      }
       setName('')
       setDisplayName('')
       setDescription('')
@@ -89,6 +107,8 @@ export function CreateProjectDialog({
       const message = err instanceof Error ? err.message : 'Failed to create project'
       setError(message)
       toast.error(message)
+    } finally {
+      setFinishing(false)
     }
   }
 
@@ -103,6 +123,14 @@ export function CreateProjectDialog({
             {error && (
               <Alert variant="destructive">
                 <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            {finishing && (
+              <FinishingSetup>The project was created. Waiting for your owner access to it.</FinishingSetup>
+            )}
+            {notice && (
+              <Alert>
+                <AlertDescription>{notice}</AlertDescription>
               </Alert>
             )}
             <div className="flex flex-col gap-1">
@@ -169,8 +197,8 @@ export function CreateProjectDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isPending || !name || !organization}>
-              {isPending ? 'Creating…' : 'Create'}
+            <Button type="submit" disabled={isPending || finishing || !name || !organization}>
+              {finishing ? 'Finishing setup…' : isPending ? 'Creating…' : 'Create'}
             </Button>
           </DialogFooter>
         </form>
