@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -286,11 +285,7 @@ func (cv *conversion) bindingNamed(t target, name string, ref rbacv1.RoleRef, su
 }
 
 func (cv *conversion) scheduledGrant(t target, ref rbacv1.RoleRef, subject rbacv1.Subject, nbf time.Time, exp *time.Time) {
-	key := subject.Kind + ":" + subject.Name + ":" + strconv.FormatInt(nbf.Unix(), 10)
-	if exp != nil {
-		key += ":" + strconv.FormatInt(exp.Unix(), 10)
-	}
-	cv.scheduledGrantNamed(t, NamePrefix+ref.Name+"-"+bindings.Hash(key), ref, subject, nbf, exp)
+	cv.scheduledGrantNamed(t, bindings.ScheduledGrantName(ref.Name, subject, nbf, exp), ref, subject, nbf, exp)
 }
 
 // scheduledGrantNamed adds the ScheduledGrant of a grant under a name. One
@@ -356,13 +351,13 @@ func (cv *conversion) finish() *Objects {
 
 // NamePrefix starts the name of every RoleBinding and ScheduledGrant
 // conversion writes.
-const NamePrefix = "migration-"
+const NamePrefix = bindings.GrantNamePrefix
 
 // BindingName returns the name of the RoleBinding conversion writes of a role
-// to a subject: migration-<role>-<hash of the subject>, so the binding of a
-// role to a subject has one name, and conversion finds it again.
+// to a subject, bindings.GrantBindingName, so the binding of a role to a
+// subject has one name, and conversion finds it again.
 func BindingName(role string, subject rbacv1.Subject) string {
-	return NamePrefix + role + "-" + bindings.Hash(subject.Kind+":"+subject.Name)
+	return bindings.GrantBindingName(role, subject)
 }
 
 // roleOf returns the console role of a grant, lowercased, and whether it is
