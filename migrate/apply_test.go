@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -258,4 +259,123 @@ func TestApplyReverseVerifies(t *testing.T) {
 			t.Errorf("want the kubernetes mode left, got %q", got)
 		}
 	})
+}
+
+// TestApplyReverseConsoleRights runs a reverse whose console may patch the
+// Secrets of one project and not of another, as on a cluster that binds the
+// console per project and missed one.
+func TestApplyReverseConsoleRights(t *testing.T) {
+	requireEnv(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	r := &Reconciler{Converter: Converter{Config: testConfig}, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder(), Clock: clocktesting.NewFakePassiveClock(now)}
+
+	org := uniqueName("acme")
+	orgNS := newNamespace(t, organizationNamespace(org, shares(t,
+		[]secrets.AnnotationGrant{{Principal: "alice@example.com", Role: "owner"}}, nil)))
+	bound := newNamespace(t, projectNamespace(uniqueName("api"), org, nil))
+	unbound := newNamespace(t, projectNamespace(uniqueName("web"), org, nil))
+	erin := shares(t, []secrets.AnnotationGrant{{Principal: "erin@example.com", Role: "owner"}}, nil)
+	newSecret(t, bound.Name, "db", erin)
+	newSecret(t, unbound.Name, "db", erin)
+	for _, ns := range []string{orgNS.Name, bound.Name, unbound.Name} {
+		if _, err := r.Reconcile(ctx, request(ns)); err != nil {
+			t.Fatal(err)
+		}
+		settled(t, ns)
+	}
+
+	// In the kubernetes mode erin's grants are revoked, so the reverse
+	// changes a Secret in each project.
+	setMode(t, controller.ModeKubernetes)
+	for _, ns := range []string{bound.Name, unbound.Name} {
+		var list rbacv1.RoleBindingList
+		must(t, admin.List(ctx, &list, client.InNamespace(ns)))
+		for i := range list.Items {
+			if list.Items[i].Subjects[0].Name == "oidc:erin@example.com" {
+				must(t, admin.Delete(ctx, &list.Items[i]))
+			}
+		}
+		settled(t, ns)
+	}
+
+	// A console that may patch Namespaces, and Secrets only in bound.
+	sa := uniqueName("limited-console")
+	user := "system:serviceaccount:" + controller.DefaultParam.Namespace + ":" + sa
+	subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: controller.DefaultParam.Namespace}}
+	for _, obj := range []client.Object{
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: sa + "-namespaces"},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"patch"}}},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: sa + "-namespaces"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: sa + "-namespaces"},
+			Subjects:   subjects,
+		},
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: sa + "-secrets"},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"patch"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: bound.Name, Name: sa + "-secrets"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: sa + "-secrets"},
+			Subjects:   subjects,
+		},
+	} {
+		must(t, admin.Create(ctx, obj))
+		t.Cleanup(func() { _ = admin.Delete(context.Background(), obj) })
+	}
+
+	in, err := ReadInstall(ctx, admin, controller.DefaultParam)
+	must(t, err)
+	in.ConsoleUser = user
+	reader := metadataOnly{admin, t}
+	reversals, err := PlanReverse(ctx, reader, in, now)
+	must(t, err)
+	console, err := ConsoleClient(adminConfig, in)
+	must(t, err)
+
+	unboundSecret := "Secret " + unbound.Name + "/db"
+	denials, err := CheckConsoleRights(ctx, console, reversals)
+	must(t, err)
+	var denied []string
+	for _, d := range denials {
+		if strings.Contains(d.Object, bound.Name) || strings.Contains(d.Object, unbound.Name) || strings.Contains(d.Object, orgNS.Name) {
+			denied = append(denied, d.Object)
+		}
+	}
+	if !slices.Equal(denied, []string{unboundSecret}) {
+		t.Fatalf("want only %s denied, got %v", unboundSecret, denied)
+	}
+
+	// The dry run names it.
+	var out strings.Builder
+	must(t, WriteConsoleRights(ctx, &out, console, in, reversals))
+	if !strings.Contains(out.String(), unboundSecret+": patch secrets in namespace "+unbound.Name+" is denied") {
+		t.Errorf("want the dry run to name %s, got:\n%s", unboundSecret, out.String())
+	}
+
+	// The reverse writes nothing, and leaves the mode as it is.
+	err = ApplyReverse(ctx, reader, console, admin, in, reversals, now, io.Discard)
+	if !errors.Is(err, ErrConsoleRights) {
+		t.Fatalf("want ErrConsoleRights, got %v", err)
+	}
+	if !strings.Contains(err.Error(), unboundSecret) {
+		t.Errorf("want the error to name %s, got %v", unboundSecret, err)
+	}
+	for _, ns := range []string{bound.Name, unbound.Name} {
+		var s corev1.Secret
+		must(t, admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "db"}, &s))
+		grants, err := parseGrants(s.Annotations, domain+"/share-users")
+		must(t, err)
+		if len(grants) != 1 || grants[0].Principal != "erin@example.com" {
+			t.Errorf("%s/db: want erin's grant left as it was, got %v", ns, grants)
+		}
+	}
+	var cm corev1.ConfigMap
+	must(t, admin.Get(ctx, controller.DefaultParam, &cm))
+	if got := cm.Annotations[domain+"/authorization-mode"]; got != string(controller.ModeKubernetes) {
+		t.Errorf("want the kubernetes mode left as it was, got %q", got)
+	}
 }

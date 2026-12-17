@@ -268,6 +268,16 @@ follows the marker down to the shadow mode while it still runs with that
 overlay fails every Secret and Namespace call
 ([authorization-modes.md](authorization-modes.md#rolling-back)).
 
+Before it writes, `--reverse` asks the API server, with a
+SelfSubjectAccessReview as the console's ServiceAccount, impersonated as its
+writes are, whether it may `patch` each Namespace and Secret it changes. If it
+may not patch any of them, it names each one, writes nothing, leaves the mode
+at `kubernetes` and exits non-zero, so a gap in the console's rights, such as
+a project Namespace where a deployment that binds the console per Namespace
+has not bound it, is found before anything changes rather than half way.
+`--reverse --dry-run` prints the same list after the annotation changes. Each
+later pass checks again before it writes.
+
 It rebuilds from every RoleBinding of a holos role of the Namespace's type to
 a User or Group of a person, whatever its source: migration, creator, default
 sharing, a ScheduledGrant, or a person with kubectl, as RoleBindings are the

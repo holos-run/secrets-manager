@@ -411,6 +411,10 @@ gone.
    ./secrets-manager migrate --dry-run > after-reverse.yaml
    ```
 
+   The dry run ends with the objects the console's ServiceAccount may not
+   patch; the list must be empty. If it is not, `--reverse` refuses, writes
+   nothing and leaves the marker at `kubernetes`: give the console `patch`
+   on Secrets in each Namespace named, and on Namespaces, then run it again.
    If a concurrent change fails `--reverse`, run it again.
 4. Run the console with `--authorization-mode=shadow`, and scale it back up.
 5. Run `./secrets-manager migrate --dry-run` again.
