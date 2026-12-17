@@ -57,6 +57,7 @@ func startController(t *testing.T) {
 		Resolver:       testResolver,
 		SubjectPrefix:  bindings.DefaultSubjectPrefix,
 		ControllerUser: controllerUser,
+		ConsoleUser:    consoleUser,
 		Param:          typesParam(),
 	}
 	cfg := impersonating(controllerUser, "system:serviceaccounts", "system:serviceaccounts:secrets-manager")

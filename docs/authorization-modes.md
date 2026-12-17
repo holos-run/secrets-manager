@@ -126,8 +126,11 @@ and a line when it stops.
 
 Each mode needs the console's ServiceAccount RBAC of its overlay,
 `config/deploy/console/<mode>`: the annotations and shadow overlays let the
-ServiceAccount read and write Namespaces and Secrets, and the kubernetes
-overlay only lists Namespaces. Lowering the marker alone takes a console
+ServiceAccount read and write Namespaces, and ship its rights on Secrets,
+`secrets-manager-console-secrets`, which `controller.ConsoleSecretsReconciler`
+binds in each project Namespace in every mode; the kubernetes overlay only
+lists Namespaces, and leaves that ClusterRole out, so the bindings grant
+nothing there until a rollback applies a lower overlay. Lowering the marker alone takes a console
 deployed with the kubernetes overlay to the shadow or annotations mode
 within 10 seconds, where the annotations handlers call the API as the
 ServiceAccount, which may no longer do so: every Secret and Namespace call

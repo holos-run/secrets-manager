@@ -22,6 +22,7 @@ func controllerCommand() *cobra.Command {
 		r                       resolver.Resolver
 		subjectPrefix           string
 		controllerUser          string
+		consoleUser             string
 		paramNamespace          string
 		paramName               string
 		metricsAddr             string
@@ -63,6 +64,7 @@ policy param.`,
 					Resolver:       &r,
 					SubjectPrefix:  subjectPrefix,
 					ControllerUser: controllerUser,
+					ConsoleUser:    consoleUser,
 					Param:          types.NamespacedName{Namespace: paramNamespace, Name: paramName},
 				},
 				MetricsBindAddress:      metricsAddr,
@@ -81,6 +83,7 @@ policy param.`,
 	flags.StringVar(&r.MetadataDomain, "metadata-domain", resolver.DefaultMetadataDomain, "Domain part of all managed Kubernetes label and annotation keys, as the console's --metadata-domain")
 	flags.StringVar(&subjectPrefix, "subject-prefix", controller.DefaultSubjectPrefix, "Prefix of the Kubernetes user and group names of people, the subjectPrefix of the policy param")
 	flags.StringVar(&controllerUser, "controller-user", controller.DefaultControllerUser, "User name of the controller's ServiceAccount, the controllerServiceAccount of the policy param")
+	flags.StringVar(&consoleUser, "console-user", controller.DefaultConsoleUser, "User name of the console's ServiceAccount, the consoleServiceAccount of the policy param, which the controller binds its rights on Secrets in each project")
 	flags.StringVar(&paramNamespace, "policy-namespace", controller.DefaultParam.Namespace, "Namespace of the policy param ConfigMap")
 	flags.StringVar(&paramName, "policy-param", controller.DefaultParam.Name, "Name of the policy param ConfigMap, which carries the authorization mode")
 	flags.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address to serve Prometheus metrics on over HTTPS, to clients authorized for get /metrics; 0 disables them")

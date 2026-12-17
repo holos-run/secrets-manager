@@ -1,9 +1,11 @@
 # The console in the annotations authorization mode, the default. It decides
 # access from the share annotations and acts as its own ServiceAccount, so it
-# keeps today's reads and writes of Namespaces and Secrets.
+# keeps today's reads and writes of Namespaces, and of Secrets in each project
+# Namespace, where the controller binds secrets-manager-console-secrets.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../base
   - cluster_role.yaml
   - cluster_role_binding.yaml
+  - secrets_cluster_role.yaml

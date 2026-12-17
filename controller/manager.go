@@ -174,6 +174,7 @@ func Setup(mgr manager.Manager, c Config, clk clock.PassiveClock, newMigration N
 		&DefaultSharingReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk},
 		&ScheduledGrantReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, Clock: clk, Migration: migration},
 		&ExpiryReconciler{Config: c, Client: mgr.GetClient(), Recorder: recorder, Clock: clk},
+		&ConsoleSecretsReconciler{Config: c, Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
 	}
 	for _, r := range reconcilers {
 		if err := r.SetupWithManager(mgr); err != nil {
@@ -312,6 +313,24 @@ func (r *ExpiryReconciler) SetupWithManager(mgr manager.Manager) error {
 		Named("expiry").
 		For(&rbacv1.RoleBinding{}, builder.WithPredicates(hasExpires)).
 		Complete(r)
+}
+
+// SetupWithManager adds the reconciler to the manager.
+func (r *ConsoleSecretsReconciler) SetupWithManager(mgr manager.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("console-secrets").
+		For(&corev1.Namespace{}).
+		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(namespaceOfConsoleBinding)).
+		Complete(r)
+}
+
+// namespaceOfConsoleBinding maps a RoleBinding named ConsoleSecretsRole to
+// its Namespace, so a deleted or changed one is written again.
+func namespaceOfConsoleBinding(_ context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetName() != ConsoleSecretsRole {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: obj.GetNamespace()}}}
 }
 
 // onParam returns a handler that, on any change of the policy param, such as

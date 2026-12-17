@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	secretsv1alpha1 "github.com/holos-run/secrets-manager/api/secrets/v1alpha1"
+	"github.com/holos-run/secrets-manager/controller"
 )
 
 const (
@@ -446,10 +447,13 @@ func grantErr(ctx context.Context, binding client.Object) error {
 	default:
 		return fmt.Errorf("grant: want a RoleBinding or ClusterRoleBinding, got %T", binding)
 	}
-	if len(subjects) != 1 || subjects[0].Kind != rbacv1.UserKind {
-		return fmt.Errorf("grant: want one User subject, got %+v", subjects)
+	if len(subjects) != 1 || (subjects[0].Kind != rbacv1.UserKind && subjects[0].Kind != rbacv1.ServiceAccountKind) {
+		return fmt.Errorf("grant: want one User or ServiceAccount subject, got %+v", subjects)
 	}
 	user := subjects[0].Name
+	if subjects[0].Kind == rbacv1.ServiceAccountKind {
+		user = "system:serviceaccount:" + subjects[0].Namespace + ":" + subjects[0].Name
+	}
 
 	var rules []rbacv1.PolicyRule
 	switch ref.Kind {
@@ -563,5 +567,19 @@ func newNamedFixture(t *testing.T, org, project string) fixture {
 	requireAllowed(t, as(t, alice).Create(ctx, projectNS))
 	f.projectNamespace = projectNS.Name
 	bind(t, f.projectNamespace, alice, "holos-project-owner")
+	bindConsole(t, f.projectNamespace)
 	return f
+}
+
+// bindConsole binds the console its rights on the Secrets of a project as
+// the cluster admin, as the controller does (ConsoleSecretsReconciler), and
+// returns once the binding is in force.
+func bindConsole(t *testing.T, namespace string) {
+	t.Helper()
+	ns, name, _ := strings.Cut(strings.TrimPrefix(consoleUser, "system:serviceaccount:"), ":")
+	grant(t, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: controller.ConsoleSecretsRole},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: controller.ConsoleSecretsRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: name}},
+	})
 }

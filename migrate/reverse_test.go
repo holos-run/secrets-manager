@@ -82,6 +82,21 @@ func TestReverse(t *testing.T) {
 		}
 	})
 
+	t.Run("leaves out the console's binding", func(t *testing.T) {
+		live := append(slices.Clone(roleBindings), rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: controller.ConsoleSecretsRole},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: controller.ConsoleSecretsRole},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: "secrets-manager", Name: "secrets-manager-console"}},
+		})
+		rv := c.Reverse(ns, secretList, live, grants, now)
+		if len(rv.Changes) != 0 {
+			t.Errorf("want no change, got %+v", rv.Changes)
+		}
+		if hasFinding(rv, Skipped, controller.ConsoleSecretsRole) {
+			t.Errorf("want no finding of the console's binding, got %v", rv.Findings)
+		}
+	})
+
 	t.Run("removes a grant revoked in RBAC", func(t *testing.T) {
 		kept := slices.DeleteFunc(slices.Clone(roleBindings), func(rb rbacv1.RoleBinding) bool {
 			return rb.Subjects[0].Name == "oidc:alice@example.com"

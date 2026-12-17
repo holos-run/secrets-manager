@@ -28,6 +28,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -394,7 +395,35 @@ func newNamespace(t *testing.T, ns *corev1.Namespace) *corev1.Namespace {
 	t.Helper()
 	must(t, as(t, consoleUser).Create(context.Background(), ns))
 	synced(t, ns)
+	if ns.Labels[domain+"/resource-type"] == "project" {
+		bindConsole(t, ns.Name)
+	}
 	return ns
+}
+
+// bindConsole binds the console its rights on the Secrets of a project, as
+// the controller does (controller.ConsoleSecretsReconciler), and returns
+// once the authorizer lets the console patch a Secret there.
+func bindConsole(t *testing.T, namespace string) {
+	t.Helper()
+	ctx := context.Background()
+	ns, name, _ := strings.Cut(strings.TrimPrefix(consoleUser, "system:serviceaccount:"), ":")
+	must(t, admin.Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: controller.ConsoleSecretsRole},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: controller.ConsoleSecretsRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: name}},
+	}))
+	console := as(t, consoleUser)
+	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "patch", Version: "v1", Resource: "secrets"},
+		}}
+		if err := console.Create(ctx, review); err != nil {
+			return false, err
+		}
+		return review.Status.Allowed, nil
+	})
+	must(t, err)
 }
 
 // newSecret creates a holos Secret with share annotations as the console,

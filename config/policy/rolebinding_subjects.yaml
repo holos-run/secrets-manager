@@ -8,6 +8,11 @@
 # controller and the control plane are exempt; holos-secrets-manager-scheduledgrant
 # limits the subject of a ScheduledGrant the same way.
 #
+# A person may not bind secrets-manager-console-secrets, the console's rights
+# on Secrets, which the controller binds in each project. A project owner
+# holds every verb of it in the project, so the escalation check alone would
+# let them hand it to a workload.
+#
 # Its binding selects organization and project Namespaces by their labels, so
 # a missing param refuses RoleBinding writes there, and nowhere else.
 apiVersion: admissionregistration.k8s.io/v1
@@ -63,6 +68,15 @@ spec:
       messageExpression: >-
         'a person may bind a holos role only to Users and Groups whose names
         start with ' + params.data.subjectPrefix
+      reason: Forbidden
+    - expression: >-
+        !variables.isPerson ||
+        !(object.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+        object.roleRef.kind == 'ClusterRole' &&
+        object.roleRef.name == 'secrets-manager-console-secrets')
+      message: >-
+        secrets-manager-console-secrets is the console's, which the controller
+        binds in each project; a person may not bind it
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -89,8 +89,11 @@ never set the marker to `kubernetes` while a console runs at the
 
 Each mode also needs the console's ServiceAccount RBAC of its mode, the
 kustomize overlay `config/deploy/console/<mode>`. The `annotations` and
-`shadow` overlays let the ServiceAccount read and write Namespaces and
-Secrets. The `kubernetes` overlay only lists Namespaces. Change the overlay
+`shadow` overlays let the ServiceAccount read and write Namespaces, and ship
+`secrets-manager-console-secrets`, its rights on Secrets, which the
+controller binds in each project Namespace in every mode, as the RoleBinding
+of that name. The `kubernetes` overlay only lists Namespaces and leaves that
+ClusterRole out, so those RoleBindings grant nothing there. Change the overlay
 and the marker together, as the checklist says, or the console calls the
 API without the rights it needs.
 
@@ -101,15 +104,16 @@ The release's manifests are kustomize bases in its `config` directory. The
 
 | Base | What it is | Needed in |
 |---|---|---|
-| `config/crd` | The `ScheduledGrant` CustomResourceDefinition, `secrets.holos.run/v1alpha1`. Never prune it: deleting it deletes every ScheduledGrant. | shadow, kubernetes |
+| `config/crd` | The `ScheduledGrant` CustomResourceDefinition, `secrets.holos.run/v1alpha1`. Never prune it: deleting it deletes every ScheduledGrant. | every mode: the controller watches ScheduledGrants |
 | `config/rbac` | The holos ClusterRoles: `holos-org-*`, `holos-project-*`, and the creator roles `holos-org-creator`, `holos-namespace-creator` and `holos-unmanaged-namespace-creator`. | shadow, kubernetes |
 | `config/policy` | The admission policies and their param, `secrets-manager-policy`. They need Kubernetes 1.30 or later. | shadow, kubernetes |
-| `config/deploy` | The console's ServiceAccount and its RBAC for the `annotations` mode, and the controller. Use `config/deploy/console/shadow` or `config/deploy/console/kubernetes` in place of `config/deploy/console/annotations` for the other modes. Set the controller's image to the console's release. | every mode; the controller in shadow and kubernetes |
+| `config/deploy` | The console's ServiceAccount and its RBAC for the `annotations` mode, and the controller. Use `config/deploy/console/shadow` or `config/deploy/console/kubernetes` in place of `config/deploy/console/annotations` for the other modes. Set the controller's image to the console's release. | every mode, the controller too: it binds the console's rights on Secrets in each project |
 | `config/monitoring` | The Prometheus Operator objects that scrape the controller and alert on it, and the alerts on the console's shadow comparison and mode. | where the Prometheus Operator runs |
 
-An install that stays in the `annotations` mode needs none of these beyond
-its console's RBAC. Version 0.22.0 of the console runs there as before, with
-the changes in the [release notes](releases/v0.22.0.md).
+An install that stays in the `annotations` mode needs `config/crd` and
+`config/deploy`: from v0.23.0 the console's rights on Secrets are the
+RoleBinding the controller keeps in each project, so the controller runs in
+every mode. It needs no param there, and grants no person.
 
 Set the values of the param to the flags the console and the controller run
 with: the prefixes, the metadata domain and the subject prefix. The bindings

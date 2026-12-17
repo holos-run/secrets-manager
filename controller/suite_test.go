@@ -74,6 +74,7 @@ var (
 		Resolver:       &resolver.Resolver{NamespacePrefix: "holos-", OrganizationPrefix: "org-", ProjectPrefix: "prj-", MetadataDomain: domain},
 		SubjectPrefix:  DefaultSubjectPrefix,
 		ControllerUser: DefaultControllerUser,
+		ConsoleUser:    DefaultConsoleUser,
 		Param:          DefaultParam,
 	}
 

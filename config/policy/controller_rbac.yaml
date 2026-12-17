@@ -5,7 +5,10 @@
 #   - organization and project Namespaces;
 #   - per-secret Roles, holos-secret-<hash>-viewer and -editor, whose every
 #     rule grants get, update or patch on exactly one Secret;
-#   - RoleBindings whose roleRef is a holos ClusterRole or a per-secret Role.
+#   - RoleBindings whose roleRef is a holos ClusterRole or a per-secret Role;
+#   - in project Namespaces, the RoleBinding secrets-manager-console-secrets
+#     of the ClusterRole of that name to exactly one ServiceAccount of the
+#     secrets-manager Namespace, the console's (ConsoleSecretsReconciler).
 #
 # The fence has no param, so it holds in every Namespace even when the
 # secrets-manager-policy ConfigMap is missing; without a param it cannot
@@ -42,6 +45,14 @@ spec:
       expression: >-
         ['holos-project-viewer', 'holos-project-editor', 'holos-project-owner',
         'holos-org-viewer', 'holos-org-editor', 'holos-org-owner']
+    - name: consoleSecretsRole
+      expression: "'secrets-manager-console-secrets'"
+    - name: isConsoleSecretsBinding
+      expression: >-
+        request.resource.resource == 'rolebindings' &&
+        variables.target.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+        variables.target.roleRef.kind == 'ClusterRole' &&
+        variables.target.roleRef.name == variables.consoleSecretsRole
   validations:
     - expression: >-
         namespaceObject.metadata.?labels.orValue({})[?'app.kubernetes.io/managed-by'].orValue('') == variables.domain &&
@@ -61,13 +72,25 @@ spec:
         or patch on exactly one Secret
       reason: Forbidden
     - expression: >-
-        request.resource.resource != 'rolebindings' ||
+        request.resource.resource != 'rolebindings' || variables.isConsoleSecretsBinding ||
         variables.target.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
         (variables.target.roleRef.kind == 'ClusterRole' && variables.target.roleRef.name in variables.holosClusterRoles ||
         variables.target.roleRef.kind == 'Role' && variables.target.roleRef.name.matches(variables.secretRoleName))
       message: >-
-        the controller writes only RoleBindings to a holos ClusterRole or a
-        per-secret Role
+        the controller writes only RoleBindings to a holos ClusterRole, a
+        per-secret Role or the console's Secrets ClusterRole
+      reason: Forbidden
+    - expression: >-
+        !variables.isConsoleSecretsBinding ||
+        variables.target.metadata.name == variables.consoleSecretsRole &&
+        namespaceObject.metadata.?labels.orValue({})[?(variables.domain + '/resource-type')].orValue('') == 'project' &&
+        size(variables.target.?subjects.orValue([])) == 1 &&
+        variables.target.subjects[0].kind == 'ServiceAccount' &&
+        variables.target.subjects[0].?namespace.orValue('') == 'secrets-manager'
+      message: >-
+        the controller binds secrets-manager-console-secrets only as the
+        RoleBinding of that name in a project Namespace, to one ServiceAccount
+        of the secrets-manager Namespace
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

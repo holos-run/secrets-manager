@@ -58,6 +58,16 @@ func settled(t *testing.T, namespace string) {
 	}
 }
 
+// grantBindings lists the RoleBindings of a namespace but the console's,
+// which the controller writes in each project and grants no person.
+func grantBindings(t *testing.T, namespace string) *rbacv1.RoleBindingList {
+	t.Helper()
+	var list rbacv1.RoleBindingList
+	must(t, admin.List(context.Background(), &list, client.InNamespace(namespace)))
+	list.Items = slices.DeleteFunc(list.Items, func(rb rbacv1.RoleBinding) bool { return isConsoleBinding(&rb) })
+	return &list
+}
+
 // grantsIn returns "role kind subject" of each RoleBinding of the migration
 // source in a namespace.
 func grantsIn(t *testing.T, namespace string) []string {
@@ -428,8 +438,7 @@ func TestReconciler(t *testing.T) {
 		reconcile(t, prj.Name)
 
 		for _, rb := range written {
-			var list rbacv1.RoleBindingList
-			must(t, admin.List(ctx, &list, client.InNamespace(rb.Namespace)))
+			list := grantBindings(t, rb.Namespace)
 			if len(list.Items) != 1 || list.Items[0].Name != rb.Name || list.Items[0].Annotations[domain+"/source"] != controller.SourceMigration {
 				t.Errorf("want %s/%s adopted, and no other binding of the grant, got %+v", rb.Namespace, rb.Name, list.Items)
 			}
@@ -464,8 +473,7 @@ func TestReconciler(t *testing.T) {
 		settled(t, prj.Name)
 		reconcile(t, prj.Name)
 
-		var list rbacv1.RoleBindingList
-		must(t, admin.List(ctx, &list, client.InNamespace(prj.Name)))
+		list := grantBindings(t, prj.Name)
 		if len(list.Items) != 1 || list.Items[0].OwnerReferences[0].UID != secret.UID {
 			t.Errorf("want one binding owned by the new Secret %s, got %+v", secret.UID, list.Items)
 		}

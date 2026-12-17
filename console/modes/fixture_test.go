@@ -3,6 +3,7 @@ package modes_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/holos-run/secrets-manager/console/authz"
 	"github.com/holos-run/secrets-manager/console/secrets"
+	"github.com/holos-run/secrets-manager/controller"
 )
 
 // The people of a fixture. Each holds the same access through the share
@@ -107,6 +109,7 @@ func newFixture(t *testing.T) *fixture {
 		domain + "/share-roles": grants(t, secrets.AnnotationGrant{Principal: platform, Role: "viewer"}),
 	}), metav1.CreateOptions{})
 	must(t, err)
+	bindConsole(t, f.projectNS)
 
 	for _, s := range []struct {
 		name  string
@@ -153,6 +156,26 @@ func newFixture(t *testing.T) *fixture {
 	must(t, err)
 	bind(t, f.projectNS, "Role", "holos-secret-db-editor", user(dave))
 	return f
+}
+
+// bindConsole binds the console its rights on the Secrets of a project, as
+// the controller does (controller.ConsoleSecretsReconciler), and returns
+// once the authorizer lets the console create a Secret there.
+func bindConsole(t *testing.T, namespace string) {
+	t.Helper()
+	ctx := context.Background()
+	ns, name, _ := strings.Cut(strings.TrimPrefix(consoleUser, "system:serviceaccount:"), ":")
+	bind(t, namespace, "ClusterRole", controller.ConsoleSecretsRole,
+		rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: name})
+	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		review, err := consoleClient().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: namespace, Verb: "create", Version: "v1", Resource: "secrets",
+			}},
+		}, metav1.CreateOptions{})
+		return err == nil && review.Status.Allowed, err
+	})
+	must(t, err)
 }
 
 // bind binds a role to a subject in a Namespace, as an administrator.

@@ -17,6 +17,8 @@
 //   - ScheduledGrantReconciler writes the RoleBinding of a ScheduledGrant at
 //     notBefore, and deletes it at expires.
 //   - ExpiryReconciler deletes a RoleBinding past its expires annotation.
+//   - ConsoleSecretsReconciler binds the console's ServiceAccount its rights
+//     on Secrets in each project Namespace.
 //
 // Package migrate adds one more, through Options.NewMigration: in the shadow
 // mode it converts the share annotations of organizations, projects and
@@ -27,9 +29,11 @@
 // person who asked. The admission policies under config/policy let only the
 // controller write them, and fence what it may write.
 //
-// The controller acts only in the shadow and kubernetes authorization modes,
-// the authorization-mode annotation of the policy param. In the annotations
-// mode, the default, and when the param is missing, its reconcilers write
-// nothing; they only delete RoleBindings past their expiry, which takes
-// access away and never grants it.
+// The controller grants people access only in the shadow and kubernetes
+// authorization modes, the authorization-mode annotation of the policy
+// param. In the annotations mode, the default, and when the param is
+// missing, its reconcilers write no grant of a person; they only delete
+// RoleBindings past their expiry, which takes access away and never grants
+// it. ConsoleSecretsReconciler writes in every mode, and with no param: it
+// grants the console, never a person.
 package controller

@@ -19,6 +19,10 @@ const (
 	// ServiceAccount, config/deploy/controller.
 	DefaultControllerUser = "system:serviceaccount:secrets-manager:secrets-manager-controller"
 
+	// DefaultConsoleUser is the user name of the console's ServiceAccount,
+	// config/deploy/console/base.
+	DefaultConsoleUser = "system:serviceaccount:secrets-manager:secrets-manager-console"
+
 	// DefaultSubjectPrefix starts the name of every person the authenticator
 	// maps, as the subjectPrefix of the policy param does.
 	DefaultSubjectPrefix = bindings.DefaultSubjectPrefix
@@ -37,7 +41,8 @@ type Mode string
 
 const (
 	// ModeAnnotations is the console's own annotation RBAC. The controller
-	// writes nothing in it, and deletes only RoleBindings past their expiry.
+	// grants no person in it, deletes only RoleBindings past their expiry,
+	// and binds the console in each project (ConsoleSecretsReconciler).
 	ModeAnnotations Mode = "annotations"
 	// ModeShadow keeps the annotations in force while the controller builds
 	// the Kubernetes RBAC beside them.
@@ -57,6 +62,10 @@ type Config struct {
 	// ControllerUser is the controller's own user name. It is the granted-by
 	// of a binding no person asked for.
 	ControllerUser string
+	// ConsoleUser is the user name of the console's ServiceAccount, the
+	// consoleServiceAccount of the policy param. ConsoleSecretsReconciler
+	// binds it the console's rights on Secrets in each project.
+	ConsoleUser string
 	// Param is the policy param, which carries the authorization mode.
 	Param types.NamespacedName
 }
