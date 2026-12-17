@@ -283,6 +283,60 @@ func TestReverse(t *testing.T) {
 		}
 	})
 
+	// A Secret created in the kubernetes mode carries its creator's user
+	// name, and no grant: the creator reads it by their project role, which
+	// the annotations do not cascade to a Secret's data.
+	t.Run("gives a Secret's creator their own project role on it", func(t *testing.T) {
+		creator := domain + "/creator"
+		made := []metav1.PartialObjectMetadata{
+			db,
+			secretMeta(ns.Name, "by-alice", map[string]string{creator: "oidc:alice@example.com"}),
+			secretMeta(ns.Name, "by-dev", map[string]string{creator: "oidc:grace@example.com"}),
+			secretMeta(ns.Name, "by-system", map[string]string{creator: "system:serviceaccount:ci:deployer"}),
+			secretMeta(ns.Name, "by-erin", map[string]string{creator: "oidc:erin@example.com"}),
+		}
+		rv := c.Reverse(ns, made, roleBindings, grants, now)
+
+		got, ok := newValue(t, rv, "Secret holos-prj-api/by-alice", users)
+		if !ok || len(got) != 1 || got[0].Principal != "alice@example.com" || got[0].Role != "owner" {
+			t.Errorf("want alice an owner of the Secret she made, as of the project, got %v", got)
+		}
+		// grace is no one in the project's RBAC: nothing to keep, and said.
+		if got, ok := newValue(t, rv, "Secret holos-prj-api/by-dev", users); ok {
+			t.Errorf("want no grant for a creator RBAC holds no project grant of, got %v", got)
+		}
+		if !hasFinding(rv, Skipped, "grace@example.com") {
+			t.Errorf("want grace's lost read reported, got %v", rv.Findings)
+		}
+		if _, ok := newValue(t, rv, "Secret holos-prj-api/by-system", users); ok || hasFinding(rv, Skipped, "deployer") {
+			t.Errorf("want nothing of a creator who is no person, got %+v", rv)
+		}
+		// erin holds no project grant either, nor any grant of by-erin.
+		if !hasFinding(rv, Skipped, "erin@example.com") {
+			t.Errorf("want erin's lost read reported, got %v", rv.Findings)
+		}
+	})
+
+	t.Run("keeps a creator's own Secret grant over a lower project role", func(t *testing.T) {
+		made := []metav1.PartialObjectMetadata{
+			secretMeta(ns.Name, "db", map[string]string{
+				domain + "/share-users": grantsJSON(t, secrets.AnnotationGrant{Principal: "erin@example.com", Role: "owner"}),
+				domain + "/creator":     "oidc:bob@example.com",
+			}),
+		}
+		live := append(slices.Clone(roleBindings), rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "bob-db"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: bindings.SecretRoleName("db", bindings.SecretEditor)},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:bob@example.com"}},
+		})
+		rv := c.Reverse(ns, made, live, grants, now)
+		got, _ := newValue(t, rv, "Secret holos-prj-api/db", users)
+		i := slices.IndexFunc(got, func(g secrets.AnnotationGrant) bool { return g.Principal == "bob@example.com" })
+		if i < 0 || got[i].Role != "editor" || got[i].Exp != nil {
+			t.Errorf("want bob an editor of db, by his own grant over his viewer project grant, got %v", got)
+		}
+	})
+
 	t.Run("keeps the higher of two grants of a principal", func(t *testing.T) {
 		org := namespace("holos-org-acme", "organization", nil)
 		live := []rbacv1.RoleBinding{

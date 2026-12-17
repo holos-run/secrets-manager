@@ -54,7 +54,9 @@ rebuilds the share annotations from the RoleBindings in force, whatever wrote
 them, and the ScheduledGrants of the migration still to start, so grants made
 in the kubernetes mode survive and a grant revoked after the move is not given
 again, then sets the mode to shadow. A person's ScheduledGrant stays one, so
-its requester is still checked when it starts.
+its requester is still checked when it starts. The creator of a Secret made in
+the kubernetes mode, who read it by their project role, gets that role on the
+Secret, so they keep reading it.
 Run it as a cluster administrator: it writes the share annotations as the
 console's ServiceAccount, impersonated, as the admission policies let only it
 write them, so the console's ServiceAccount must hold patch on namespaces and
