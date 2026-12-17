@@ -92,6 +92,16 @@ type grantKey struct {
 // no requester to check, where as a ScheduledGrant the controller checks
 // again at notBefore that its requester still holds the role.
 //
+// The creator of a Secret created in the kubernetes mode, whose creator
+// annotation is their user name, reads it by their project role, which the
+// annotations do not cascade to a Secret's data, and holds no grant of it. So
+// the creator is given, on the Secret, the role of their own project grant,
+// with its start and expiry, unless a grant of their own on the Secret is
+// higher: the access RBAC gave them at the rollback, and no more. A creator
+// RBAC holds no project grant of, or holds one only through a group, which
+// the annotations do not show members of, is given nothing, and reported
+// Skipped, since they lose the read.
+//
 // A grant of the annotations that RBAC holds as it is converted is kept as
 // it was written, with its case and its nbf: a Secret owner, narrowed to the
 // editor Role, stays an owner. An expired grant, which grants nothing, is
@@ -210,6 +220,10 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 			ptrTo(sg.Spec.NotBefore.Unix()), exp)
 	}
 
+	for _, s := range holosSecrets {
+		c.keepCreator(rv, rebuilt, s)
+	}
+
 	objects := []AnnotationChange{{Kind: "Namespace", Name: ns.Name, ResourceVersion: ns.ResourceVersion}}
 	annotations := []map[string]string{ns.Annotations}
 	for _, s := range holosSecrets {
@@ -238,6 +252,33 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 		}
 	}
 	return rv
+}
+
+// keepCreator gives the creator of a Secret, as its creator annotation names
+// them, the role of their own project grant in rebuilt on the Secret, as
+// Reverse says.
+func (c *Converter) keepCreator(rv *Reversal, rebuilt map[grantKey]secrets.AnnotationGrant, s *metav1.PartialObjectMetadata) {
+	creator := s.Annotations[c.Resolver.CreatorAnnotation()]
+	principal, ok := strings.CutPrefix(creator, c.SubjectPrefix)
+	if !ok || principal == "" || !c.IsPerson(creator) {
+		// Created in the annotations mode, which gave its creator a grant
+		// of it, or by no person.
+		return
+	}
+	users := c.Resolver.ShareUsersAnnotation()
+	project, ok := rebuilt[grantKey{annotation: users, principal: strings.ToLower(principal)}]
+	if !ok {
+		rv.find(Finding{Object: "Secret " + s.Namespace + "/" + s.Name, Annotation: users, Principal: principal, Action: Skipped,
+			Reason: "its creator holds no project grant of their own in RBAC, so is given no grant of it: " +
+				"they lose the read of its data their project role or a group's gave them, if any"})
+		return
+	}
+	k := grantKey{secret: s.Name, annotation: users, principal: strings.ToLower(principal)}
+	g := secrets.AnnotationGrant{Principal: principal, Role: project.Role, Nbf: project.Nbf, Exp: project.Exp}
+	if prev, ok := rebuilt[k]; ok {
+		g, _ = better(prev, g)
+	}
+	rebuilt[k] = g
 }
 
 // rebuild returns the change of one share annotation to the grants want, and

@@ -432,9 +432,18 @@ Criteria:
   default sharing or one git renders. Each `update` adopts a RoleBinding the
   console wrote in the kubernetes mode. Every other object is `unchanged`.
   A `delete`, or any other `create`, would give back a revoked grant or
-  take away a kept one: stop and find out why.
+  take away a kept one: stop and find out why. The exception is a
+  `create` of a Secret's own viewer or editor binding to the person who
+  created it in the kubernetes mode: `--reverse` gives each such creator
+  their project role on the Secret, so they keep reading it.
 - The dry run of step 5, once the controller has converted, lists every
   object `unchanged`.
+- A person who read a Secret by their project role alone loses that read:
+  the annotations cascade a project role to listing Secrets, not to their
+  data. The Secret's creator keeps it, by the grant `--reverse` gives them.
+  `--reverse` reports a creator it gives nothing as `skipped`, such as one
+  whose project role came through a group: share the Secret with them again
+  in the console.
 - The rollback reports the RoleBindings it could not put in the
   annotations, such as ones to ServiceAccounts or of other roles. They stay
   in force, and the console does not show them.

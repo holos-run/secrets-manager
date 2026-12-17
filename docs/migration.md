@@ -304,6 +304,18 @@ of the migration source, which the conversion deletes; the report says which,
 as the annotations, and so the console, do not show it. A principal holds one grant of an annotation: of two, the
 higher role, then the one that starts first and ends last.
 
+The creator of a Secret created in the kubernetes mode, whose
+`holos.run/creator` annotation is their user name, reads it by their project
+role, which the annotations do not cascade to a Secret's data, and has no
+grant of it. So `--reverse` gives the creator, on the Secret, the role of
+their own project grant, with its `nbf` and `exp`, unless a grant of their
+own on the Secret is higher: what RBAC gave them at the rollback, and no
+more. A creator RBAC holds no project grant of, or one only through a group,
+whose members the annotations do not show, gets nothing; the Secret is
+reported `skipped` for them, as they lose the read. Anyone else who read a
+Secret by their project role alone loses it too, as the annotations do not
+cascade it.
+
 A grant of the annotations that RBAC holds as it was converted is kept as
 written: its case, a `nbf` that has passed, and a Secret owner, which RBAC
 holds as an editor. An expired grant, which grants nothing, is kept for the
