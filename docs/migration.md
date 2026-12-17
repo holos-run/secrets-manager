@@ -273,8 +273,9 @@ SelfSubjectAccessReview as the console's ServiceAccount, impersonated as its
 writes are, whether it may `patch` each Namespace and Secret it changes. If it
 may not patch any of them, it names each one, writes nothing, leaves the mode
 at `kubernetes` and exits non-zero, so a gap in the console's rights, such as
-a project Namespace where a deployment that binds the console per Namespace
-has not bound it, is found before anything changes rather than half way.
+an overlay that leaves out `secrets-manager-console-secrets` or a project the
+controller has not bound the console in, is found before anything changes
+rather than half way.
 `--reverse --dry-run` prints the same list after the annotation changes. Each
 later pass checks again before it writes.
 
@@ -353,7 +354,7 @@ grant again from the stale annotations.
 | conversion, in the controller | `secrets-manager-controller` | its ClusterRole, the controller fence, and `selfsubjectreviews` create (`system:basic-user`) |
 | `migrate --dry-run` | the caller's kubeconfig | list namespaces, secrets, roles, rolebindings, scheduledgrants; get the param |
 | `migrate --reverse`, reads | the caller | as `--dry-run` |
-| `migrate --reverse`, share annotations | `secrets-manager-console`, impersonated by the caller | the caller: impersonate that ServiceAccount; the console: patch namespaces and secrets, which `config/deploy/console/annotations` (and so `shadow`) grants and `kubernetes` does not; apply `config/deploy/console/shadow` before the rollback |
+| `migrate --reverse`, share annotations | `secrets-manager-console`, impersonated by the caller | the caller: impersonate that ServiceAccount; the console: patch namespaces, which `config/deploy/console/annotations` (and so `shadow`) grants, and patch secrets in each project, `secrets-manager-console-secrets`, which those overlays ship and the controller binds in each project; `kubernetes` grants neither; apply `config/deploy/console/shadow` before the rollback |
 | `migrate --reverse`, the mode | the caller | system:masters, or `holos-policy-param-writer` and update of the ConfigMap |
 | entering the shadow mode | an operator | as the mode step above: `kubectl annotate configmap -n secrets-manager secrets-manager-policy holos.run/authorization-mode=shadow --overwrite` |
 

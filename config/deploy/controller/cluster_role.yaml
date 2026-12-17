@@ -41,6 +41,13 @@ rules:
       - holos-org-editor
       - holos-org-owner
     verbs: ["bind", "get"]
+  # bind the console's Secrets ClusterRole, which ConsoleSecretsReconciler
+  # binds to the console's ServiceAccount in each project Namespace. The
+  # controller holds none of its rules, and needs no get: it never reviews it.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["secrets-manager-console-secrets"]
+    verbs: ["bind"]
   - apiGroups: ["secrets.holos.run"]
     resources: ["scheduledgrants"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

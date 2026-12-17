@@ -156,6 +156,10 @@ func (c *Converter) Reverse(ns *corev1.Namespace, secretList []metav1.PartialObj
 		if rb.Namespace != ns.Name || !rb.DeletionTimestamp.IsZero() {
 			continue
 		}
+		if isConsoleBinding(rb) {
+			// The console's own rights, which no annotation holds.
+			continue
+		}
 		object := "RoleBinding " + rb.Namespace + "/" + rb.Name
 		after := c.afterRollback(rb)
 		if !holosRoleRef(rb.RoleRef) {
@@ -416,6 +420,13 @@ func holosRoleRef(ref rbacv1.RoleRef) bool {
 			(strings.HasSuffix(ref.Name, "-"+bindings.SecretViewer) || strings.HasSuffix(ref.Name, "-"+bindings.SecretEditor))
 	}
 	return false
+}
+
+// isConsoleBinding reports whether rb binds the console's Secrets
+// ClusterRole, as controller.ConsoleSecretsReconciler does in each project.
+func isConsoleBinding(rb *rbacv1.RoleBinding) bool {
+	return rb.RoleRef.APIGroup == rbacv1.GroupName && rb.RoleRef.Kind == "ClusterRole" &&
+		rb.RoleRef.Name == controller.ConsoleSecretsRole
 }
 
 // covers reports whether grant a grants for all the time grant b does.

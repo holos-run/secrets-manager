@@ -356,8 +356,11 @@ and keep the rollout short.
    `shadow` overlay until every replica is replaced: the old replicas still
    call the API as the ServiceAccount.
 5. Apply the `kubernetes` overlay, and delete the `annotations` overlay's
-   ClusterRole and ClusterRoleBinding, `secrets-manager-console-annotations`,
-   if your tool does not prune them.
+   ClusterRoles `secrets-manager-console-annotations` and
+   `secrets-manager-console-secrets`, and its ClusterRoleBinding
+   `secrets-manager-console-annotations`, if your tool does not prune them.
+   The controller's `secrets-manager-console-secrets` RoleBinding in each
+   project stays, and grants nothing without its ClusterRole.
 
 Criteria:
 

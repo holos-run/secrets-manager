@@ -1,7 +1,8 @@
 # The console decides access from the share annotations and acts as its own
-# ServiceAccount. patch lets migrate --reverse write the share annotations as
-# the console, impersonated, through the metadata API, without reading Secret
-# data; it grants no more than update.
+# ServiceAccount. patch lets migrate --reverse write the share annotations of
+# Namespaces as the console, impersonated. Its rights on Secrets are
+# secrets-manager-console-secrets, which the controller binds in each project
+# Namespace, and nowhere else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -12,7 +13,4 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]

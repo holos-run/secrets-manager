@@ -48,10 +48,13 @@ It writes JSON logs to standard error. `--log-level` sets the level, and
 1. **Give it access to the cluster.** The server uses its in-cluster service
    account, or `KUBECONFIG` when it runs outside a cluster. In the
    `annotations` and `shadow` modes it needs `get`, `list`, `create`,
-   `update`, `patch` and `delete` on `namespaces` and on `secrets` in all
-   namespaces, since each organization and project is a namespace. The
-   release's kustomize base `config/deploy/console/annotations` binds those
-   to the `secrets-manager-console` ServiceAccount. Other modes need other
+   `update`, `patch` and `delete` on `namespaces`, since each organization
+   and project is a namespace, and the same on `secrets` in each project. The
+   release's kustomize base `config/deploy/console/annotations` binds the
+   first to the `secrets-manager-console` ServiceAccount, and ships the
+   second as the ClusterRole `secrets-manager-console-secrets`, which the
+   controller binds in each project as it is made, and nowhere else. Run the
+   controller, from `config/deploy`, in every mode. Other modes need other
    rights: see [Authorization modes](authorization-modes.md#what-to-install).
 2. **Register an OIDC client.** Register a public client that supports PKCE
    with S256 at your identity provider. Allow the redirect URI

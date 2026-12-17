@@ -295,8 +295,32 @@ func TestHolosClusterRoleNames(t *testing.T) {
 		}
 	}
 	sort.Strings(bind)
-	if !slices.Equal(bind, want) {
-		t.Errorf("controller ClusterRole bind resourceNames: got %v, want %v", bind, want)
+	// The controller also binds the console's Secrets ClusterRole, in each
+	// project (controller.ConsoleSecretsReconciler).
+	wantBind := append(slices.Clone(want), controller.ConsoleSecretsRole)
+	sort.Strings(wantBind)
+	if !slices.Equal(bind, wantBind) {
+		t.Errorf("controller ClusterRole bind resourceNames: got %v, want %v", bind, wantBind)
+	}
+	consoleRoles := readObjects[rbacv1.ClusterRole](t, "ClusterRole",
+		filepath.Join("deploy", "console", "annotations", "secrets_cluster_role.yaml"))
+	if consoleRoles[0].Name != controller.ConsoleSecretsRole {
+		t.Errorf("the console's Secrets ClusterRole is %s, want controller.ConsoleSecretsRole %s",
+			consoleRoles[0].Name, controller.ConsoleSecretsRole)
+	}
+	var fenced string
+	evaluate(t, policyVariable(t, filepath.Join("policy", "controller_rbac.yaml"), "consoleSecretsRole"), &fenced)
+	if fenced != controller.ConsoleSecretsRole {
+		t.Errorf("controller_rbac.yaml consoleSecretsRole: got %q, want %q", fenced, controller.ConsoleSecretsRole)
+	}
+	for _, file := range []string{"controller_rbac.yaml", "rolebinding_subjects.yaml"} {
+		b, err := os.ReadFile(filepath.Join("policy", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "'"+controller.ConsoleSecretsRole+"'") {
+			t.Errorf("%s must name %s", file, controller.ConsoleSecretsRole)
+		}
 	}
 
 	got := controller.HolosClusterRoles()
@@ -416,6 +440,12 @@ func TestHardcodedValues(t *testing.T) {
 			}
 		}
 		if p.Name == "holos-secrets-manager-controller-rbac" {
+			// The fence lets the controller bind the console's Secrets
+			// ClusterRole only to a ServiceAccount of this Namespace.
+			if !strings.HasPrefix(data["consoleServiceAccount"], "system:serviceaccount:secrets-manager:") {
+				t.Errorf("%s names the secrets-manager Namespace, want the param's consoleServiceAccount %q in it",
+					p.Name, data["consoleServiceAccount"])
+			}
 			if len(p.Spec.MatchConditions) != 1 ||
 				!strings.Contains(p.Spec.MatchConditions[0].Expression, "'"+data["controllerServiceAccount"]+"'") {
 				t.Errorf("%s: matchConditions %v must name the param's controllerServiceAccount %q",

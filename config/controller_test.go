@@ -22,6 +22,9 @@ func TestControllerDefaults(t *testing.T) {
 	if data["controllerServiceAccount"] != controller.DefaultControllerUser {
 		t.Errorf("param controllerServiceAccount %q, controller default %q", data["controllerServiceAccount"], controller.DefaultControllerUser)
 	}
+	if data["consoleServiceAccount"] != controller.DefaultConsoleUser {
+		t.Errorf("param consoleServiceAccount %q, controller default %q", data["consoleServiceAccount"], controller.DefaultConsoleUser)
+	}
 	if data["subjectPrefix"] != controller.DefaultSubjectPrefix {
 		t.Errorf("param subjectPrefix %q, controller default %q", data["subjectPrefix"], controller.DefaultSubjectPrefix)
 	}
