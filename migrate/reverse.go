@@ -526,7 +526,10 @@ const maxReversePasses = 5
 // ApplyReverse writes the annotation changes of reversals as the console,
 // then reads RBAC again with r and writes what changed since, until a pass
 // finds nothing to change, and only then sets the authorization mode of the
-// param to shadow as the operator. So a RoleBinding deleted while it writes,
+// param to shadow as the operator. Before each pass writes, it checks that
+// the console may patch every object the pass changes (CheckConsoleRights),
+// and fails with ErrConsoleRights, writing nothing of the pass, if it may
+// not. So a RoleBinding deleted while it writes,
 // which the reversals still hold, is not given back by the conversion. It
 // writes the changes of each pass after the first to w.
 //
@@ -545,6 +548,13 @@ const maxReversePasses = 5
 // holders of holos-policy-param-writer may.
 func ApplyReverse(ctx context.Context, r client.Reader, console, operator client.Client, in *Install, reversals []*Reversal, now time.Time, w io.Writer) error {
 	for pass := 1; ; pass++ {
+		denials, err := CheckConsoleRights(ctx, console, reversals)
+		if err != nil {
+			return err
+		}
+		if len(denials) > 0 {
+			return consoleRightsError(in, denials)
+		}
 		if err := writeAnnotations(ctx, console, in, reversals); err != nil {
 			return err
 		}
@@ -556,7 +566,6 @@ func ApplyReverse(ctx context.Context, r client.Reader, console, operator client
 		if mode := cm.Annotations[in.ModeAnnotation()]; mode != string(controller.ModeKubernetes) {
 			return fmt.Errorf("%w: it is %q now; the annotations are written, the mode is left as it is", ErrNotKubernetes, mode)
 		}
-		var err error
 		if reversals, err = PlanReverse(ctx, r, in, now); err != nil {
 			return err
 		}

@@ -61,8 +61,11 @@ write them, so the console's ServiceAccount must hold patch on namespaces and
 secrets (apply config/deploy/console/shadow first); and it writes the policy
 param as you, which needs system:masters or holos-policy-param-writer. After
 writing it reads RBAC again and writes what changed, until a pass changes
-nothing, and only then sets the mode; stop writes to RBAC first. With
---dry-run it prints the annotation changes and writes nothing.`,
+nothing, and only then sets the mode; stop writes to RBAC first. Before it
+writes, it asks whether the console's ServiceAccount may patch every object it
+changes, and if it may not, it names each one, writes nothing and exits
+non-zero. With --dry-run it prints the annotation changes and the objects the
+console may not patch, and writes nothing.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !dryRun && !reverse {
@@ -96,12 +99,15 @@ nothing, and only then sets the mode; stop writes to RBAC first. With
 			if err != nil {
 				return err
 			}
-			if err := migrate.WriteReverse(out, in, reversals, now, !dryRun); err != nil || dryRun {
+			if err := migrate.WriteReverse(out, in, reversals, now, !dryRun); err != nil {
 				return err
 			}
 			console, err := migrate.ConsoleClient(cfg, in)
 			if err != nil {
 				return err
+			}
+			if dryRun {
+				return migrate.WriteConsoleRights(ctx, out, console, in, reversals)
 			}
 			if err := migrate.ApplyReverse(ctx, c, console, c, in, reversals, now, out); err != nil {
 				return err
